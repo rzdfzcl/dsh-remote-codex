@@ -330,8 +330,9 @@ function registerConfigRoutes(ctx, state) {
             requestBody: 'buffered',
             fetch: async (request) => {
               const bodyText = request.method === 'POST' ? await request.text() : ''
+              // The Fetch route is mounted under /api; handleApi matches the plugin path without it.
               const url = new URL(request.url, 'http://localhost')
-              return handleApi(ctx, state, url.pathname + url.search, request.method, bodyText)
+              return handleApi(ctx, state, path + url.search, request.method, bodyText)
             },
           }))
         } catch (error) {
