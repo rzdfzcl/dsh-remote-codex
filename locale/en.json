@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Remote Codex CLI",
-    "description": "Run Codex CLI on an SSH remote host through the local OpenSSH client, without installing dsh-remote. Configure the SSH host in the settings page, then the agent can delegate tasks with the remote_codex tool; Codex CLI must be installed and authenticated on the remote host."
+    "description": "After you select a remote workspace, the conversation automatically uses Codex CLI on that remote host as its model: the workspace's SSH host, remote directory and Codex's own configuration are loaded, so it feels like local Codex. The remote_codex tool and host settings remain as a fallback for local workspaces; Codex CLI must be installed and authenticated on the remote host."
   }
 }

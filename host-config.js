@@ -7,12 +7,16 @@
 // - The SSH password is NEVER written to configuration. It lives in the Host's
 //   credential store as a `grant` record under `dsh-remote-codex/ssh-password`,
 //   so the browser never receives it and the profile patch stays clean.
-// - Remote run options (command, working directory, approval mode) are NOT
-//   plugin configuration: they are chosen per conversation from the composer
-//   control (see session-options.js).
+// - Conversations in a remote workspace use remote Codex automatically; this
+//   host configuration is the fallback for local-workspace tool calls and
+//   command discovery.
 //
 // No external package is imported on purpose: a profile-installed bundle may
 // not resolve `@deepseek-ai/*` from its own directory.
+
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 const SCOPE = 'dsh-remote-codex'
 const CREDENTIAL_ID = 'ssh-password'
@@ -71,11 +75,25 @@ export function readConfig(ctx, fallback) {
  */
 export function legacyRunDefaults(ctx, fallback) {
   const raw = rawOptions(ctx, fallback)
-  return {
+  const result = {
     command: typeof raw.command === 'string' ? raw.command.trim() : '',
     remoteCwd: typeof raw.remoteCwd === 'string' ? raw.remoteCwd.trim() : '',
     approvalMode: typeof raw.approvalMode === 'string' ? raw.approvalMode : '',
   }
+  // Earlier versions kept the run defaults in ~/.dsh/remote-codex/session-options.json.
+  // They are now only a fallback for the explicit tool and for command discovery.
+  if (!result.command || !result.remoteCwd) {
+    try {
+      const file = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'remote-codex', 'session-options.json')
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      const defaults = parsed && typeof parsed === 'object' ? parsed.defaults : undefined
+      if (!result.command && typeof defaults?.command === 'string') result.command = defaults.command.trim()
+      if (!result.remoteCwd && typeof defaults?.remoteCwd === 'string') result.remoteCwd = defaults.remoteCwd.trim()
+    } catch {
+      // No legacy store or unreadable: keep the current values.
+    }
+  }
+  return result
 }
 
 export async function saveConfig(ctx, next) {
@@ -118,3 +136,4 @@ export async function storePassword(ctx, value) {
     payload: { password },
   }))
 }
+

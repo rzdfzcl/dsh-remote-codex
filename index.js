@@ -1,28 +1,31 @@
 // @local/dsh-remote-codex
-// Host plugin: run Codex CLI on an SSH remote host through the local OpenSSH
-// client, without depending on dsh-remote or third-party npm packages.
-//
-// The settings page configures the SSH host and limits; the remote run
-// options (Codex command, working directory, approval mode) are chosen per
-// conversation from the composer control and stored in a Host-side session
-// store (see session-options.js). The remote_codex tool reads both.
+// Host plugin: use Codex CLI on the remote host that owns the selected remote
+// workspace, as the conversation's model backend. It also keeps the optional
+// remote_codex tool and the Host settings page as a fallback for local
+// workspaces. No dsh-remote package is imported and no third-party npm package
+// is required; the local OpenSSH client is the transport.
 
-import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import {
   readConfig,
-  legacyRunDefaults,
   saveConfig,
   describePassword,
   readPassword,
   storePassword,
 } from './host-config.js'
-import { createRunOptionsStore, normalizeRunOptions } from './session-options.js'
+import {
+  resolveRemoteTarget,
+  discoverCodexCommand,
+  isRemoteWorkspaceCwd,
+} from './remote-context.js'
+import { runSshCollect } from './remote-ssh.js'
+import {
+  RemoteCodexAdapter,
+  REMOTE_CODEX_PROVIDER,
+  REMOTE_CODEX_MODEL,
+  buildCodexRemoteScript,
+} from './codex-bridge.js'
 
-export const inject = ['tools']
+export const inject = ['tools', 'llm']
 
 function fail(message, code) {
   const error = new Error(message)
@@ -30,135 +33,20 @@ function fail(message, code) {
   return error
 }
 
-function winQuote(value) {
-  return `"${String(value).replace(/"/g, '\\"')}"`
-}
-
-function posixQuote(value) {
-  return `'${String(value).replace(/'/g, "'\\''")}'`
-}
-
-function buildRemoteScript(config, prompt, model, sandbox, isWindows) {
-  const args = ['exec', '--skip-git-repo-check', '--color', 'never']
-  if (config.approvalMode) args.push(config.approvalMode)
-  if (sandbox) args.push('--sandbox', sandbox)
-  if (model) args.push('--model', model)
-  if (Array.isArray(config.extraArgs)) args.push(...config.extraArgs)
-  const token = randomUUID().replace(/-/g, '')
-  const encoded = Buffer.from(prompt, 'utf8').toString('base64')
-  const cmd = config.command || 'codex'
-
-  if (isWindows) {
-    const base = `${config.remoteCwd || 'C:\\'}\\.dsh-remote-codex-${token}`
-    const b64 = `${base}.b64`
-    const input = `${base}.prompt`
-    const lines = [
-      `cd /d ${winQuote(config.remoteCwd || 'C:\\')}`,
-      `echo ${encoded}>${winQuote(b64)}`,
-      `certutil -decode ${winQuote(b64)} ${winQuote(input)} >nul`,
-      `del /q ${winQuote(b64)} >nul 2>&1`,
-      `${cmd.startsWith('"') ? cmd : winQuote(cmd)} ${args.map(winQuote).join(' ')} < ${winQuote(input)}`,
-      `exit /b %ERRORLEVEL%`
-    ]
-    return lines.join(' && ')
-  }
-
-  const promptFile = `/tmp/.dsh-remote-codex-${token}.prompt`
-  const parts = []
-  if (config.remoteCwd) parts.push(`cd ${posixQuote(config.remoteCwd)} || exit 127`)
-  parts.push(`printf '%s' ${posixQuote(encoded)} | base64 -d > ${posixQuote(promptFile)} || exit 127`)
-  parts.push(`trap 'rm -f ${posixQuote(promptFile)}' EXIT`)
-  parts.push(`exec ${posixQuote(cmd)} ${args.map(posixQuote).join(' ')} < ${posixQuote(promptFile)}`)
-  return parts.join(' && ')
-}
-
-function runSsh(config, remoteScript, signal, env) {
-  return new Promise((resolve, reject) => {
-    const args = ['-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15']
-    if (config.privateKeyPath) args.push('-i', config.privateKeyPath)
-    if (Array.isArray(config.sshOptions)) args.push(...config.sshOptions)
-    if (config.port && Number(config.port) !== 22) args.push('-p', String(config.port))
-    const target = config.username ? `${config.username}@${config.host}` : config.host
-    args.push(target, remoteScript)
-
-    const child = spawn(config.sshBinary || 'ssh', args, { windowsHide: true, env })
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-    const cleanup = signal
-      ? (() => {
-          const onAbort = () => {
-            if (!settled) {
-              child.kill()
-              reject(fail('Remote Codex execution cancelled.', 'CANCELLED'))
-              settled = true
-            }
-          }
-          if (signal.aborted) onAbort()
-          else signal.addEventListener('abort', onAbort, { once: true })
-          return () => signal.removeEventListener('abort', onAbort)
-        })()
-      : () => {}
-
-    const timer = setTimeout(() => {
-      if (!settled) {
-        child.kill()
-        reject(fail(`Remote Codex execution timed out after ${config.timeoutMs} ms.`, 'TIMEOUT'))
-        settled = true
-      }
-    }, config.timeoutMs || 600000)
-
-    const done = (error, exitCode) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      cleanup()
-      const max = config.maxOutputChars || 24000
-      const combined = stdout + (stderr ? `\n[stderr]\n${stderr}` : '')
-      const output = combined.slice(0, max)
-      if (error) return reject(error)
-      resolve({ exitCode, output: output.trim() || '(no output)', truncated: combined.length > max })
-    }
-
-    child.stdout.on('data', chunk => { stdout += chunk.toString('utf8') })
-    child.stderr.on('data', chunk => { stderr += chunk.toString('utf8') })
-    child.on('error', err => done(fail(`Cannot start SSH client: ${err.message}`, 'SSH_SPAWN_ERROR')))
-    child.on('close', code => done(null, code ?? -1))
-  })
-}
-
-async function withAskpass(secret, fn) {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-remote-codex-'))
-  const isWindows = process.platform === 'win32'
-  const askpass = join(dir, isWindows ? 'askpass.cmd' : 'askpass.sh')
-  const ps1 = isWindows ? join(dir, 'askpass.ps1') : ''
-  const script = isWindows
-    ? `@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File "${ps1}"\r\n`
-    : `#!/bin/sh\nprintf '%s\\n' ${posixQuote(secret)}\n`
-  try {
-    if (isWindows) await writeFile(ps1, `Write-Output '${secret.replace(/'/g, "''")}'`, 'utf8')
-    await writeFile(askpass, script, { encoding: 'utf8', mode: 0o700 })
-    const env = { ...process.env, SSH_ASKPASS: askpass, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: 'none' }
-    return await fn(env)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-}
-
-function createRemoteCodexTool(getConfig, getPassword, getRunOptions) {
+function createRemoteCodexTool(ctx, config) {
   return {
     name: 'remote_codex',
-    description: 'Run Codex CLI on the configured SSH remote host and return its final answer. Runs with the remote run options chosen in this conversation (approval mode, remote working directory, command); configure the SSH host in the Remote Codex settings.',
+    description: 'Run Codex CLI on the remote host that owns the current remote workspace (or the configured fallback SSH host) and return its final answer. Codex uses its own remote configuration, model, and tools.',
     parameters: {
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'Task instructions for Codex.' },
         cwd: { type: 'string', description: 'Remote working directory override for this call.' },
-        model: { type: 'string', description: 'Codex model override.' },
+        model: { type: 'string', description: 'Codex model override. Omit to use the remote Codex configuration.' },
         sandbox: {
           type: 'string',
           enum: ['read-only', 'workspace-write', 'danger-full-access'],
-          description: 'Codex sandbox policy for shell commands.'
+          description: 'Codex sandbox policy override. Omit to use the remote Codex configuration.'
         }
       },
       required: ['prompt']
@@ -173,26 +61,31 @@ function createRemoteCodexTool(getConfig, getPassword, getRunOptions) {
         },
         required: ['exitCode', 'output']
       },
-      render: (args, value) => [{ type: 'text', text: `Codex exit ${value.exitCode}\n${value.output}` }]
+      render: (_args, value) => [{ type: 'text', text: `Codex exit ${value.exitCode}\n${value.output}` }]
     },
     execute: async (args, exec) => {
-      const cfg = getConfig()
-      if (!cfg.host) throw fail('Remote Codex host is not configured. Set host in the Remote Codex plugin settings.', 'NOT_CONFIGURED')
-      const sessionId = typeof exec?.agent?.id === 'string' ? exec.agent.id : ''
-      const run = getRunOptions(sessionId)
-      const merged = {
-        ...cfg,
-        command: run.command || 'codex',
-        remoteCwd: args.cwd ? String(args.cwd) : run.remoteCwd,
-        approvalMode: run.approvalMode,
+      const sessionCwd = exec?.agent?.session?.header?.cwd
+      const target = await resolveRemoteTarget(ctx, config, {
+        sessionCwd,
+        cwdOverride: args?.cwd ? String(args.cwd) : undefined,
+        forTool: true,
+      })
+      if (!target) {
+        throw fail('Remote Codex host is not configured. Select a remote workspace or set a host in the Remote Codex plugin settings.', 'NOT_CONFIGURED')
       }
-      const isWindows = /^[A-Za-z]:[\\/]/.test(merged.remoteCwd || '') || /^[A-Za-z]:[\\/]/.test(merged.command || '')
-      const remoteScript = buildRemoteScript(merged, args.prompt, args.model, args.sandbox, isWindows)
-      const password = await getPassword()
-      if (password) {
-        return withAskpass(password, (env) => runSsh(merged, remoteScript, exec.signal, env))
-      }
-      return runSsh(merged, remoteScript, exec.signal)
+      const command = await discoverCodexCommand(ctx, target, config)
+      target.command = command
+      const extraArgs = []
+      if (args?.model) extraArgs.push('--model', String(args.model))
+      if (args?.sandbox) extraArgs.push('--sandbox', String(args.sandbox))
+      const remoteScript = buildCodexRemoteScript(target, command, { extraArgs })
+      const result = await runSshCollect(target, remoteScript, {
+        signal: exec?.signal,
+        input: String(args?.prompt ?? ''),
+        timeoutMs: target.timeoutMs,
+        maxOutputChars: target.maxOutputChars,
+      })
+      return { exitCode: result.exitCode, output: result.output, truncated: Boolean(result.truncated) }
     }
   }
 }
@@ -236,29 +129,14 @@ async function handleApi(ctx, state, url, method, bodyText) {
     }
     if (pathname === '/dsh-remote-codex/test') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
-      const cfg = state.getConfig()
-      if (!cfg.host) return jsonResponse(400, { ok: false, error: 'host is not configured' })
-      const password = await readPassword(ctx)
-      const run = (env) => runSsh(cfg, 'echo DSH_REMOTE_CODEX_OK', undefined, env)
-      const result = password ? await withAskpass(password, run) : await run(undefined)
+      const target = await resolveRemoteTarget(ctx, state.rawConfig, {})
+      if (!target) return jsonResponse(400, { ok: false, error: 'host is not configured' })
+      const result = await runSshCollect(target, 'echo DSH_REMOTE_CODEX_OK', {
+        timeoutMs: target.timeoutMs,
+        maxOutputChars: target.maxOutputChars,
+      })
       const ok = result.exitCode === 0 && result.output.includes('DSH_REMOTE_CODEX_OK')
       return jsonResponse(200, { ok, exitCode: result.exitCode, output: result.output })
-    }
-    if (pathname === '/dsh-remote-codex/session-options') {
-      if (method === 'GET') {
-        const sessionId = parsed.searchParams.get('sessionId') || ''
-        if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
-        return jsonResponse(200, { ok: true, options: state.runOptions.get(sessionId) })
-      }
-      if (method === 'POST') {
-        const body = parseBody(bodyText)
-        if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
-        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
-        if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
-        const options = state.runOptions.set(sessionId, normalizeRunOptions(body.options && typeof body.options === 'object' ? body.options : body, state.runOptions.get(sessionId)))
-        return jsonResponse(200, { ok: true, options })
-      }
-      return jsonResponse(405, { ok: false, error: 'method not allowed' })
     }
     return jsonResponse(404, { ok: false, error: 'not found' })
   } catch (error) {
@@ -286,7 +164,6 @@ function registerConfigRoutes(ctx, state) {
     '/dsh-remote-codex/config',
     '/dsh-remote-codex/password',
     '/dsh-remote-codex/test',
-    '/dsh-remote-codex/session-options',
   ]
 
   // Web carrier: plain HTTP routes on the Web server, guarded by DSH's own
@@ -346,14 +223,34 @@ function registerConfigRoutes(ctx, state) {
 
 export async function apply(ctx, config) {
   const getConfig = () => readConfig(ctx, config)
-  const getPassword = () => readPassword(ctx)
-  const runOptions = createRunOptionsStore(legacyRunDefaults(ctx, config))
-  const state = { getConfig, runOptions }
+  const state = { getConfig, rawConfig: config }
 
+  // Register the remote Codex provider used by conversations in remote workspaces.
+  const adapter = new RemoteCodexAdapter(ctx, () => config)
   ctx.effect(() => {
-    const tool = createRemoteCodexTool(getConfig, getPassword, (sessionId) => runOptions.get(sessionId))
-    return ctx.tools.register(tool)
+    const handle = ctx.llm.registerAdapter([REMOTE_CODEX_PROVIDER], adapter)
+    return () => handle()
+  }, 'dsh-remote-codex: LLM adapter')
+
+  // A conversation in a dsh-remote workspace automatically uses the remote
+  // Codex provider. The session log records the selection as model/selection.
+  ctx.on('agent/created', (payload) => {
+    try {
+      const agent = payload && payload.agent
+      const header = agent?.session?.header
+      if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) return
+      const cwd = header?.cwd
+      if (!isRemoteWorkspaceCwd(cwd)) return
+      const current = agent?.model?.current?.()
+      if (current && current.provider === REMOTE_CODEX_PROVIDER && current.model === REMOTE_CODEX_MODEL) return
+      agent?.model?.select?.({ provider: REMOTE_CODEX_PROVIDER, model: REMOTE_CODEX_MODEL })
+    } catch (error) {
+      ctx.logger?.warn?.(`remote-codex: failed to select remote Codex model: ${error?.message || error}`)
+    }
   })
+
+  ctx.effect(() => ctx.tools.register(createRemoteCodexTool(ctx, config)), 'dsh-remote-codex: tool')
 
   registerConfigRoutes(ctx, state)
 }
+

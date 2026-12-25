@@ -1,7 +1,7 @@
 // @local/dsh-remote-codex — browser half.
-// Settings → 远程 Codex 主机: configure the SSH host, Codex command, timeout
-// and output limits, save the SSH password to DSH's credential store, and
-// test the connection.
+// Settings → 远程 Codex 主机: fallback SSH host and limits for local
+// workspaces. Conversations in a remote workspace use remote Codex
+// automatically through the Host LLM adapter.
 //
 // Module format: one classic script registering a lazy-CJS factory with the
 // page's module loader (window.__ModuleLoader__.load). React comes from the
@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       title: '远程 Codex 主机',
-      intro: '配置通过本机 OpenSSH 访问的远程主机。密码保存在 DSH 凭据存储中，不会写进配置文件，也不会回显到页面。',
+      intro: '选择左侧的远程工作区后，对话会自动使用该工作区的远程 Codex（SSH 主机、远程路径与 Codex 自身配置）。以下主机配置用于本地工作区中的远程 Codex 工具调用，密码保存在 DSH 凭据存储中。',
       loading: '正在读取配置…',
       loadFailed: '读取配置失败：{msg}',
       'group.host': '主机与登录',
@@ -76,7 +76,7 @@ window.__ModuleLoader__.load({
       'mode.short.default': '默认',
       'mode.short.approve': '自动审批',
       'mode.short.full': '完全权限',
-      'settings.runMoved': '远程 Codex 命令、远程工作目录和审批模式已移到对话输入区的 Codex 选项，可在每次对话中选择。',
+      'settings.workspaceHint': '选择远程工作区后，对话会自动加载该工作区的远程 Codex 配置，无需在这里或输入框里选择运行选项。',
       save: '保存配置',
       saving: '保存中…',
       saved: '配置已保存。',
@@ -92,7 +92,7 @@ window.__ModuleLoader__.load({
     }
     const en = {
       title: 'Remote Codex host',
-      intro: 'Configure the remote host reached through the local OpenSSH client. The SSH password is stored in DSH credential storage, never in configuration or echoed back to the page.',
+      intro: 'After you select a remote workspace in the sidebar, the conversation automatically uses remote Codex there (SSH host, remote directory and Codex\'s own configuration). The host below remains a fallback for remote Codex tool calls from local workspaces; the SSH password is stored in DSH credential storage.',
       loading: 'Loading configuration…',
       loadFailed: 'Failed to load configuration: {msg}',
       'group.host': 'Host and login',
@@ -142,7 +142,7 @@ window.__ModuleLoader__.load({
       'mode.short.default': 'Default',
       'mode.short.approve': 'Auto approve',
       'mode.short.full': 'Full access',
-      'settings.runMoved': 'The remote Codex command, working directory and approval mode moved to the Codex control in the composer, where they are chosen per conversation.',
+      'settings.workspaceHint': 'After you select a remote workspace, the conversation loads that workspace\'s remote Codex configuration automatically; no run-option picker is needed here or in the composer.',
       save: 'Save configuration',
       saving: 'Saving…',
       saved: 'Configuration saved.',
@@ -337,7 +337,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: S.page },
         h('h2', { style: S.h2 }, t('title')),
         h('p', { style: S.intro }, t('intro')),
-        h('p', { style: S.hint }, t('settings.runMoved')),
+        h('p', { style: S.hint }, t('settings.workspaceHint')),
 
         h('section', { style: S.section },
           h('h3', { style: S.legend }, t('group.host')),
@@ -378,171 +378,6 @@ window.__ModuleLoader__.load({
           testMsg.text ? h('span', { style: testMsg.kind === 'err' ? S.err : S.ok }, testMsg.text) : null))
     }
 
-    const RUN_MODES = [
-      { value: '', key: 'mode.default', shortKey: 'mode.short.default' },
-      { value: '--approve-for-me', key: 'mode.approve', shortKey: 'mode.short.approve' },
-      { value: '--dangerously-bypass-approvals-and-sandbox', key: 'mode.full', shortKey: 'mode.short.full' },
-    ]
-
-    function RemoteCodexRunControl(props) {
-      const t = props.t
-      const sessionId = props.sessionId
-      const [options, setOptions] = React.useState(null)
-      const [draft, setDraft] = React.useState(null)
-      const [loadError, setLoadError] = React.useState('')
-      const [open, setOpen] = React.useState(false)
-      const [saving, setSaving] = React.useState(false)
-      const [saveError, setSaveError] = React.useState('')
-      const [position, setPosition] = React.useState(null)
-      const triggerRef = React.useRef(null)
-      const menuRef = React.useRef(null)
-
-      const load = React.useCallback(() => {
-        if (!sessionId) return
-        setLoadError('')
-        api('GET', '/dsh-remote-codex/session-options?sessionId=' + encodeURIComponent(sessionId))
-          .then((data) => {
-            setOptions(data.options)
-            setDraft(data.options)
-          })
-          .catch((error) => setLoadError(String(error?.message || error)))
-      }, [sessionId])
-
-      React.useEffect(() => {
-        setOpen(false)
-        setOptions(null)
-        setDraft(null)
-        load()
-      }, [load])
-
-      React.useEffect(() => {
-        if (!open) return
-        const onPointer = (event) => {
-          if (triggerRef.current && triggerRef.current.contains(event.target)) return
-          if (menuRef.current && menuRef.current.contains(event.target)) return
-          setOpen(false)
-        }
-        const onKey = (event) => {
-          if (event.key === 'Escape') {
-            setOpen(false)
-            if (triggerRef.current) triggerRef.current.focus()
-          }
-        }
-        document.addEventListener('pointerdown', onPointer, true)
-        document.addEventListener('keydown', onKey, true)
-        return () => {
-          document.removeEventListener('pointerdown', onPointer, true)
-          document.removeEventListener('keydown', onKey, true)
-        }
-      }, [open])
-
-      if (!sessionId) return null
-
-      const currentMode = options ? (options.approvalMode || '') : ''
-      const current = RUN_MODES.find((mode) => mode.value === currentMode) || RUN_MODES[0]
-      const label = options ? t('composer.trigger', { mode: t(current.shortKey) }) : t('composer.loading')
-
-      const toggle = () => {
-        if (open) {
-          setOpen(false)
-          return
-        }
-        const rect = triggerRef.current ? triggerRef.current.getBoundingClientRect() : null
-        if (rect) {
-          setPosition({
-            left: Math.max(8, Math.min(rect.left, (window.innerWidth || 1024) - 340)),
-            bottom: Math.max(8, (window.innerHeight || 768) - rect.top + 8),
-          })
-        }
-        setDraft(options || null)
-        setSaveError('')
-        setOpen(true)
-        if (!options) load()
-      }
-
-      const save = async () => {
-        if (!draft || !sessionId) return
-        setSaving(true)
-        setSaveError('')
-        try {
-          const data = await api('POST', '/dsh-remote-codex/session-options', { sessionId, options: draft })
-          setOptions(data.options)
-          setDraft(data.options)
-          setOpen(false)
-        } catch (error) {
-          setSaveError(t('composer.saveFailed', { msg: String(error?.message || error) }))
-        } finally {
-          setSaving(false)
-        }
-      }
-
-      const change = (key, value) => setDraft((prev) => ({
-        ...(prev || { command: 'codex', remoteCwd: '', approvalMode: '' }),
-        [key]: value,
-      }))
-
-      const popover = open ? ReactDOM.createPortal(
-        h('div', {
-          ref: menuRef,
-          role: 'dialog',
-          'aria-label': t('composer.title'),
-          style: { ...S.popover, left: (position && position.left) || 8, bottom: (position && position.bottom) || 8 },
-        },
-          h('div', { style: S.popoverTitle }, t('composer.title')),
-          h('div', { style: S.fieldLabel }, t('mode.label')),
-          h('div', { style: S.optionList }, RUN_MODES.map((mode) => h('button', {
-            key: mode.value || 'default',
-            type: 'button',
-            role: 'radio',
-            'aria-checked': (draft && (draft.approvalMode || '')) === mode.value,
-            style: { ...S.option, ...(draft && (draft.approvalMode || '') === mode.value ? S.optionActive : {}) },
-            onClick: () => change('approvalMode', mode.value),
-          }, t(mode.key)))),
-          h('label', { style: S.fieldLabel }, t('field.command')),
-          h('input', {
-            style: S.input,
-            type: 'text',
-            value: draft ? draft.command : '',
-            spellCheck: false,
-            autoComplete: 'off',
-            placeholder: 'codex',
-            onChange: (event) => change('command', event.target.value),
-          }),
-          h('label', { style: S.fieldLabel }, t('field.remoteCwd')),
-          h('input', {
-            style: S.input,
-            type: 'text',
-            value: draft ? draft.remoteCwd : '',
-            spellCheck: false,
-            autoComplete: 'off',
-            placeholder: t('hint.remoteCwd'),
-            onChange: (event) => change('remoteCwd', event.target.value),
-          }),
-          loadError ? h('div', { style: S.err }, t('composer.loadFailed', { msg: loadError })) : null,
-          saveError ? h('div', { style: S.err }, saveError) : null,
-          h('div', { style: S.popoverFooter },
-            h('button', {
-              type: 'button',
-              style: { ...S.button, opacity: saving || !draft ? 0.55 : 1 },
-              disabled: saving || !draft,
-              onClick: save,
-            }, saving ? t('composer.saving') : t('composer.save')),
-            h('button', { type: 'button', style: S.secondary, onClick: () => setOpen(false) }, t('composer.cancel')))),
-        document.body
-      ) : null
-
-      return h(React.Fragment, null,
-        h('button', {
-          ref: triggerRef,
-          type: 'button',
-          style: S.trigger,
-          'aria-haspopup': 'dialog',
-          'aria-expanded': open,
-          title: t('composer.title') + (loadError ? ' — ' + t('composer.loadFailed', { msg: loadError }) : ''),
-          onClick: toggle,
-        }, h('span', { style: S.triggerLabel }, label)),
-        popover)
-    }
     function SettingsIcon(props) {
       const size = props && props.size ? props.size : 16
       return h('span', { style: { display: 'inline-flex' }, 'aria-hidden': true },
@@ -566,12 +401,7 @@ window.__ModuleLoader__.load({
         name: 'settings.section.icon',
         id: 'remote-codex',
       }, SettingsIcon)), 'remote-codex: settings icon')
-      ctx.effect(() => ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
-        name: 'conversation.input.left',
-        id: 'remote-codex-mode',
-        order: 10,
-        label: () => t('composer.title'),
-      }, (props) => h(RemoteCodexRunControl, { ...props, t }))), 'remote-codex: composer run options')
+
     }
 
     const inject = ['slots', 'locale']
@@ -581,3 +411,5 @@ window.__ModuleLoader__.load({
     return module.exports
   },
 })
+
+
