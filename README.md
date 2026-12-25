@@ -11,10 +11,11 @@ Concretely, the plugin:
 - reads `.dsh-remote-meta.json` from the selected workspace to obtain the SSH host, port, user and remote directory;
 - reuses the SSH credential already saved by `dsh-remote` for that machine when available (otherwise the plugin's own credential store or local SSH key/agent);
 - runs `codex exec --json` on the remote host with the workspace's remote directory as its working directory, streaming Codex reasoning/text back into the DSH conversation;
+- discovers remote Codex's real model list with `codex debug models` and shows it in DSH's model selector (for example GPT-6.3-Astra, GPT-6.2-Sol, ...), auto-selecting the remote configured/recommended default;
 - keeps the same Codex thread for later turns of a DSH session (mapping stored in `~/.dsh/remote-codex/threads.json`);
-- does not pass `--model`, `--sandbox`, approval flags or DSH's own system prompt/tool schemas, so remote Codex uses its own configuration by default.
+- passes the model chosen in DSH's selector as `--model` (the default is the remote Codex configured/recommended model), while leaving sandbox, approval, MCP and other configuration to remote Codex itself; DSH's own system prompt and tool schemas are not sent.
 
-The README's original `remote_codex` tool and host settings page remain available as a fallback for local workspaces.
+The original `remote_codex` tool and host settings page remain available as a fallback for local workspaces.
 
 ## Requirements
 
@@ -42,7 +43,7 @@ Then install and enable the bundle.
 ## Use it
 
 1. Select the remote workspace in the sidebar.
-2. Start a new conversation (or resume one) in that workspace. The model selector in the conversation area shows **Remote Codex / Codex** automatically.
+2. Start a new conversation (or resume one) in that workspace. The model selector in the conversation area shows the **Remote Codex** provider with the remote Codex models (for example **GPT-6.2-Sol**) and auto-selects the remote default.
 3. Send messages normally. Codex does the work on the remote host. The conversation is stored in DSH's session log as usual.
 4. If you need a different model for a live conversation, choose it in DSH's model selector. The automatic selection is applied when an agent is created/resumed.
 
@@ -73,17 +74,20 @@ The settings API routes are registered on the DSH Web server (`/dsh-remote-codex
 ## Known limitations
 
 - The automatic Remote Codex selection requires a workspace whose root has `.dsh-remote-meta.json`. Without a remote workspace, only the explicit `remote_codex` tool can reach a host configured on the settings page.
+- The model catalog mirrors the remote Codex CLI (`codex debug models`). It is discovered when the plugin loads and refreshed in the background; a remote Codex version without that command falls back to its configured model or a synthetic Codex entry.
 - Remote Codex's internal command/file tool activity is not shown as DSH tool cards; only reasoning and assistant messages are streamed back.
 - Automatic selection is applied when a top-level agent is created/resumed (subagent sessions are not touched). A manually selected model stays in effect for that live session; the next resume/new agent selects Remote Codex again.
 - If the remote Codex account is rate-limited/out of quota, the error appears in the conversation as a model error.
 
 ## Development
 
-Plain JavaScript, no build step. Host: `index.js` (plugin entry, model auto-selection, tool, API), `codex-bridge.js` (DSH LLM adapter and Codex JSONL bridge), `remote-context.js` (workspace/machine resolution and CLI discovery), `remote-ssh.js` (OpenSSH transport, streaming and askpass), `codex-threads.js` (thread mapping), `host-config.js` (settings/credential helpers). Client: `client.js` (settings page only). Bundle row: `cordis.patch.yml`; plugin metadata: `locale/*.json`.
+Plain JavaScript, no build step. Host: `index.js` (plugin entry, model auto-selection, tool, API), `codex-bridge.js` (DSH LLM adapter and Codex JSONL bridge), `remote-models.js` (remote Codex model catalog discovery and cache), `remote-context.js` (workspace/machine resolution and CLI discovery), `remote-ssh.js` (OpenSSH transport, streaming and askpass), `codex-threads.js` (thread mapping), `host-config.js` (settings/credential helpers). Client: `client.js` (settings page only). Bundle row: `cordis.patch.yml`; plugin metadata: `locale/*.json`.
 
 ## License
 
 MIT
+
+
 
 
 

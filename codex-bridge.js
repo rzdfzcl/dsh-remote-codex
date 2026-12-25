@@ -8,9 +8,10 @@
 import { resolveRemoteTarget, discoverCodexCommand, resolveSessionCwd } from './remote-context.js'
 import { createThreadStore } from './codex-threads.js'
 import { runSshLines, cmdQuote, posixQuote } from './remote-ssh.js'
+import { getCodexModelCatalog, getActiveModelCatalog, FALLBACK_MODEL } from './remote-models.js'
 
 export const REMOTE_CODEX_PROVIDER = 'remote-codex'
-export const REMOTE_CODEX_MODEL = 'codex'
+export const REMOTE_CODEX_MODEL = FALLBACK_MODEL
 
 function llmError(message, code) {
   const error = new Error(message)
@@ -136,23 +137,32 @@ export class RemoteCodexAdapter {
   }
 
   async listModels(provider) {
-    return [{
+    let current
+    try {
+      current = await getCodexModelCatalog(this.ctx, this.getRawConfig())
+    } catch {
+      current = getActiveModelCatalog()
+    }
+    if (!current || current.models.length === 0) return []
+    return current.models.map((model) => ({
       provider,
-      id: REMOTE_CODEX_MODEL,
-      name: 'Codex',
-      description: 'Codex CLI on the remote workspace, using its own remote configuration',
+      id: model.id,
+      name: model.name,
+      description: model.description,
       inputModalities: ['text'],
-    }]
+    }))
   }
 
   async resolveModel(provider, model) {
+    const entry = getActiveModelCatalog().models.find((candidate) => candidate.id === model)
     return {
       provider,
       id: model,
-      name: model === REMOTE_CODEX_MODEL ? 'Codex' : model,
+      name: entry?.name || model,
+      ...(entry?.description ? { description: entry.description } : {}),
       inputModalities: ['text'],
-      context: { contextWindow: 200000 },
-      defaultMaxTokens: 16384,
+      context: { contextWindow: entry?.contextWindow || 200000 },
+      defaultMaxTokens: entry?.defaultMaxTokens || 16384,
     }
   }
 
@@ -178,7 +188,15 @@ export class RemoteCodexAdapter {
     const threadId = sessionId ? this.threads.get(sessionId) : undefined
     const prompt = buildCodexPrompt(options.messages, Boolean(threadId))
     if (!prompt.trim()) throw llmError('Remote Codex received no user message.', 'INVALID_REQUEST')
-    const script = buildCodexRemoteScript(target, command, { json: true, threadId })
+    const catalog = getActiveModelCatalog()
+    const selectedModel = catalog && !catalog.fallback && catalog.models.some((model) => model.id === options.model)
+      ? options.model
+      : ''
+    const script = buildCodexRemoteScript(target, command, {
+      json: true,
+      threadId,
+      extraArgs: selectedModel ? ['--model', selectedModel] : [],
+    })
 
     const lineState = { exitCode: null, stderr: '', aborted: false, timedOut: false }
     const itemStates = new Map()
@@ -321,6 +339,8 @@ export class RemoteCodexAdapter {
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
+
+
 
 
 

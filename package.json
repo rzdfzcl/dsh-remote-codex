@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-remote-codex",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "description": "DeepSeek Harness plugin: use Codex CLI on the remote host of the selected remote workspace as the conversation model, loading that workspace's SSH host, remote directory and remote Codex configuration automatically.",
   "keywords": [
@@ -35,6 +35,7 @@
     "remote-ssh.js",
     "codex-bridge.js",
     "codex-threads.js",
+    "remote-models.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -53,3 +54,5 @@
     }
   }
 }
+
+

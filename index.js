@@ -24,6 +24,10 @@ import {
   REMOTE_CODEX_MODEL,
   buildCodexRemoteScript,
 } from './codex-bridge.js'
+import {
+  getCodexModelCatalog,
+  resolveDefaultRemoteTarget,
+} from './remote-models.js'
 
 export const inject = ['tools', 'llm']
 
@@ -233,18 +237,32 @@ export async function apply(ctx, config) {
   }, 'dsh-remote-codex: LLM adapter')
 
   // A conversation in a dsh-remote workspace automatically starts on the
-  // remote Codex provider when its agent is created or resumed. The session log
-  // records the selection as model/selection; the user can still switch the
-  // model for a live session from DSH's conversation-area model selector.
-  ctx.on('agent/created', (payload) => {
+  // remote Codex provider when its agent is created or resumed. The selected
+  // model comes from remote Codex's own model catalog (for example GPT-6.2
+  // Sol), not a synthetic "Codex" entry. A user-selected real catalog model is
+  // preserved for a live session; the user can switch it in DSH's model selector.
+  ctx.on('agent/created', async (payload) => {
     try {
       const agent = payload && payload.agent
       const header = agent?.session?.header
       if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) return
       if (!isRemoteWorkspaceCwd(header?.cwd)) return
+      const target = await resolveRemoteTarget(ctx, config, { sessionCwd: header.cwd })
+      if (!target) return
+      let catalog
+      try {
+        catalog = await getCodexModelCatalog(ctx, config, target)
+      } catch (error) {
+        ctx.logger?.warn?.(`remote-codex: remote model discovery failed: ${error?.message || error}`)
+      }
       const current = agent?.model?.current?.()
-      if (current && current.provider === REMOTE_CODEX_PROVIDER && current.model === REMOTE_CODEX_MODEL) return
-      agent?.model?.select?.({ provider: REMOTE_CODEX_PROVIDER, model: REMOTE_CODEX_MODEL })
+      if (current && current.provider === REMOTE_CODEX_PROVIDER && catalog && !catalog.fallback
+        && catalog.models.some((model) => model.id === current.model)) {
+        return
+      }
+      const model = catalog?.defaultModel || catalog?.models?.[0]?.id || REMOTE_CODEX_MODEL
+      if (current && current.provider === REMOTE_CODEX_PROVIDER && current.model === model) return
+      agent?.model?.select?.({ provider: REMOTE_CODEX_PROVIDER, model })
     } catch (error) {
       ctx.logger?.warn?.(`remote-codex: failed to select remote Codex model: ${error?.message || error}`)
     }
@@ -252,8 +270,41 @@ export async function apply(ctx, config) {
 
   ctx.effect(() => ctx.tools.register(createRemoteCodexTool(ctx, config)), 'dsh-remote-codex: tool')
 
+  // Discover the remote Codex catalog at startup so DSH's model selector lists
+  // the same models as remote Codex even before the first new conversation.
+  // Also upgrade live conversations that still carry the old synthetic id.
+  void (async () => {
+    try {
+      const target = await resolveDefaultRemoteTarget(ctx, config)
+      if (!target) return
+      const catalog = await getCodexModelCatalog(ctx, config, target)
+      if (!catalog || catalog.fallback) return
+      const model = catalog.defaultModel || catalog.models[0]?.id || REMOTE_CODEX_MODEL
+      const agents = ctx.get?.('agents')
+      const list = typeof agents?.list === 'function' ? agents.list() : []
+      for (const agent of list) {
+        try {
+          const header = agent?.session?.header
+          if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) continue
+          if (!isRemoteWorkspaceCwd(header?.cwd)) continue
+          const current = agent?.model?.current?.()
+          if (!current || current.provider !== REMOTE_CODEX_PROVIDER) continue
+          if (catalog.models.some((entry) => entry.id === current.model)) continue
+          if (current.model !== model) agent.model.select({ provider: REMOTE_CODEX_PROVIDER, model })
+        } catch {
+          // One unattached agent must not stop discovery for others.
+        }
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`remote-codex: remote model discovery failed: ${error?.message || error}`)
+    }
+  })()
+
   registerConfigRoutes(ctx, state)
 }
+
+
+
 
 
 
