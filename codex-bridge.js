@@ -39,7 +39,7 @@ const PROMPT_SOURCE_KINDS = new Set([
   'team-message',
 ])
 
-function isPromptMessage(message) {
+export function isPromptMessage(message) {
   if (!message || message.role !== 'user') return false
   const kind = message.source && message.source.kind
   return kind === undefined || PROMPT_SOURCE_KINDS.has(kind)
@@ -321,5 +321,6 @@ export class RemoteCodexAdapter {
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
+
 
 
