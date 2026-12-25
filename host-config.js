@@ -1,14 +1,15 @@
 // @local/dsh-remote-codex/host-config
-// Host-side configuration service for the Remote Codex CLI plugin.
+// Host-side configuration helpers for the Remote Codex CLI plugin.
 //
-// - Non-secret fields (host, port, username, command, remoteCwd, ...) are stored
-//   in the plugin's Loader row config through `ctx.configEditor.edit()`.
+// - Non-secret connection settings (host, port, username, privateKeyPath,
+//   timeoutMs, maxOutputChars) are stored in the plugin's Loader row config
+//   through `ctx.configEditor.edit()`.
 // - The SSH password is NEVER written to configuration. It lives in the Host's
 //   credential store as a `grant` record under `dsh-remote-codex/ssh-password`,
 //   so the browser never receives it and the profile patch stays clean.
-//
-// Both the Web settings page and the remote_codex tool go through this one
-// service, so the UI and the agent always act on the same state.
+// - Remote run options (command, working directory, approval mode) are NOT
+//   plugin configuration: they are chosen per conversation from the composer
+//   control (see session-options.js).
 //
 // No external package is imported on purpose: a profile-installed bundle may
 // not resolve `@deepseek-ai/*` from its own directory.
@@ -19,15 +20,12 @@ const CREDENTIAL_ID = 'ssh-password'
 /** `<scope>/<id>` credential record key; the seam treats it as a string. */
 export const CREDENTIAL_KEY = `${SCOPE}/${CREDENTIAL_ID}`
 
-/** Non-secret configuration fields the page may write. */
+/** Non-secret connection fields the settings page may write. */
 export const EDITABLE_FIELDS = [
   'host',
   'port',
   'username',
   'privateKeyPath',
-  'command',
-  'remoteCwd',
-  'approvalMode',
   'timeoutMs',
   'maxOutputChars',
 ]
@@ -40,9 +38,6 @@ export function normalizeConfig(raw) {
     port: Number.isFinite(port) && port >= 1 && port <= 65535 ? Math.trunc(port) : 22,
     username: String(input.username ?? '').trim(),
     privateKeyPath: String(input.privateKeyPath ?? '').trim(),
-    command: String(input.command ?? 'codex').trim() || 'codex',
-    remoteCwd: String(input.remoteCwd ?? '').trim(),
-    approvalMode: String(input.approvalMode ?? ''),
     timeoutMs: Number.isFinite(Number(input.timeoutMs)) && Number(input.timeoutMs) >= 1000
       ? Math.trunc(Number(input.timeoutMs))
       : 600000,
@@ -52,16 +47,35 @@ export function normalizeConfig(raw) {
   }
 }
 
-/**
- * Read the current non-secret config from the Loader row, falling back to the
- * config handed to apply() so a freshly edited row is visible immediately.
- */
-export function readConfig(ctx, fallback) {
+function rawOptions(ctx, fallback) {
   const entry = ctx.fiber?.entry
   const fromEntry = entry?.options?.config && typeof entry.options.config === 'object'
     ? entry.options.config
     : undefined
-  return normalizeConfig({ ...(fallback || {}), ...(fromEntry || {}) })
+  return { ...(fallback || {}), ...(fromEntry || {}) }
+}
+
+/**
+ * Read the current connection config from the Loader row, falling back to the
+ * config handed to apply() so a freshly edited row is visible immediately.
+ */
+export function readConfig(ctx, fallback) {
+  return normalizeConfig(rawOptions(ctx, fallback))
+}
+
+/**
+ * Read the legacy `command` / `remoteCwd` / `approvalMode` keys that earlier
+ * versions stored in plugin config. They are only used as the initial defaults
+ * for the per-conversation run options; they are no longer editable from the
+ * settings page.
+ */
+export function legacyRunDefaults(ctx, fallback) {
+  const raw = rawOptions(ctx, fallback)
+  return {
+    command: typeof raw.command === 'string' ? raw.command.trim() : '',
+    remoteCwd: typeof raw.remoteCwd === 'string' ? raw.remoteCwd.trim() : '',
+    approvalMode: typeof raw.approvalMode === 'string' ? raw.approvalMode : '',
+  }
 }
 
 export async function saveConfig(ctx, next) {

@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
 
     const React = require('react')
     const h = React.createElement
+    const ReactDOM = require('react-dom')
 
     const NS = 'remoteCodex'
     const PAGE_PATH = '/dsh-remote-codex/config'
@@ -60,6 +61,22 @@ window.__ModuleLoader__.load({
       'password.saved': '密码已保存。',
       'password.cleared': '密码已清除。',
       'password.failed': '密码保存失败：{msg}',
+      'composer.title': '远程 Codex 运行选项',
+      'composer.trigger': 'Codex · {mode}',
+      'composer.loading': 'Codex 加载中…',
+      'composer.save': '保存',
+      'composer.saving': '保存中…',
+      'composer.cancel': '取消',
+      'composer.saveFailed': '保存失败：{msg}',
+      'composer.loadFailed': '读取失败：{msg}',
+      'mode.label': '审批模式',
+      'mode.default': '默认（不传标志）',
+      'mode.approve': '自动审批（approve-for-me）',
+      'mode.full': '完全权限（绕过审批与沙箱）',
+      'mode.short.default': '默认',
+      'mode.short.approve': '自动审批',
+      'mode.short.full': '完全权限',
+      'settings.runMoved': '远程 Codex 命令、远程工作目录和审批模式已移到对话输入区的 Codex 选项，可在每次对话中选择。',
       save: '保存配置',
       saving: '保存中…',
       saved: '配置已保存。',
@@ -110,6 +127,22 @@ window.__ModuleLoader__.load({
       'password.saved': 'Password saved.',
       'password.cleared': 'Password cleared.',
       'password.failed': 'Failed to save password: {msg}',
+      'composer.title': 'Remote Codex options',
+      'composer.trigger': 'Codex · {mode}',
+      'composer.loading': 'Codex loading…',
+      'composer.save': 'Save',
+      'composer.saving': 'Saving…',
+      'composer.cancel': 'Cancel',
+      'composer.saveFailed': 'Save failed: {msg}',
+      'composer.loadFailed': 'Load failed: {msg}',
+      'mode.label': 'Approval mode',
+      'mode.default': 'Default (no flag)',
+      'mode.approve': 'Auto approve (approve-for-me)',
+      'mode.full': 'Full access (bypass approvals and sandbox)',
+      'mode.short.default': 'Default',
+      'mode.short.approve': 'Auto approve',
+      'mode.short.full': 'Full access',
+      'settings.runMoved': 'The remote Codex command, working directory and approval mode moved to the Codex control in the composer, where they are chosen per conversation.',
       save: 'Save configuration',
       saving: 'Saving…',
       saved: 'Configuration saved.',
@@ -143,11 +176,19 @@ window.__ModuleLoader__.load({
       msg: { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #666)' },
       ok: { fontSize: 12, color: 'var(--dsw-alias-state-success-primary, #2e9e5b)' },
       err: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #d14343)' },
+      trigger: { font: 'inherit', fontSize: 13, padding: '0 6px', borderRadius: 6, border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary, #666)', cursor: 'pointer', height: 28, display: 'inline-flex', alignItems: 'center' },
+      triggerLabel: { whiteSpace: 'nowrap' },
+      popover: { position: 'fixed', zIndex: 10000, width: 320, maxWidth: 'calc(100vw - 16px)', display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 10, border: '.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.35))', background: 'var(--dsw-alias-bg-overlay, #fff)', color: 'var(--dsw-alias-label-primary, inherit)', boxShadow: '0 8px 24px rgba(0, 0, 0, .18)', boxSizing: 'border-box' },
+      popoverTitle: { fontSize: 13, fontWeight: 600 },
+      popoverFooter: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 },
+      fieldLabel: { fontSize: 12, fontWeight: 500, color: 'var(--dsw-alias-label-secondary, #666)' },
+      optionList: { display: 'flex', flexDirection: 'column', gap: 4 },
+      option: { font: 'inherit', fontSize: 13, textAlign: 'left', padding: '7px 9px', borderRadius: 6, border: '.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.25))', background: 'transparent', color: 'inherit', cursor: 'pointer' },
+      optionActive: { background: 'var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,.15))', borderColor: 'var(--dsw-alias-brand-primary, #3b6ef5)' },
     }
 
     const DEFAULTS = {
-      host: '', port: 22, username: '', privateKeyPath: '', command: 'codex',
-      remoteCwd: '', approvalMode: '--dangerously-bypass-approvals-and-sandbox',
+      host: '', port: 22, username: '', privateKeyPath: '',
       timeoutMs: 600000, maxOutputChars: 24000,
     }
 
@@ -293,15 +334,10 @@ window.__ModuleLoader__.load({
       if (loading) return h('div', { style: S.page }, h('h2', { style: S.h2 }, t('title')), h('p', { style: S.intro }, t('loading')))
       if (loadError) return h('div', { style: S.page }, h('h2', { style: S.h2 }, t('title')), h('p', { style: S.err }, loadError))
 
-      const approvalOptions = [
-        { value: '--dangerously-bypass-approvals-and-sandbox', label: t('approval.default') },
-        { value: '--approve-for-me', label: t('approval.approve') },
-        { value: '', label: t('approval.none') },
-      ]
-
       return h('div', { style: S.page },
         h('h2', { style: S.h2 }, t('title')),
         h('p', { style: S.intro }, t('intro')),
+        h('p', { style: S.hint }, t('settings.runMoved')),
 
         h('section', { style: S.section },
           h('h3', { style: S.legend }, t('group.host')),
@@ -325,16 +361,6 @@ window.__ModuleLoader__.load({
               passwordMsg.text ? h('span', { style: passwordMsg.kind === 'err' ? S.err : S.ok }, passwordMsg.text) : null))),
 
         h('section', { style: S.section },
-          h('h3', { style: S.legend }, t('group.runtime')),
-          h(Field, { id: 'remote-codex-command', label: t('field.command'), hint: t('hint.command') },
-            h('input', { id: 'remote-codex-command', style: S.input, type: 'text', value: draft.command, spellCheck: false, autoComplete: 'off', onChange: (e) => setField('command', e.target.value) })),
-          h(Field, { id: 'remote-codex-remoteCwd', label: t('field.remoteCwd'), hint: t('hint.remoteCwd') },
-            h('input', { id: 'remote-codex-remoteCwd', style: S.input, type: 'text', value: draft.remoteCwd, spellCheck: false, autoComplete: 'off', onChange: (e) => setField('remoteCwd', e.target.value) })),
-          h(Field, { id: 'remote-codex-approvalMode', label: t('field.approvalMode'), hint: t('hint.approvalMode') },
-            h('select', { id: 'remote-codex-approvalMode', style: S.input, value: approvalOptions.some((o) => o.value === draft.approvalMode) ? draft.approvalMode : '', onChange: (e) => setField('approvalMode', e.target.value) },
-              approvalOptions.map((opt) => h('option', { key: opt.value, value: opt.value }, opt.label))))),
-
-        h('section', { style: S.section },
           h('h3', { style: S.legend }, t('group.limits')),
           h('div', { style: S.rowInline },
             h('div', { style: S.col },
@@ -352,6 +378,171 @@ window.__ModuleLoader__.load({
           testMsg.text ? h('span', { style: testMsg.kind === 'err' ? S.err : S.ok }, testMsg.text) : null))
     }
 
+    const RUN_MODES = [
+      { value: '', key: 'mode.default', shortKey: 'mode.short.default' },
+      { value: '--approve-for-me', key: 'mode.approve', shortKey: 'mode.short.approve' },
+      { value: '--dangerously-bypass-approvals-and-sandbox', key: 'mode.full', shortKey: 'mode.short.full' },
+    ]
+
+    function RemoteCodexRunControl(props) {
+      const t = props.t
+      const sessionId = props.sessionId
+      const [options, setOptions] = React.useState(null)
+      const [draft, setDraft] = React.useState(null)
+      const [loadError, setLoadError] = React.useState('')
+      const [open, setOpen] = React.useState(false)
+      const [saving, setSaving] = React.useState(false)
+      const [saveError, setSaveError] = React.useState('')
+      const [position, setPosition] = React.useState(null)
+      const triggerRef = React.useRef(null)
+      const menuRef = React.useRef(null)
+
+      const load = React.useCallback(() => {
+        if (!sessionId) return
+        setLoadError('')
+        api('GET', '/dsh-remote-codex/session-options?sessionId=' + encodeURIComponent(sessionId))
+          .then((data) => {
+            setOptions(data.options)
+            setDraft(data.options)
+          })
+          .catch((error) => setLoadError(String(error?.message || error)))
+      }, [sessionId])
+
+      React.useEffect(() => {
+        setOpen(false)
+        setOptions(null)
+        setDraft(null)
+        load()
+      }, [load])
+
+      React.useEffect(() => {
+        if (!open) return
+        const onPointer = (event) => {
+          if (triggerRef.current && triggerRef.current.contains(event.target)) return
+          if (menuRef.current && menuRef.current.contains(event.target)) return
+          setOpen(false)
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') {
+            setOpen(false)
+            if (triggerRef.current) triggerRef.current.focus()
+          }
+        }
+        document.addEventListener('pointerdown', onPointer, true)
+        document.addEventListener('keydown', onKey, true)
+        return () => {
+          document.removeEventListener('pointerdown', onPointer, true)
+          document.removeEventListener('keydown', onKey, true)
+        }
+      }, [open])
+
+      if (!sessionId) return null
+
+      const currentMode = options ? (options.approvalMode || '') : ''
+      const current = RUN_MODES.find((mode) => mode.value === currentMode) || RUN_MODES[0]
+      const label = options ? t('composer.trigger', { mode: t(current.shortKey) }) : t('composer.loading')
+
+      const toggle = () => {
+        if (open) {
+          setOpen(false)
+          return
+        }
+        const rect = triggerRef.current ? triggerRef.current.getBoundingClientRect() : null
+        if (rect) {
+          setPosition({
+            left: Math.max(8, Math.min(rect.left, (window.innerWidth || 1024) - 340)),
+            bottom: Math.max(8, (window.innerHeight || 768) - rect.top + 8),
+          })
+        }
+        setDraft(options || null)
+        setSaveError('')
+        setOpen(true)
+        if (!options) load()
+      }
+
+      const save = async () => {
+        if (!draft || !sessionId) return
+        setSaving(true)
+        setSaveError('')
+        try {
+          const data = await api('POST', '/dsh-remote-codex/session-options', { sessionId, options: draft })
+          setOptions(data.options)
+          setDraft(data.options)
+          setOpen(false)
+        } catch (error) {
+          setSaveError(t('composer.saveFailed', { msg: String(error?.message || error) }))
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      const change = (key, value) => setDraft((prev) => ({
+        ...(prev || { command: 'codex', remoteCwd: '', approvalMode: '' }),
+        [key]: value,
+      }))
+
+      const popover = open ? ReactDOM.createPortal(
+        h('div', {
+          ref: menuRef,
+          role: 'dialog',
+          'aria-label': t('composer.title'),
+          style: { ...S.popover, left: (position && position.left) || 8, bottom: (position && position.bottom) || 8 },
+        },
+          h('div', { style: S.popoverTitle }, t('composer.title')),
+          h('div', { style: S.fieldLabel }, t('mode.label')),
+          h('div', { style: S.optionList }, RUN_MODES.map((mode) => h('button', {
+            key: mode.value || 'default',
+            type: 'button',
+            role: 'radio',
+            'aria-checked': (draft && (draft.approvalMode || '')) === mode.value,
+            style: { ...S.option, ...(draft && (draft.approvalMode || '') === mode.value ? S.optionActive : {}) },
+            onClick: () => change('approvalMode', mode.value),
+          }, t(mode.key)))),
+          h('label', { style: S.fieldLabel }, t('field.command')),
+          h('input', {
+            style: S.input,
+            type: 'text',
+            value: draft ? draft.command : '',
+            spellCheck: false,
+            autoComplete: 'off',
+            placeholder: 'codex',
+            onChange: (event) => change('command', event.target.value),
+          }),
+          h('label', { style: S.fieldLabel }, t('field.remoteCwd')),
+          h('input', {
+            style: S.input,
+            type: 'text',
+            value: draft ? draft.remoteCwd : '',
+            spellCheck: false,
+            autoComplete: 'off',
+            placeholder: t('hint.remoteCwd'),
+            onChange: (event) => change('remoteCwd', event.target.value),
+          }),
+          loadError ? h('div', { style: S.err }, t('composer.loadFailed', { msg: loadError })) : null,
+          saveError ? h('div', { style: S.err }, saveError) : null,
+          h('div', { style: S.popoverFooter },
+            h('button', {
+              type: 'button',
+              style: { ...S.button, opacity: saving || !draft ? 0.55 : 1 },
+              disabled: saving || !draft,
+              onClick: save,
+            }, saving ? t('composer.saving') : t('composer.save')),
+            h('button', { type: 'button', style: S.secondary, onClick: () => setOpen(false) }, t('composer.cancel')))),
+        document.body
+      ) : null
+
+      return h(React.Fragment, null,
+        h('button', {
+          ref: triggerRef,
+          type: 'button',
+          style: S.trigger,
+          'aria-haspopup': 'dialog',
+          'aria-expanded': open,
+          title: t('composer.title') + (loadError ? ' — ' + t('composer.loadFailed', { msg: loadError }) : ''),
+          onClick: toggle,
+        }, h('span', { style: S.triggerLabel }, label)),
+        popover)
+    }
     function SettingsIcon(props) {
       const size = props && props.size ? props.size : 16
       return h('span', { style: { display: 'inline-flex' }, 'aria-hidden': true },
@@ -375,6 +566,12 @@ window.__ModuleLoader__.load({
         name: 'settings.section.icon',
         id: 'remote-codex',
       }, SettingsIcon)), 'remote-codex: settings icon')
+      ctx.effect(() => ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+        name: 'conversation.input.left',
+        id: 'remote-codex-mode',
+        order: 10,
+        label: () => t('composer.title'),
+      }, (props) => h(RemoteCodexRunControl, { ...props, t }))), 'remote-codex: composer run options')
     }
 
     const inject = ['slots', 'locale']

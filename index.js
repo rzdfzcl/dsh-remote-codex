@@ -2,14 +2,10 @@
 // Host plugin: run Codex CLI on an SSH remote host through the local OpenSSH
 // client, without depending on dsh-remote or third-party npm packages.
 //
-// Also exposes a small Host config API for the browser settings page:
-//   GET  /api/dsh-remote-codex/config   -> current non-secret config + password state
-//   POST /api/dsh-remote-codex/config   -> save non-secret config (via configEditor)
-//   POST /api/dsh-remote-codex/password -> store/clear SSH password in credentials
-//   POST /api/dsh-remote-codex/test     -> test the current SSH connection
-//
-// Routes are registered on the Web server at /dsh-remote-codex/* and on the
-// shared /api Connection channel for the Desktop carrier.
+// The settings page configures the SSH host and limits; the remote run
+// options (Codex command, working directory, approval mode) are chosen per
+// conversation from the composer control and stored in a Host-side session
+// store (see session-options.js). The remote_codex tool reads both.
 
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -18,11 +14,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   readConfig,
+  legacyRunDefaults,
   saveConfig,
   describePassword,
   readPassword,
   storePassword,
 } from './host-config.js'
+import { createRunOptionsStore, normalizeRunOptions } from './session-options.js'
 
 export const inject = ['tools']
 
@@ -138,7 +136,7 @@ async function withAskpass(secret, fn) {
     ? `@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File "${ps1}"\r\n`
     : `#!/bin/sh\nprintf '%s\\n' ${posixQuote(secret)}\n`
   try {
-    if (isWindows) await writeFile(ps1, `Write-Output '${secret}'`, 'utf8')
+    if (isWindows) await writeFile(ps1, `Write-Output '${secret.replace(/'/g, "''")}'`, 'utf8')
     await writeFile(askpass, script, { encoding: 'utf8', mode: 0o700 })
     const env = { ...process.env, SSH_ASKPASS: askpass, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: 'none' }
     return await fn(env)
@@ -147,15 +145,15 @@ async function withAskpass(secret, fn) {
   }
 }
 
-function createRemoteCodexTool(getConfig, getPassword) {
+function createRemoteCodexTool(getConfig, getPassword, getRunOptions) {
   return {
     name: 'remote_codex',
-    description: 'Run Codex CLI on the configured SSH remote host and return its final answer. Requires host configuration in the Remote Codex plugin.',
+    description: 'Run Codex CLI on the configured SSH remote host and return its final answer. Runs with the remote run options chosen in this conversation (approval mode, remote working directory, command); configure the SSH host in the Remote Codex settings.',
     parameters: {
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'Task instructions for Codex.' },
-        cwd: { type: 'string', description: 'Remote working directory override.' },
+        cwd: { type: 'string', description: 'Remote working directory override for this call.' },
         model: { type: 'string', description: 'Codex model override.' },
         sandbox: {
           type: 'string',
@@ -180,7 +178,14 @@ function createRemoteCodexTool(getConfig, getPassword) {
     execute: async (args, exec) => {
       const cfg = getConfig()
       if (!cfg.host) throw fail('Remote Codex host is not configured. Set host in the Remote Codex plugin settings.', 'NOT_CONFIGURED')
-      const merged = args.cwd ? { ...cfg, remoteCwd: args.cwd } : cfg
+      const sessionId = typeof exec?.agent?.id === 'string' ? exec.agent.id : ''
+      const run = getRunOptions(sessionId)
+      const merged = {
+        ...cfg,
+        command: run.command || 'codex',
+        remoteCwd: args.cwd ? String(args.cwd) : run.remoteCwd,
+        approvalMode: run.approvalMode,
+      }
       const isWindows = /^[A-Za-z]:[\\/]/.test(merged.remoteCwd || '') || /^[A-Za-z]:[\\/]/.test(merged.command || '')
       const remoteScript = buildRemoteScript(merged, args.prompt, args.model, args.sandbox, isWindows)
       const password = await getPassword()
@@ -192,21 +197,31 @@ function createRemoteCodexTool(getConfig, getPassword) {
   }
 }
 
-// ---------- Host config API (one handler for Web and Desktop carriers) ----------
+// ---------- Host API (one handler for Web and Desktop carriers) ----------
 
 function jsonResponse(status, body) {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 }
 
-async function handleApi(ctx, state, pathname, method, bodyText) {
+function parseBody(bodyText) {
   try {
+    return bodyText.trim() ? JSON.parse(bodyText) : {}
+  } catch {
+    return undefined
+  }
+}
+
+async function handleApi(ctx, state, url, method, bodyText) {
+  try {
+    const parsed = new URL(url, 'http://localhost')
+    const pathname = parsed.pathname
     if (pathname === '/dsh-remote-codex/config') {
       if (method === 'GET') {
         return jsonResponse(200, { ok: true, config: state.getConfig(), password: await describePassword(ctx) })
       }
       if (method === 'POST') {
-        let body = {}
-        try { body = bodyText.trim() ? JSON.parse(bodyText) : {} } catch { return jsonResponse(400, { ok: false, error: 'invalid JSON body' }) }
+        const body = parseBody(bodyText)
+        if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
         const saved = await saveConfig(ctx, { ...state.getConfig(), ...(body.config || {}) })
         return jsonResponse(200, { ok: true, config: saved })
       }
@@ -214,8 +229,8 @@ async function handleApi(ctx, state, pathname, method, bodyText) {
     }
     if (pathname === '/dsh-remote-codex/password') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
-      let body = {}
-      try { body = bodyText.trim() ? JSON.parse(bodyText) : {} } catch { return jsonResponse(400, { ok: false, error: 'invalid JSON body' }) }
+      const body = parseBody(bodyText)
+      if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
       await storePassword(ctx, body.password)
       return jsonResponse(200, { ok: true, password: await describePassword(ctx) })
     }
@@ -228,6 +243,22 @@ async function handleApi(ctx, state, pathname, method, bodyText) {
       const result = password ? await withAskpass(password, run) : await run(undefined)
       const ok = result.exitCode === 0 && result.output.includes('DSH_REMOTE_CODEX_OK')
       return jsonResponse(200, { ok, exitCode: result.exitCode, output: result.output })
+    }
+    if (pathname === '/dsh-remote-codex/session-options') {
+      if (method === 'GET') {
+        const sessionId = parsed.searchParams.get('sessionId') || ''
+        if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
+        return jsonResponse(200, { ok: true, options: state.runOptions.get(sessionId) })
+      }
+      if (method === 'POST') {
+        const body = parseBody(bodyText)
+        if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+        if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
+        const options = state.runOptions.set(sessionId, normalizeRunOptions(body.options && typeof body.options === 'object' ? body.options : body, state.runOptions.get(sessionId)))
+        return jsonResponse(200, { ok: true, options })
+      }
+      return jsonResponse(405, { ok: false, error: 'method not allowed' })
     }
     return jsonResponse(404, { ok: false, error: 'not found' })
   } catch (error) {
@@ -251,7 +282,12 @@ function readNodeBody(req) {
 }
 
 function registerConfigRoutes(ctx, state) {
-  const apiPaths = ['/dsh-remote-codex/config', '/dsh-remote-codex/password', '/dsh-remote-codex/test']
+  const apiPaths = [
+    '/dsh-remote-codex/config',
+    '/dsh-remote-codex/password',
+    '/dsh-remote-codex/test',
+    '/dsh-remote-codex/session-options',
+  ]
 
   // Web carrier: plain HTTP routes on the Web server, guarded by DSH's own
   // browser admission (auth defaults to "required").
@@ -266,7 +302,7 @@ function registerConfigRoutes(ctx, state) {
             path,
             handler: async (req, res) => {
               const bodyText = req.method === 'POST' ? await readNodeBody(req).catch(() => '') : ''
-              const response = await handleApi(ctx, state, path, req.method || 'GET', bodyText)
+              const response = await handleApi(ctx, state, req.url || path, req.method || 'GET', bodyText)
               const text = await response.text()
               res.writeHead(response.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
               res.end(text)
@@ -294,7 +330,8 @@ function registerConfigRoutes(ctx, state) {
             requestBody: 'buffered',
             fetch: async (request) => {
               const bodyText = request.method === 'POST' ? await request.text() : ''
-              return handleApi(ctx, state, path, request.method, bodyText)
+              const url = new URL(request.url, 'http://localhost')
+              return handleApi(ctx, state, url.pathname + url.search, request.method, bodyText)
             },
           }))
         } catch (error) {
@@ -309,10 +346,11 @@ function registerConfigRoutes(ctx, state) {
 export async function apply(ctx, config) {
   const getConfig = () => readConfig(ctx, config)
   const getPassword = () => readPassword(ctx)
-  const state = { getConfig }
+  const runOptions = createRunOptionsStore(legacyRunDefaults(ctx, config))
+  const state = { getConfig, runOptions }
 
   ctx.effect(() => {
-    const tool = createRemoteCodexTool(getConfig, getPassword)
+    const tool = createRemoteCodexTool(getConfig, getPassword, (sessionId) => runOptions.get(sessionId))
     return ctx.tools.register(tool)
   })
 
