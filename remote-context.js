@@ -1,83 +1,23 @@
 // @local/dsh-remote-codex/remote-context
-// Resolve which remote host and directory a conversation belongs to.
-//
-// A remote workspace created by dsh-remote contains `.dsh-remote-meta.json`
-// at its local mirror root. That metadata is the source of truth for the SSH
-// host, port, user and remote directory. The matching dsh-remote machine entry
-// supplies the already-saved SSH credential. Without a remote workspace the
-// plugin's own Host settings remain a fallback for local-workspace tool calls.
+// Resolve which configured Codex server and remote directory a conversation
+// belongs to. This plugin is standalone: workspace markers and server records
+// are its own, not dsh-remote's.
 
-import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { readConfig, legacyRunDefaults, readPassword } from './host-config.js'
 import { posixQuote, runSshCollect } from './remote-ssh.js'
+import {
+  findServer,
+  readCodexWorkspaceMeta,
+  readServerPassword,
+  readServers,
+} from './server-config.js'
 
-export function readRemoteWorkspaceMeta(cwd) {
-  if (typeof cwd !== 'string' || cwd.length === 0) return undefined
-  const file = join(cwd, '.dsh-remote-meta.json')
-  try {
-    if (!existsSync(file)) return undefined
-    const meta = JSON.parse(readFileSync(file, 'utf8'))
-    if (!meta || typeof meta.host !== 'string' || meta.host.length === 0) return undefined
-    const port = Number(meta.port)
-    return {
-      host: meta.host,
-      port: Number.isFinite(port) && port >= 1 && port <= 65535 ? Math.trunc(port) : 22,
-      username: typeof meta.username === 'string' ? meta.username : '',
-      remotePath: typeof meta.remotePath === 'string' ? meta.remotePath : '',
-      alias: typeof meta.alias === 'string' ? meta.alias : '',
-    }
-  } catch {
-    return undefined
-  }
-}
+export const DEFAULT_COMMAND_TIMEOUT_MS = 600000
 
 export function isRemoteWorkspaceCwd(cwd) {
-  return readRemoteWorkspaceMeta(cwd) !== undefined
+  return readCodexWorkspaceMeta(cwd) !== undefined
 }
 
-function dshHome() {
-  return process.env.DSH_HOME || join(homedir(), '.dsh')
-}
-
-function readMachines() {
-  try {
-    const parsed = JSON.parse(readFileSync(join(dshHome(), 'remote-workspaces', 'machines.json'), 'utf8'))
-    if (Array.isArray(parsed?.list)) return parsed.list
-    if (Array.isArray(parsed)) return parsed
-    return []
-  } catch {
-    return []
-  }
-}
-
-function pathKey(value) {
-  return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-}
-
-/** Find the dsh-remote machine entry that owns this workspace. */
-function findMachine(meta) {
-  const alias = meta.alias || ''
-  let best
-  let bestScore = 0
-  for (const machine of readMachines()) {
-    if (!machine || typeof machine !== 'object') continue
-    let score = 0
-    if (alias && (machine.name === alias || machine.host === alias)) score += 4
-    if (machine.host === meta.host || machine.name === meta.host) score += 4
-    if (machine.username && machine.username === meta.username) score += 1
-    if (machine.port && Number(machine.port) === Number(meta.port)) score += 1
-    if (machine.workspace && meta.remotePath && pathKey(machine.workspace) === pathKey(meta.remotePath)) score += 2
-    if (score > bestScore) {
-      bestScore = score
-      best = machine
-    }
-  }
-  return bestScore >= 4 ? best : undefined
-}
-
-/** Resolve the Session's workspace directory (local mirror for remote workspaces). */
+/** Resolve the Session's workspace directory. */
 export function resolveSessionCwd(ctx, sessionId) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
   try {
@@ -97,67 +37,53 @@ function envPassword() {
   return process.env.DSH_REMOTE_CODEX_PASSWORD || process.env.TENCENT_CLOUD_PASSWORD || ''
 }
 
-/**
- * Resolve host + auth + remote directory for one operation.
- * @returns {Promise<object|undefined>} undefined when nothing is configured.
- */
-export async function resolveRemoteTarget(ctx, config, options = {}) {
-  const cfg = readConfig(ctx, config)
-  const legacy = legacyRunDefaults(ctx, config)
-  const cwd = options.cwdOverride || options.sessionCwd || resolveSessionCwd(ctx, options.sessionId)
-  const meta = options.meta || readRemoteWorkspaceMeta(cwd)
-  const isWindowsPath = (value) => /^[A-Za-z]:[\\/]/.test(value || '')
-
-  if (meta) {
-    const machine = findMachine(meta)
-    let password = typeof machine?.password === 'string' ? machine.password : ''
-    const privateKeyPath = typeof machine?.privateKeyPath === 'string' ? machine.privateKeyPath : ''
-    const passphrase = typeof machine?.passphrase === 'string' ? machine.passphrase : ''
-    const useAgent = Boolean(machine?.useAgent)
-    if (!password && !privateKeyPath && !useAgent) {
-      password = (await readPassword(ctx)) || envPassword()
-    }
-    const remotePath = options.cwdOverride || meta.remotePath || legacy.remoteCwd || ''
-    return {
-      host: meta.host,
-      port: meta.port,
-      username: meta.username,
-      password,
-      privateKeyPath,
-      passphrase,
-      useAgent,
-      sshBinary: '',
-      sshOptions: [],
-      remotePath,
-      command: '',
-      timeoutMs: cfg.timeoutMs,
-      maxOutputChars: cfg.maxOutputChars,
-      source: 'workspace',
-      workspaceCwd: cwd,
-      isWindows: isWindowsPath(remotePath) || isWindowsPath(legacy.command),
-    }
-  }
-
-  if (!cfg.host) return undefined
-  const remotePath = options.cwdOverride || legacy.remoteCwd || ''
+async function targetFromServer(ctx, server) {
+  if (!server || !server.host) return undefined
+  const password = (await readServerPassword(ctx, server.id)) || envPassword()
   return {
-    host: cfg.host,
-    port: cfg.port,
-    username: cfg.username,
-    password: (await readPassword(ctx)) || envPassword(),
-    privateKeyPath: cfg.privateKeyPath,
+    host: server.host,
+    port: server.port || 22,
+    username: server.username,
+    password,
+    privateKeyPath: server.privateKeyPath,
     passphrase: '',
     useAgent: false,
     sshBinary: '',
     sshOptions: [],
-    remotePath,
-    command: legacy.command || '',
-    timeoutMs: cfg.timeoutMs,
-    maxOutputChars: cfg.maxOutputChars,
-    source: 'settings',
-    workspaceCwd: cwd,
-    isWindows: isWindowsPath(remotePath) || isWindowsPath(legacy.command),
+    remotePath: server.remotePath || '',
+    command: '',
+    timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
+    source: 'server',
+    serverId: server.id,
+    isWindows: /^[A-Za-z]:[\\/]/.test(server.remotePath || ''),
   }
+}
+
+/**
+ * Resolve the configured server for a session workspace, or for an explicit
+ * server id (catalog prefetch/test). Local workspaces return undefined.
+ */
+export async function resolveRemoteTarget(ctx, options = {}) {
+  let server
+  if (options.serverId) {
+    server = findServer(ctx, options.serverId)
+  } else {
+    const cwd = options.sessionCwd || resolveSessionCwd(ctx, options.sessionId)
+    const meta = readCodexWorkspaceMeta(cwd)
+    if (meta) server = findServer(ctx, meta.serverId)
+  }
+  return targetFromServer(ctx, server)
+}
+
+/** Pick the first configured server for global model-catalog discovery. */
+export async function resolveDefaultRemoteTarget(ctx) {
+  const servers = readServers(ctx)
+  for (const server of servers) {
+    if (!server.host) continue
+    const target = await resolveRemoteTarget(ctx, { serverId: server.id })
+    if (target) return target
+  }
+  return undefined
 }
 
 const commandCache = new Map()
@@ -201,14 +127,8 @@ async function findPosixCodex(target) {
   return pickCodexPath(result.stdout)
 }
 
-/**
- * Find the remote Codex CLI without requiring the user to type a versioned
- * WindowsApps path. Results are cached briefly per SSH endpoint. When the
- * remote platform is not known from the workspace path, both platforms are
- * tried so the settings fallback works for Windows and POSIX hosts alike.
- */
-export async function discoverCodexCommand(ctx, target, config) {
-  const legacy = legacyRunDefaults(ctx, config)
+/** Find the remote Codex CLI without requiring a versioned WindowsApps path. */
+export async function discoverCodexCommand(ctx, target) {
   if (target.command) return target.command
   const key = `${target.host}:${target.port || 22}:${target.username || ''}`
   const cached = commandCache.get(key)
@@ -228,7 +148,7 @@ export async function discoverCodexCommand(ctx, target, config) {
     command = await tryPosix()
     if (!command) command = await tryWindows()
   }
-  if (!command) command = legacy.command || 'codex'
+  if (!command) command = 'codex'
   commandCache.set(key, { value: command, at: Date.now() })
   return command
 }

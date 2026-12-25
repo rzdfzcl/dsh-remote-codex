@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-remote-codex",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "type": "module",
-  "description": "DeepSeek Harness plugin: use Codex CLI on the remote host of the selected remote workspace as the conversation model, loading that workspace's SSH host, remote directory and remote Codex configuration automatically.",
+  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and workspace. Workspaces appear under a Codex group with the Codex logo.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -30,12 +30,15 @@
   "files": [
     "index.js",
     "client.js",
-    "host-config.js",
+    "server-config.js",
+    "server-api.js",
     "remote-context.js",
     "remote-ssh.js",
+    "remote-models.js",
     "codex-bridge.js",
     "codex-threads.js",
-    "remote-models.js",
+    "dsh-sync.js",
+    "codex-logo.png",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -49,10 +52,11 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-locale"
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
   }
 }
-
-

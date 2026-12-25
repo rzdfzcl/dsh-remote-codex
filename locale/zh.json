@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "远程 Codex CLI",
-    "description": "选择远程工作区后，对话自动使用该远程主机的 Codex CLI 作为模型：自动加载工作区的 SSH 主机、远程目录和 Codex 自身配置，使用体感与本地 Codex 一致。也保留 remote_codex 工具与主机设置页作为本地工作区的备用入口；远程主机需已安装并登录 Codex CLI。"
+    "description": "独立运行，不依赖 dsh-remote。插件自带 Codex 服务器设置（服务器名/主机/端口/用户名/密码或私钥/远程目录，无超时与输出配置），为每台服务器创建独立 Codex 工作区；侧栏用工作区树显示 Codex → 服务器 → 会话三级并带 Codex 图标。只有这些 Codex 工作区的会话进入远程 Codex 模式，模型、思考深度、权限和工作目录都取自远程 Codex 的真实配置。"
   }
 }

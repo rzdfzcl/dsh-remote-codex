@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Remote Codex CLI",
-    "description": "After you select a remote workspace, the conversation automatically uses Codex CLI on that remote host as its model: the workspace's SSH host, remote directory and Codex's own configuration are loaded, so it feels like local Codex. The remote_codex tool and host settings remain as a fallback for local workspaces; Codex CLI must be installed and authenticated on the remote host."
+    "description": "Standalone, with no dsh-remote dependency. The plugin has its own Codex server settings (server name, host, port, username, password or private key, remote directory; no timeout or output settings) and creates an independent Codex workspace per server. In Workspace Tree view the sidebar shows Codex → server → sessions with a Codex icon. Only conversations in these Codex workspaces enter remote Codex mode; the model, reasoning depth, permissions and working directory all come from remote Codex's own configuration."
   }
 }

@@ -1,0 +1,184 @@
+// @local/dsh-remote-codex/server-api
+// Host HTTP/Fetch API for the server settings page.
+
+import { runSshCollect } from './remote-ssh.js'
+import {
+  describeServers,
+  findServer,
+  listCodexWorkspaceIds,
+  migrateLegacyServers,
+  readServers,
+  readServerPassword,
+  saveServers,
+  syncCodexWorkspaces,
+  workspaceRoot,
+} from './server-config.js'
+import { resolveDefaultRemoteTarget } from './remote-context.js'
+import { getCodexModelCatalog } from './remote-models.js'
+
+function jsonResponse(status, body) {
+  return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
+}
+
+function parseBody(bodyText) {
+  try {
+    return bodyText.trim() ? JSON.parse(bodyText) : {}
+  } catch {
+    return undefined
+  }
+}
+
+function isWindowsPath(value) {
+  return /^[A-Za-z]:[\\/]/.test(value || '')
+}
+
+async function handleApi(ctx, state, url, method, bodyText) {
+  try {
+    const parsed = new URL(url, 'http://localhost')
+    const pathname = parsed.pathname
+    if (pathname === '/dsh-remote-codex/servers') {
+      if (method === 'GET') {
+        try { await migrateLegacyServers(ctx, state.rawConfig) } catch {}
+        const servers = readServers(ctx, state.rawConfig)
+        return jsonResponse(200, {
+          ok: true,
+          servers: await describeServers(ctx, servers),
+          workspaceRoot: workspaceRoot(),
+          workspaceIds: await listCodexWorkspaceIds(ctx),
+        })
+      }
+      if (method === 'POST') {
+        const body = parseBody(bodyText)
+        if (body === undefined || !Array.isArray(body.servers)) {
+          return jsonResponse(400, { ok: false, error: 'servers must be an array' })
+        }
+        const servers = await saveServers(ctx, body.servers, state.rawConfig)
+        await syncCodexWorkspaces(ctx, servers)
+        void (async () => {
+          try {
+            const target = await resolveDefaultRemoteTarget(ctx)
+            if (target) await getCodexModelCatalog(ctx, target)
+          } catch {}
+        })()
+        return jsonResponse(200, {
+          ok: true,
+          servers: await describeServers(ctx, servers),
+          workspaceRoot: workspaceRoot(),
+          workspaceIds: await listCodexWorkspaceIds(ctx),
+        })
+      }
+      return jsonResponse(405, { ok: false, error: 'method not allowed' })
+    }
+    if (pathname === '/dsh-remote-codex/test') {
+      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const body = parseBody(bodyText)
+      if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+      const input = body.server && typeof body.server === 'object' ? body.server : {}
+      const existing = typeof input.id === 'string' ? findServer(ctx, input.id, state.rawConfig) : undefined
+      const server = { ...(existing || {}), ...input }
+      if (!server.host) return jsonResponse(400, { ok: false, error: 'host is required' })
+      const password = typeof body.password === 'string' && body.password.length > 0
+        ? body.password
+        : ((server.id ? await readServerPassword(ctx, server.id) : '')
+          || process.env.DSH_REMOTE_CODEX_PASSWORD
+          || process.env.TENCENT_CLOUD_PASSWORD
+          || '')
+      const target = {
+        host: String(server.host),
+        port: Number(server.port) || 22,
+        username: typeof server.username === 'string' ? server.username : '',
+        privateKeyPath: typeof server.privateKeyPath === 'string' ? server.privateKeyPath : '',
+        password,
+        passphrase: '',
+        useAgent: false,
+        sshBinary: '',
+        sshOptions: [],
+        remotePath: typeof server.remotePath === 'string' ? server.remotePath : '',
+        command: '',
+        timeoutMs: 30000,
+        isWindows: isWindowsPath(server.remotePath),
+      }
+      const result = await runSshCollect(target, 'echo DSH_REMOTE_CODEX_OK', {
+        timeoutMs: 30000,
+        maxOutputChars: 4000,
+      })
+      const ok = result.exitCode === 0 && result.output.includes('DSH_REMOTE_CODEX_OK')
+      return jsonResponse(200, { ok, exitCode: result.exitCode, output: result.output })
+    }
+    return jsonResponse(404, { ok: false, error: 'not found' })
+  } catch (error) {
+    return jsonResponse(400, { ok: false, error: String(error?.message || error) })
+  }
+}
+
+function readNodeBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      size += buf.length
+      if (size > 256 * 1024) { reject(new Error('request body too large')); req.destroy(); return }
+      chunks.push(buf)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
+export function registerServerApi(ctx, rawConfig) {
+  const state = { rawConfig }
+  const apiPaths = ['/dsh-remote-codex/servers', '/dsh-remote-codex/test']
+
+  ctx.inject(['webServer'], (inner) => {
+    const webServer = inner.get('webServer')
+    inner.effect(() => {
+      const disposers = []
+      for (const path of apiPaths) {
+        try {
+          disposers.push(webServer.register({
+            kind: 'exact',
+            path,
+            handler: async (req, res) => {
+              const bodyText = req.method === 'POST' ? await readNodeBody(req).catch(() => '') : ''
+              const response = await handleApi(ctx, state, req.url || path, req.method || 'GET', bodyText)
+              const text = await response.text()
+              res.writeHead(response.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(text)
+            },
+          }))
+        } catch (error) {
+          ctx.logger?.warn?.(`remote-codex: route ${path} not registered: ${error?.message || error}`)
+        }
+      }
+      return () => { for (const dispose of disposers) dispose?.() }
+    }, 'dsh-remote-codex: web server routes')
+  })
+
+  ctx.inject(['connection'], (inner) => {
+    const connection = inner.get('connection')
+    if (typeof connection?.fetch?.register !== 'function') return
+    inner.effect(() => {
+      const disposers = []
+      for (const path of apiPaths) {
+        try {
+          disposers.push(connection.fetch.register({
+            path: '/api' + path,
+            methods: ['GET', 'POST'],
+            requestBody: 'buffered',
+            fetch: async (request) => {
+              const bodyText = request.method === 'POST' ? await request.text() : ''
+              const url = new URL(request.url, 'http://localhost')
+              return handleApi(ctx, state, path + url.search, request.method, bodyText)
+            },
+          }))
+        } catch (error) {
+          ctx.logger?.warn?.(`remote-codex: fetch route ${path} not registered: ${error?.message || error}`)
+        }
+      }
+      return () => Promise.all(disposers.map((dispose) => dispose?.().catch?.(() => {})))
+    }, 'dsh-remote-codex: connection fetch routes')
+  })
+}
+
+

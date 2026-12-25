@@ -1,28 +1,26 @@
 # dsh-remote-codex
 
-DeepSeek Harness (DSH) plugin that uses **Codex CLI on the remote host of the selected remote workspace as the conversation's model backend**, over the local OpenSSH client. It has no third-party npm dependencies and does not import the `dsh-remote` plugin.
+DeepSeek Harness (DSH) plugin for using **Codex CLI on remote servers as the conversation model**. It is a **standalone** plugin: it does not depend on or read credentials from `dsh-remote`.
 
-## What it does
+## What you get
 
-When you select a remote workspace in the left sidebar (for example a workspace created by `dsh-remote`), a new or resumed conversation in that workspace automatically switches its DSH model to **Remote Codex / Codex**. Each turn is then executed by Codex CLI **on that remote host, in that remote directory**, using Codex's own `~/.codex/config.toml`, model, approval settings, MCP servers and tools. The conversation feels like using Codex locally, except Codex runs on the remote server.
-
-Concretely, the plugin:
-
-- reads `.dsh-remote-meta.json` from the selected workspace to obtain the SSH host, port, user and remote directory;
-- reuses the SSH credential already saved by `dsh-remote` for that machine when available (otherwise the plugin's own credential store or local SSH key/agent);
-- runs `codex exec --json` on the remote host with the workspace's remote directory as its working directory, streaming Codex reasoning/text back into the DSH conversation;
-- discovers remote Codex's real model list with `codex debug models` and shows it in DSH's model selector (for example GPT-6.3-Astra, GPT-6.2-Sol, ...), auto-selecting the remote configured/recommended default;
-- keeps the same Codex thread for later turns of a DSH session (mapping stored in `~/.dsh/remote-codex/threads.json`);
-- passes the model chosen in DSH's selector as `--model` (the default is the remote Codex configured/recommended model), while leaving sandbox, approval, MCP and other configuration to remote Codex itself; DSH's own system prompt and tool schemas are not sent.
-
-The original `remote_codex` tool and host settings page remain available as a fallback for local workspaces.
+- **Own Codex servers**: a **Settings → Codex 服务器** page maintains the server list: server name, host, port, username, password or private key path, and remote directory. There is **no timeout or output configuration**.
+- **Independent Codex workspaces**: each server gets a Codex child workspace under a parent **Codex** workspace. The child workspace title is the **server name from the settings page**. No local workspace is mixed into this group.
+- **Three-level workspace tree**: in the sidebar workspace area open **View options → Group by → Workspace Tree** to see **Codex → server → sessions**. The Codex workspaces show the **Codex logo**.
+- **Remote Codex mode only in Codex workspaces**: selecting a Codex child workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
+- **Real remote Codex state**:
+  - model list from remote `codex debug models` (for example GPT-6.3-Astra, GPT-6.2-Sol, ...);
+  - reasoning depth (`low`, `medium`, `high`, ...) from remote model metadata and config, passed as `--effort`;
+  - permissions from remote Codex `sandbox_mode` / `approval_policy` mirrored into DSH's permission preset, and changing DSH's permission selector is passed back to Codex;
+  - working directory is the configured remote directory.
+- **Thread continuity** per DSH session (`~/.dsh/remote-codex/threads.json`).
 
 ## Requirements
 
 - DSH `0.3.0-rc.5` or newer (`^0.3.0-rc.5`).
-- Local OpenSSH client (`ssh`) available on the machine running DSH.
-- A remote workspace with `.dsh-remote-meta.json` at its root (such as one created by `dsh-remote`) for automatic selection.
-- Codex CLI installed and authenticated on the remote host. On Windows the plugin discovers `codex` on PATH or the installed `OpenAI.Codex` app package (`app\resources\codex.exe`) automatically.
+- Local OpenSSH client (`ssh`).
+- Codex CLI installed and authenticated on each remote server. On Windows the plugin discovers `codex` on PATH or the installed `OpenAI.Codex` app package (`app\resources\codex.exe`); on POSIX it uses `command -v codex`.
+- SSH access to each server. The plugin uses the password or private key configured on its own settings page (or the local SSH agent). It does not read `dsh-remote` machines or mirrors.
 
 ## Install from GitHub
 
@@ -32,62 +30,51 @@ In **Plugins → Add plugin**, enter:
 github:rzdfzcl/dsh-remote-codex
 ```
 
-or the repository URL:
+or use the repository URL. Install and enable the bundle.
 
-```
-https://github.com/rzdfzcl/dsh-remote-codex
-```
+## Configure servers
 
-Then install and enable the bundle.
-
-## Use it
-
-1. Select the remote workspace in the sidebar.
-2. Start a new conversation (or resume one) in that workspace. The model selector in the conversation area shows the **Remote Codex** provider with the remote Codex models (for example **GPT-6.2-Sol**) and auto-selects the remote default.
-3. Send messages normally. Codex does the work on the remote host. The conversation is stored in DSH's session log as usual.
-4. If you need a different model for a live conversation, choose it in DSH's model selector. The automatic selection is applied when an agent is created/resumed.
-
-While Codex is working, DSH displays Codex's assistant text and reasoning. Codex's own command/file tool executions happen on the remote host and are not rendered as DSH tool cards.
-
-## Fallback: host settings and the `remote_codex` tool
-
-For local-workspace use (or when you want to call Codex explicitly as a tool), **Settings → 远程 Codex 主机** remains available:
+Open **Settings → Codex 服务器** and add one entry per remote server:
 
 | Field | Meaning |
 | --- | --- |
-| Host address | Fallback SSH host, e.g. `example.com` |
+| Server name | Shown as the child workspace title in the sidebar, e.g. `TencentCloud` |
+| Host | SSH host address |
 | Port | SSH port, default `22` |
 | Username | SSH login user |
-| SSH password | Saved to DSH credential storage; leave blank to keep the current one |
 | Private key path | Optional local private key path |
-| Timeout (ms) | Maximum duration of one remote run |
-| Max output characters | Cap for stdout/stderr returned to the tool |
+| SSH password | Stored in DSH credential storage; leave blank to keep the saved password |
+| Remote directory | Remote Codex working directory, e.g. `C:\WorkSpace` |
 
-The `remote_codex` tool takes `prompt` (required), plus optional `cwd`, `model` and `sandbox` overrides. In a remote workspace these resolve to that workspace's host/directory; otherwise they use this fallback host.
+Click **Test connection** to check SSH, then **Save**. Saving creates or updates the **Codex** parent workspace and one child workspace per server. The old single-host plugin configuration is migrated to the first server entry automatically. If the old host matches an ~/.ssh/config Host alias, that alias becomes the server/host name; otherwise the host address is used. You can rename it.
 
-## SSH credentials
+## Use Codex workspaces
 
-When the selected workspace's matching `dsh-remote` machine entry is found, its saved password / private key / passphrase is used automatically (the password is never copied into the plugin's config). Otherwise the plugin uses a password saved on its own settings page (`dsh-remote-codex/ssh-password`) or the local SSH key/agent. The plugin's settings password is kept in DSH's credential store, never written to `cordis.patch.yml` and never echoed back to the page.
+1. Open the sidebar workspace view options and set **Group by → Workspace Tree** (once).
+2. You will see **Codex → \<server name\> → sessions**. Expand the server workspace and start a new conversation.
+3. The conversation automatically switches to the **Remote Codex** provider with the remote model, reasoning depth and permission preset. Codex runs on the remote server in the configured remote directory.
+4. Local workspaces remain normal. Changing DSH's model or permission for a Codex conversation changes what Codex receives; the deployment default is restored to a local model so Codex mode does not leak into local workspaces.
 
-The settings API routes are registered on the DSH Web server (`/dsh-remote-codex/*`) and on the Desktop `/api` carrier, protected by DSH's normal browser authentication.
+## How it works
 
-## Known limitations
+The plugin registers a DSH LLM provider (`remote-codex`). Codex workspaces are local placeholder directories under `~/.dsh/codex-workspaces/`; they contain only a `.codex-workspace.json` marker naming the configured server. They do not mirror remote files. Codex runs over SSH on the remote server, so edits and commands happen there; DSH's local file tree/terminal will not show the remote files.
 
-- The automatic Remote Codex selection requires a workspace whose root has `.dsh-remote-meta.json`. Without a remote workspace, only the explicit `remote_codex` tool can reach a host configured on the settings page.
-- The model catalog mirrors the remote Codex CLI (`codex debug models`). It is discovered when the plugin loads and refreshed in the background; a remote Codex version without that command falls back to its configured model or a synthetic Codex entry.
-- Remote Codex's internal command/file tool activity is not shown as DSH tool cards; only reasoning and assistant messages are streamed back.
-- Automatic selection is applied when a top-level agent is created/resumed (subagent sessions are not touched). A manually selected model stays in effect for that live session; the next resume/new agent selects Remote Codex again.
-- If the remote Codex account is rate-limited/out of quota, the error appears in the conversation as a model error.
+On each Codex turn the plugin runs `codex exec --json` on the remote host with the selected `--model`, `--effort`, `sandbox_mode` and `approval_policy`, streaming Codex reasoning/text into the DSH conversation. DSH's own system prompt and tool schemas are not sent; Codex uses its own tools. Codex's internal command/file tool activity is not rendered as DSH tool cards.
+
+Codex runs non-interactively through `codex exec`, so approval requests do not have an interactive prompt; set the remote Codex `approval_policy`/`sandbox_mode` (or DSH's permission preset, which is forwarded) according to your trust.
+
+## Notes
+
+- The Codex workspace icon comes from the Codex app icon and is used only to identify these workspaces.
+- The plugin has no timeout or output configuration; internal SSH command limits are fixed.
+- Removing a server from the settings page does not delete already-created workspaces or sessions.
+- The remote Codex account must have quota; quota/rate-limit errors appear in the conversation as model errors.
 
 ## Development
 
-Plain JavaScript, no build step. Host: `index.js` (plugin entry, model auto-selection, tool, API), `codex-bridge.js` (DSH LLM adapter and Codex JSONL bridge), `remote-models.js` (remote Codex model catalog discovery and cache), `remote-context.js` (workspace/machine resolution and CLI discovery), `remote-ssh.js` (OpenSSH transport, streaming and askpass), `codex-threads.js` (thread mapping), `host-config.js` (settings/credential helpers). Client: `client.js` (settings page only). Bundle row: `cordis.patch.yml`; plugin metadata: `locale/*.json`.
+Plain JavaScript, no build step. `index.js` (plugin entry, auto-selection, default/permission sync), `server-config.js` (server list, credentials, workspaces), `server-api.js` (settings/test routes), `codex-bridge.js` (DSH LLM adapter and Codex JSONL bridge), `remote-models.js` (remote model/reasoning/permission catalog), `dsh-sync.js` (DSH permission/default-model synchronization), `remote-context.js` (server resolution and CLI discovery), `remote-ssh.js` (OpenSSH transport), `codex-threads.js` (thread mapping), `client.js` (server settings page and workspace icon). Bundle row: `cordis.patch.yml`; metadata: `locale/*.json`.
 
 ## License
 
 MIT
-
-
-
-
 

@@ -52,6 +52,8 @@ export async function createSshAuth(target) {
 export function sshArguments(target, remoteScript) {
   const args = ['-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15']
   const usePassword = typeof target.password === 'string' && target.password.length > 0
+  const usePassphrase = typeof target.passphrase === 'string' && target.passphrase.length > 0
+  if (!usePassword && !usePassphrase) args.push('-o', 'BatchMode=yes')
   if (target.privateKeyPath && !usePassword) args.push('-i', target.privateKeyPath)
   if (Array.isArray(target.sshOptions)) args.push(...target.sshOptions)
   if (target.port && Number(target.port) !== 22) args.push('-p', String(target.port))
@@ -186,3 +188,4 @@ export async function* runSshLines(target, remoteScript, options = {}) {
     await auth.cleanup()
   }
 }
+

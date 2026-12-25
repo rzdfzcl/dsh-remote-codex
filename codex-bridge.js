@@ -8,7 +8,8 @@
 import { resolveRemoteTarget, discoverCodexCommand, resolveSessionCwd } from './remote-context.js'
 import { createThreadStore } from './codex-threads.js'
 import { runSshLines, cmdQuote, posixQuote } from './remote-ssh.js'
-import { getCodexModelCatalog, getActiveModelCatalog, FALLBACK_MODEL } from './remote-models.js'
+import { getCodexModelCatalog, getActiveModelCatalog, findCatalogModel, FALLBACK_MODEL } from './remote-models.js'
+import { resolveCodexPermissions } from './dsh-sync.js'
 
 export const REMOTE_CODEX_PROVIDER = 'remote-codex'
 export const REMOTE_CODEX_MODEL = FALLBACK_MODEL
@@ -114,9 +115,8 @@ export function buildCodexRemoteScript(target, command, options = {}) {
 }
 
 export class RemoteCodexAdapter {
-  constructor(ctx, getRawConfig) {
+  constructor(ctx) {
     this.ctx = ctx
-    this.getRawConfig = getRawConfig
     this.threads = createThreadStore()
   }
 
@@ -139,7 +139,7 @@ export class RemoteCodexAdapter {
   async listModels(provider) {
     let current
     try {
-      current = await getCodexModelCatalog(this.ctx, this.getRawConfig())
+      current = await getCodexModelCatalog(this.ctx)
     } catch {
       current = getActiveModelCatalog()
     }
@@ -155,6 +155,12 @@ export class RemoteCodexAdapter {
 
   async resolveModel(provider, model) {
     const entry = getActiveModelCatalog().models.find((candidate) => candidate.id === model)
+    const reasoning = entry && entry.efforts && entry.efforts.length > 0
+      ? {
+          efforts: entry.efforts,
+          ...(entry.defaultEffort ? { defaultEffort: entry.defaultEffort } : {}),
+        }
+      : undefined
     return {
       provider,
       id: model,
@@ -163,6 +169,7 @@ export class RemoteCodexAdapter {
       inputModalities: ['text'],
       context: { contextWindow: entry?.contextWindow || 200000 },
       defaultMaxTokens: entry?.defaultMaxTokens || 16384,
+      ...(reasoning ? { reasoning } : {}),
     }
   }
 
@@ -175,27 +182,34 @@ export class RemoteCodexAdapter {
 
   async *stream(options) {
     const ctx = this.ctx
-    const config = this.getRawConfig()
     const sessionId = typeof options.sessionId === 'string' ? options.sessionId : ''
     const sessionCwd = resolveSessionCwd(ctx, sessionId)
-    const target = await resolveRemoteTarget(ctx, config, { sessionId, sessionCwd })
+    const target = await resolveRemoteTarget(ctx, { sessionId, sessionCwd })
     if (!target) {
       throw llmError('Remote Codex needs a remote workspace or a configured SSH host.', 'MODEL_UNSUPPORTED')
     }
-    const command = await discoverCodexCommand(ctx, target, config)
+    const command = await discoverCodexCommand(ctx, target)
     target.command = command
 
     const threadId = sessionId ? this.threads.get(sessionId) : undefined
     const prompt = buildCodexPrompt(options.messages, Boolean(threadId))
     if (!prompt.trim()) throw llmError('Remote Codex received no user message.', 'INVALID_REQUEST')
     const catalog = getActiveModelCatalog()
-    const selectedModel = catalog && !catalog.fallback && catalog.models.some((model) => model.id === options.model)
-      ? options.model
-      : ''
+    const selectedEntry = findCatalogModel(options.model)
+    const selectedModel = selectedEntry && !catalog.fallback ? options.model : ''
+    const selectedEffort = options.reasoningEffort
+      || (selectedEntry && selectedEntry.defaultEffort)
+      || ''
+    const permissions = resolveCodexPermissions(ctx, sessionId, catalog.permissions)
+    const extraArgs = []
+    if (selectedModel) extraArgs.push('--model', selectedModel)
+    if (selectedEffort) extraArgs.push('--effort', String(selectedEffort))
+    if (permissions.sandbox) extraArgs.push('-c', `sandbox_mode='${permissions.sandbox}'`)
+    if (permissions.approval) extraArgs.push('-c', `approval_policy='${permissions.approval}'`)
     const script = buildCodexRemoteScript(target, command, {
       json: true,
       threadId,
-      extraArgs: selectedModel ? ['--model', selectedModel] : [],
+      extraArgs,
     })
 
     const lineState = { exitCode: null, stderr: '', aborted: false, timedOut: false }
@@ -339,6 +353,7 @@ export class RemoteCodexAdapter {
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
+
 
 
 

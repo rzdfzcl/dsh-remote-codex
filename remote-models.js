@@ -1,74 +1,31 @@
 // @local/dsh-remote-codex/remote-models
 // Discover the real model catalog used by Codex CLI on the remote host, so
-// DSH's model selector shows the same models as remote Codex (for example
-// GPT-6.2 Sol) instead of a synthetic "Codex" entry. Discovery uses
+// DSH's model selector shows the same models, reasoning depths and permission
+// situation as remote Codex instead of synthetic entries. Discovery uses
 // `codex debug models` plus the remote Codex config file; the result is cached.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { readConfig } from './host-config.js'
-import { resolveRemoteTarget, discoverCodexCommand, readRemoteWorkspaceMeta } from './remote-context.js'
+import { discoverCodexCommand, resolveDefaultRemoteTarget } from './remote-context.js'
 import { runSshCollect, cmdQuote, posixQuote } from './remote-ssh.js'
 
 const CACHE_TTL_MS = 30 * 60 * 1000
+
+function endpointKey(target) {
+  return `${target.host}:${target.port || 22}:${target.username || ''}`
+}
 const FALLBACK_MODEL = 'codex'
+const SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access'])
 
 let catalog = {
   at: 0,
   endpoint: '',
   signature: '',
   models: [],
-  defaultModel: FALLBACK_MODEL,
+  defaultModel: '',
   fallback: true,
+  permissions: { sandbox: 'workspace-write', approval: 'on-request' },
   changed: false,
 }
 let inflight = null
-
-function dshHome() {
-  return process.env.DSH_HOME || join(homedir(), '.dsh')
-}
-
-function endpointKey(target) {
-  return `${target.host}:${target.port || 22}:${target.username || ''}`
-}
-
-/** Immediate mirror directories under dsh-remote's remote-workspaces root. */
-function findWorkspaceMirrors() {
-  const root = join(dshHome(), 'remote-workspaces')
-  const found = []
-  try {
-    for (const hostEntry of readdirSync(root, { withFileTypes: true })) {
-      if (!hostEntry.isDirectory() || hostEntry.name.startsWith('.')) continue
-      const hostDir = join(root, hostEntry.name)
-      if (existsSync(join(hostDir, '.dsh-remote-meta.json'))) found.push(hostDir)
-      let children = []
-      try { children = readdirSync(hostDir, { withFileTypes: true }) } catch {}
-      for (const wsEntry of children) {
-        if (!wsEntry.isDirectory() || wsEntry.name.startsWith('.')) continue
-        const wsDir = join(hostDir, wsEntry.name)
-        if (existsSync(join(wsDir, '.dsh-remote-meta.json'))) found.push(wsDir)
-      }
-    }
-  } catch {
-    // No remote workspaces yet.
-  }
-  return found
-}
-
-/**
- * A target for catalog discovery without a session: prefer any known remote
- * workspace mirror, then the plugin's fallback Host settings.
- */
-export async function resolveDefaultRemoteTarget(ctx, config) {
-  for (const dir of findWorkspaceMirrors()) {
-    const meta = readRemoteWorkspaceMeta(dir)
-    if (!meta) continue
-    const target = await resolveRemoteTarget(ctx, config, { sessionCwd: dir })
-    if (target) return target
-  }
-  return resolveRemoteTarget(ctx, config, {})
-}
 
 function shellCommand(target, command, args) {
   const words = [command, ...args].map((word) => target.isWindows ? cmdQuote(word) : posixQuote(word))
@@ -94,6 +51,20 @@ function readConfigScript(target) {
   return `sh -lc ${posixQuote(inner)}`
 }
 
+function effortName(id) {
+  const key = String(id || '').toLowerCase()
+  const names = {
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra high',
+    max: 'Max',
+    ultra: 'Ultra',
+    persistent: 'Persistent',
+  }
+  return names[key] || (key ? key[0].toUpperCase() + key.slice(1) : String(id || ''))
+}
+
 function makeModel(id, name, description, priority) {
   return {
     id,
@@ -102,6 +73,8 @@ function makeModel(id, name, description, priority) {
     priority: Number.isFinite(Number(priority)) ? Number(priority) : 9999,
     contextWindow: 200000,
     defaultMaxTokens: 16384,
+    efforts: [],
+    defaultEffort: '',
   }
 }
 
@@ -118,6 +91,22 @@ function parseModelCatalog(text) {
     const visibility = typeof item.visibility === 'string' ? item.visibility : 'list'
     if (visibility !== 'list') continue
     seen.add(id)
+    const efforts = []
+    if (Array.isArray(item.supported_reasoning_levels)) {
+      for (const level of item.supported_reasoning_levels) {
+        if (!level || typeof level !== 'object' || typeof level.effort !== 'string' || !level.effort) continue
+        if (efforts.some((entry) => entry.id === level.effort)) continue
+        efforts.push({
+          id: level.effort,
+          name: effortName(level.effort),
+          ...(typeof level.description === 'string' && level.description ? { description: level.description } : {}),
+        })
+      }
+    }
+    const preferred = typeof item.default_reasoning_level === 'string' ? item.default_reasoning_level : ''
+    const defaultEffort = efforts.some((entry) => entry.id === preferred)
+      ? preferred
+      : (efforts[0]?.id || '')
     models.push({
       id,
       name: typeof item.display_name === 'string' && item.display_name ? item.display_name : id,
@@ -125,19 +114,19 @@ function parseModelCatalog(text) {
       priority: Number(item.priority),
       contextWindow: Number(item.max_context_window) || Number(item.context_window) || 200000,
       defaultMaxTokens: Number(item.max_output_tokens) || 16384,
+      efforts,
+      defaultEffort,
     })
   }
   return models
 }
 
-/** Read a top-level `model`/`profile` and the selected profile's model. */
-function parseConfiguredModel(text) {
-  const lines = String(text || '').split(/\r?\n/)
+/** Parse top-level/profile Codex config for model, reasoning and permissions. */
+function parseCodexConfig(text) {
+  const top = {}
+  const profiles = new Map()
   let section = ''
-  let profile = ''
-  let topModel = ''
-  const profileModels = new Map()
-  for (const rawLine of lines) {
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line || line.startsWith('#')) continue
     const header = line.match(/^\[([^\]]+)\]$/)
@@ -147,10 +136,9 @@ function parseConfiguredModel(text) {
     }
     const kv = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/)
     if (!kv) continue
-    const key = kv[1]
     let value = kv[2].trim()
     if (value.startsWith('#')) continue
-    if ((value.startsWith('"') && value.includes('"', 1)) || (value.startsWith("'") && value.includes("'", 1))) {
+    if (value.startsWith('"') || value.startsWith("'")) {
       const quote = value[0]
       const end = value.indexOf(quote, 1)
       value = end > 0 ? value.slice(1, end) : value
@@ -159,25 +147,37 @@ function parseConfiguredModel(text) {
       if (comment >= 0) value = value.slice(0, comment).trim()
     }
     if (section === '') {
-      if (key === 'model') topModel = value
-      else if (key === 'profile') profile = value
-    } else if (profile && section === `profiles.${profile}` && key === 'model') {
-      profileModels.set(profile, value)
+      top[kv[1]] = value
+    } else if (section.startsWith('profiles.')) {
+      const name = section.slice('profiles.'.length).replace(/^["']|["']$/g, '')
+      if (!profiles.has(name)) profiles.set(name, {})
+      profiles.get(name)[kv[1]] = value
     }
   }
-  return profileModels.get(profile) || topModel || ''
+  const profileName = typeof top.profile === 'string' ? top.profile : ''
+  const profile = profileName ? (profiles.get(profileName) || {}) : {}
+  const pick = (key, fallback) => {
+    const value = profile[key] ?? top[key]
+    return typeof value === 'string' && value.length > 0 ? value : fallback
+  }
+  const sandboxRaw = pick('sandbox_mode', 'workspace-write')
+  return {
+    profile: profileName,
+    model: pick('model', ''),
+    modelReasoningEffort: pick('model_reasoning_effort', ''),
+    sandboxMode: SANDBOX_MODES.has(sandboxRaw) ? sandboxRaw : 'workspace-write',
+    approvalPolicy: pick('approval_policy', 'on-request'),
+  }
 }
 
-function catalogSignature(models, defaultModel, fallback) {
-  return models.map((model) => `${model.id}:${model.name}`).join('|') + `#${defaultModel}#${fallback ? '1' : '0'}`
+function catalogSignature(models, defaultModel, fallback, permissions) {
+  const modelSig = models.map((model) => `${model.id}:${model.name}:${model.defaultEffort}:${model.efforts.map((effort) => effort.id).join(',')}`).join('|')
+  return `${modelSig}#${defaultModel}#${fallback ? '1' : '0'}#${permissions.sandbox}#${permissions.approval}`
 }
 
-/**
- * Discover and cache the remote Codex model catalog for one target.
- * @returns {Promise<object>} catalog with a transient `changed` flag.
- */
-export async function discoverCodexModelCatalog(ctx, config, target) {
-  const command = await discoverCodexCommand(ctx, target, config)
+/** Discover and cache the remote Codex catalog for one target. */
+export async function discoverCodexModelCatalog(ctx, target) {
+  const command = await discoverCodexCommand(ctx, target)
   target.command = command
   const endpoint = endpointKey(target)
   const [modelsResult, configResult] = await Promise.all([
@@ -191,32 +191,40 @@ export async function discoverCodexModelCatalog(ctx, config, target) {
     }),
   ])
 
+  const config = parseCodexConfig(configResult.stdout)
   let models = parseModelCatalog(modelsResult.stdout)
-  const configured = parseConfiguredModel(configResult.stdout)
   let fallback = false
 
   if (models.length === 0) {
-    if (configured) {
-      models = [makeModel(configured, configured, 'Configured on the remote host', -1)]
+    if (config.model) {
+      models = [makeModel(config.model, config.model, 'Configured on the remote host', -1)]
     } else if (catalog.endpoint === endpoint && catalog.models.length > 0) {
-      // Keep the previous catalog on a transient discovery failure.
       models = catalog.models
     } else {
-      models = [makeModel(FALLBACK_MODEL, 'Codex', 'Remote Codex CLI', 0)]
+      // Do not invent a synthetic "Codex" model when remote discovery fails;
+      // an unreachable/unauthorized server should expose no remote models.
+      models = []
       fallback = true
     }
-  } else if (configured && !models.some((model) => model.id === configured)) {
-    models.unshift(makeModel(configured, configured, 'Configured on the remote host', -1))
+  } else if (config.model && !models.some((model) => model.id === config.model)) {
+    models.unshift(makeModel(config.model, config.model, 'Configured on the remote host', -1))
   }
 
   let defaultModel = ''
-  if (configured && models.some((model) => model.id === configured)) defaultModel = configured
+  if (config.model && models.some((model) => model.id === config.model)) defaultModel = config.model
   if (!defaultModel) {
     const byPriority = [...models].sort((a, b) => (a.priority ?? 9999) - (b.priority ?? 9999))
-    defaultModel = byPriority[0]?.id || FALLBACK_MODEL
+    defaultModel = byPriority[0]?.id || ''
+  }
+  if (config.modelReasoningEffort) {
+    const entry = models.find((model) => model.id === defaultModel)
+    if (entry && entry.efforts.some((effort) => effort.id === config.modelReasoningEffort)) {
+      entry.defaultEffort = config.modelReasoningEffort
+    }
   }
 
-  const signature = catalogSignature(models, defaultModel, fallback)
+  const permissions = { sandbox: config.sandboxMode, approval: config.approvalPolicy }
+  const signature = catalogSignature(models, defaultModel, fallback, permissions)
   const changed = signature !== catalog.signature
   catalog = {
     at: Date.now(),
@@ -225,6 +233,7 @@ export async function discoverCodexModelCatalog(ctx, config, target) {
     models,
     defaultModel,
     fallback,
+    permissions,
     changed,
   }
   if (changed) {
@@ -233,22 +242,16 @@ export async function discoverCodexModelCatalog(ctx, config, target) {
   return catalog
 }
 
-/**
- * Return the active remote Codex catalog, discovering it when needed. The
- * discovery is shared across concurrent callers so the model picker and agent
- * creation trigger only one SSH round trip.
- */
-export async function getCodexModelCatalog(ctx, config, target) {
-  const resolvedTarget = target || await resolveDefaultRemoteTarget(ctx, config)
+/** Return the active remote Codex catalog, discovering it when needed. */
+export async function getCodexModelCatalog(ctx, target) {
+  const resolvedTarget = target || await resolveDefaultRemoteTarget(ctx)
   if (!resolvedTarget) return undefined
   const endpoint = endpointKey(resolvedTarget)
   if (catalog.endpoint === endpoint && catalog.models.length > 0) {
     catalog.changed = false
     if (Date.now() - catalog.at < CACHE_TTL_MS) return catalog
-    // The catalog is stale: answer from cache now and refresh in the background,
-    // so opening the model picker or starting a turn never waits on SSH.
     if (!inflight || inflight.endpoint !== endpoint) {
-      const promise = discoverCodexModelCatalog(ctx, config, resolvedTarget)
+      const promise = discoverCodexModelCatalog(ctx, resolvedTarget)
         .catch(() => catalog)
         .finally(() => {
           if (inflight && inflight.promise === promise) inflight = null
@@ -259,7 +262,7 @@ export async function getCodexModelCatalog(ctx, config, target) {
   }
   if (inflight && inflight.endpoint === endpoint) return inflight.promise
 
-  const promise = discoverCodexModelCatalog(ctx, config, resolvedTarget)
+  const promise = discoverCodexModelCatalog(ctx, resolvedTarget)
     .finally(() => {
       if (inflight && inflight.promise === promise) inflight = null
     })
@@ -281,4 +284,7 @@ export function isCatalogFallback() {
 }
 
 export { FALLBACK_MODEL }
+
+
+
 
