@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "远程 Codex CLI",
+    "description": "无需安装 dsh-remote，通过本机 OpenSSH 在远程服务器上执行 Codex CLI。在设置页配置 SSH 主机后，Agent 可使用 remote_codex 工具委派任务；远程主机需已安装并登录 Codex CLI。"
+  }
+}
