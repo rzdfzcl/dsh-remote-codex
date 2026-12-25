@@ -44,7 +44,7 @@ Then install and enable the bundle.
 1. Select the remote workspace in the sidebar.
 2. Start a new conversation (or resume one) in that workspace. The model selector in the conversation area shows **Remote Codex / Codex** automatically.
 3. Send messages normally. Codex does the work on the remote host. The conversation is stored in DSH's session log as usual.
-4. If you need a different model for a particular turn, choose it in DSH's model selector; the next prompt in a remote workspace selects Remote Codex again.
+4. If you need a different model for a live conversation, choose it in DSH's model selector. The automatic selection is applied when an agent is created/resumed.
 
 While Codex is working, DSH displays Codex's assistant text and reasoning. Codex's own command/file tool executions happen on the remote host and are not rendered as DSH tool cards.
 
@@ -74,7 +74,7 @@ The settings API routes are registered on the DSH Web server (`/dsh-remote-codex
 
 - The automatic Remote Codex selection requires a workspace whose root has `.dsh-remote-meta.json`. Without a remote workspace, only the explicit `remote_codex` tool can reach a host configured on the settings page.
 - Remote Codex's internal command/file tool activity is not shown as DSH tool cards; only reasoning and assistant messages are streamed back.
-- Automatic selection is applied when a top-level agent is created/resumed and when a prompt enters a live session in a remote workspace. A manually selected model can be used for a turn, but the next prompt selects Remote Codex again (subagent sessions are not touched).
+- Automatic selection is applied when a top-level agent is created/resumed (subagent sessions are not touched). A manually selected model stays in effect for that live session; the next resume/new agent selects Remote Codex again.
 - If the remote Codex account is rate-limited/out of quota, the error appears in the conversation as a model error.
 
 ## Development
@@ -84,5 +84,6 @@ Plain JavaScript, no build step. Host: `index.js` (plugin entry, model auto-sele
 ## License
 
 MIT
+
 
 

@@ -23,7 +23,6 @@ import {
   REMOTE_CODEX_PROVIDER,
   REMOTE_CODEX_MODEL,
   buildCodexRemoteScript,
-  isPromptMessage,
 } from './codex-bridge.js'
 
 export const inject = ['tools', 'llm']
@@ -233,13 +232,13 @@ export async function apply(ctx, config) {
     return () => handle()
   }, 'dsh-remote-codex: LLM adapter')
 
-  // A conversation in a dsh-remote workspace automatically uses the remote
-  // Codex provider. The session log records the selection as model/selection.
-  // Select on agent creation (new/resumed sessions) and again when a prompt
-  // enters an already-live session, so existing conversations adopt Codex at
-  // their next message as well.
-  const selectRemoteCodex = (agent) => {
+  // A conversation in a dsh-remote workspace automatically starts on the
+  // remote Codex provider when its agent is created or resumed. The session log
+  // records the selection as model/selection; the user can still switch the
+  // model for a live session from DSH's conversation-area model selector.
+  ctx.on('agent/created', (payload) => {
     try {
+      const agent = payload && payload.agent
       const header = agent?.session?.header
       if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) return
       if (!isRemoteWorkspaceCwd(header?.cwd)) return
@@ -249,15 +248,12 @@ export async function apply(ctx, config) {
     } catch (error) {
       ctx.logger?.warn?.(`remote-codex: failed to select remote Codex model: ${error?.message || error}`)
     }
-  }
-  ctx.on('agent/created', (payload) => selectRemoteCodex(payload?.agent))
-  ctx.on('agent/inbox/inserted', (payload) => {
-    if (isPromptMessage(payload?.message)) selectRemoteCodex(payload?.agent)
   })
 
   ctx.effect(() => ctx.tools.register(createRemoteCodexTool(ctx, config)), 'dsh-remote-codex: tool')
 
   registerConfigRoutes(ctx, state)
 }
+
 
 
