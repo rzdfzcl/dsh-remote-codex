@@ -27,10 +27,22 @@ function messageText(message) {
   return parts.join('\n')
 }
 
-function isRealUserMessage(message) {
+// User-role messages include DSH-injected runtime context, notices and
+// checkpoints. Only these producers represent an actual prompt/task that Codex
+// should receive; request-only inputs (no source) count as prompts too.
+const PROMPT_SOURCE_KINDS = new Set([
+  'user',
+  'schedule',
+  'goal',
+  'skill-invocation',
+  'agent-message',
+  'team-message',
+])
+
+function isPromptMessage(message) {
   if (!message || message.role !== 'user') return false
   const kind = message.source && message.source.kind
-  return kind === undefined || kind === 'user'
+  return kind === undefined || PROMPT_SOURCE_KINDS.has(kind)
 }
 
 /** Build the text sent as Codex's stdin prompt for this DSH request. */
@@ -39,7 +51,7 @@ export function buildCodexPrompt(messages, hasThread) {
   const userEntries = []
   for (let i = 0; i < list.length; i++) {
     const message = list[i]
-    if (!isRealUserMessage(message)) continue
+    if (!isPromptMessage(message)) continue
     const text = messageText(message).trim()
     if (text) userEntries.push({ index: i, text })
   }
@@ -61,7 +73,7 @@ export function buildCodexPrompt(messages, hasThread) {
   let assistantCount = 0
   const transcript = []
   for (const message of list) {
-    if (isRealUserMessage(message)) {
+    if (isPromptMessage(message)) {
       const text = messageText(message).trim()
       if (text) transcript.push('User: ' + text)
     } else if (message && message.role === 'assistant') {
@@ -309,4 +321,5 @@ export class RemoteCodexAdapter {
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
+
 
