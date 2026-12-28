@@ -23,6 +23,7 @@ window.__ModuleLoader__.load({
     let cachedWorkspaceRoot = ''
     let cachedWorkspaceIds = []
     let cachedServers = []
+    let serverWorkspaceOwners = new Map()
 
     function apiPath(path) {
       if (window.location && window.location.protocol === 'dsh-app:') return '/api' + path
@@ -55,7 +56,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       title: 'Codex 服务器',
-      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，侧栏工作区树显示 服务器 → Codex 项目 → 会话。',
+      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，侧栏工作区树显示 服务器 → Codex 项目 → 会话。点击服务器行的 Codex 图标打开服务器菜单。',
       loading: '正在读取服务器…',
       loadFailed: '读取失败：{msg}',
       empty: '还没有 Codex 服务器。点击“添加服务器”开始。',
@@ -107,7 +108,7 @@ window.__ModuleLoader__.load({
 
     const en = {
       title: 'Codex servers',
-      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, and the sidebar workspace tree shows server → Codex project → sessions.',
+      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, and the sidebar workspace tree shows server → Codex project → sessions. Click the Codex glyph on a server row to open the server menu.',
       loading: 'Loading servers…',
       loadFailed: 'Failed to load: {msg}',
       empty: 'No Codex servers yet. Choose Add server to begin.',
@@ -423,18 +424,6 @@ window.__ModuleLoader__.load({
       return lines.join('\n')
     }
 
-    function findServerForWorkspaceTarget(target) {
-      if (!target || typeof target.path !== 'string') return undefined
-      const root = normalizeWorkspacePath(cachedWorkspaceRoot)
-      if (!root) return undefined
-      const pathNorm = normalizeWorkspacePath(target.path)
-      for (const server of cachedServers || []) {
-        if (!server || typeof server.dirName !== 'string' || !server.dirName) continue
-        if (pathNorm === normalizeWorkspacePath(cachedWorkspaceRoot + '/' + server.dirName)) return server
-      }
-      return undefined
-    }
-
     function openServerSettings(ctx) {
       try {
         const nav = (ctx && typeof ctx.get === 'function' && ctx.get('settingsNavigation'))
@@ -451,9 +440,10 @@ window.__ModuleLoader__.load({
       if (!ids.length) return ''
       return ids.map((id) => {
         const key = String('workspace:' + id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-        // Sessions belong to project workspaces. Hide the server row's
-        // new-session button; the server row keeps its context menu.
-        return '[data-row-key="' + key + '"] button[aria-keyshortcuts] { display: none !important; }'
+        // Server rows use the Codex glyph as their menu trigger. Hide the
+        // native ellipsis and new-session controls so DSH's workspace menu
+        // (and server-level session creation) is not exposed.
+        return '[data-row-key="' + key + '"] > span:last-child { display: none !important; }'
       }).join('\n')
     }
 
@@ -465,8 +455,8 @@ window.__ModuleLoader__.load({
         const key = String('workspace:' + id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
         const row = '[data-row-key="' + key + '"]'
         // Keep DSH's native folder/expand icon on the left. The transparent
-        // Codex glyph is a trailing badge just before the row actions, so the
-        // title stretch puts it at the right of the workspace row.
+        // Codex glyph is a trailing badge; on server rows it is the server
+        // menu trigger and the native row actions are hidden.
         return row + ' > span:last-child { order: 2; }\n'
           + row + '::after { content: ""; flex: none; order: 1; width: 16px; height: 20px;'
           + ' background-color: var(--dsw-alias-label-tertiary);'
@@ -600,23 +590,25 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      const serverPaths = new Set()
+      const serverByPath = new Map()
       if (rootNorm) {
         for (const server of servers || []) {
           if (!server || typeof server.dirName !== 'string' || !server.dirName) continue
-          serverPaths.add(normalizeWorkspacePath(rootNorm + '/' + server.dirName))
+          serverByPath.set(normalizeWorkspacePath(rootNorm + '/' + server.dirName), server)
         }
       }
-      const serverIds = new Set()
-      if (serverPaths.size) {
+      const owners = new Map()
+      if (serverByPath.size) {
         for (const workspace of workspaces || []) {
           const item = workspace || {}
-          if (!serverPaths.has(normalizeWorkspacePath(item.path))) continue
+          const server = serverByPath.get(normalizeWorkspacePath(item.path))
+          if (!server) continue
           const id = item.workspaceId || item.id
-          if (id) serverIds.add(id)
+          if (id) owners.set(id, server)
         }
       }
-      const css = [codexLogoCss([...idSet]), codexServerActionCss([...serverIds])].filter(Boolean).join('\n')
+      serverWorkspaceOwners = owners
+      const css = [codexLogoCss([...idSet]), codexServerActionCss([...owners.keys()])].filter(Boolean).join('\n')
       const toneColor = toast && toast.tone === 'error'
         ? 'var(--dsw-alias-state-error-primary)'
         : (toast && toast.tone === 'success'
@@ -713,76 +705,155 @@ window.__ModuleLoader__.load({
           'remote-codex.copy': MenuCopyIcon,
         })) yield ctx.slots.register({ name: 'contextMenu.icon', key }, Icon)
       })
+      const buildServerActions = (server) => {
+        const serverId = server.id
+        return [
+          {
+            id: 'refresh',
+            label: t('menu.refreshProjects'),
+            icon: { key: 'remote-codex.refresh' },
+            run: async () => {
+              showRemoteCodexToast(t('toast.refreshing'), 'info')
+              try {
+                const data = await api('POST', SYNC_PATH, { serverId })
+                if (data && data.ok) {
+                  showRemoteCodexToast(t('toast.refreshed', { count: Number(data.projects) || 0 }), 'success')
+                } else {
+                  showRemoteCodexToast(t('toast.refreshFailed', { msg: firstLine(data && data.error) || 'unknown' }), 'error')
+                }
+              } catch (error) {
+                showRemoteCodexToast(t('toast.refreshFailed', { msg: firstLine(error && error.message) || 'request failed' }), 'error')
+              }
+            },
+          },
+          {
+            id: 'test',
+            label: t('menu.testSsh'),
+            icon: { key: 'remote-codex.test' },
+            run: async () => {
+              showRemoteCodexToast(t('toast.testing'), 'info')
+              try {
+                const data = await api('POST', TEST_PATH, { server })
+                if (data && data.ok) {
+                  showRemoteCodexToast(t('toast.testOk'), 'success')
+                } else {
+                  const message = firstLine(data && (data.error || data.output)) || ('exit ' + String(data && data.exitCode))
+                  showRemoteCodexToast(t('toast.testFailed', { msg: message }), 'error')
+                }
+              } catch (error) {
+                showRemoteCodexToast(t('toast.testFailed', { msg: firstLine(error && error.message) || 'request failed' }), 'error')
+              }
+            },
+          },
+          {
+            id: 'settings',
+            label: t('menu.openSettings'),
+            icon: { key: 'remote-codex.settings' },
+            run: () => {
+              if (!openServerSettings(ctx)) showRemoteCodexToast(t('toast.settingsUnavailable'), 'info')
+            },
+          },
+          {
+            id: 'copy',
+            label: t('menu.copyServer'),
+            icon: { key: 'remote-codex.copy' },
+            run: async () => {
+              try {
+                await copyToClipboard(serverInfoText(server))
+                showRemoteCodexToast(t('toast.copied'), 'success')
+              } catch {
+                showRemoteCodexToast(t('toast.copyFailed'), 'error')
+              }
+            },
+          },
+        ]
+      }
       ctx.effect(() => ctx.contextMenus.register({
         id: 'remote-codex.server',
-        target: 'workspace',
-        order: 40,
+        target: 'remoteCodexServer',
+        order: 0,
         resolve: (target) => {
-          const server = findServerForWorkspaceTarget(target)
-          if (!server) return []
-          const serverId = server.id
-          return [
-            {
-              id: 'refresh',
-              label: t('menu.refreshProjects'),
-              icon: { key: 'remote-codex.refresh' },
-              run: async () => {
-                showRemoteCodexToast(t('toast.refreshing'), 'info')
-                try {
-                  const data = await api('POST', SYNC_PATH, { serverId })
-                  if (data && data.ok) {
-                    showRemoteCodexToast(t('toast.refreshed', { count: Number(data.projects) || 0 }), 'success')
-                  } else {
-                    showRemoteCodexToast(t('toast.refreshFailed', { msg: firstLine(data && data.error) || 'unknown' }), 'error')
-                  }
-                } catch (error) {
-                  showRemoteCodexToast(t('toast.refreshFailed', { msg: firstLine(error && error.message) || 'request failed' }), 'error')
-                }
-              },
-            },
-            {
-              id: 'test',
-              label: t('menu.testSsh'),
-              icon: { key: 'remote-codex.test' },
-              run: async () => {
-                showRemoteCodexToast(t('toast.testing'), 'info')
-                try {
-                  const data = await api('POST', TEST_PATH, { server })
-                  if (data && data.ok) {
-                    showRemoteCodexToast(t('toast.testOk'), 'success')
-                  } else {
-                    const message = firstLine(data && (data.error || data.output)) || ('exit ' + String(data && data.exitCode))
-                    showRemoteCodexToast(t('toast.testFailed', { msg: message }), 'error')
-                  }
-                } catch (error) {
-                  showRemoteCodexToast(t('toast.testFailed', { msg: firstLine(error && error.message) || 'request failed' }), 'error')
-                }
-              },
-            },
-            {
-              id: 'settings',
-              label: t('menu.openSettings'),
-              icon: { key: 'remote-codex.settings' },
-              run: () => {
-                if (!openServerSettings(ctx)) showRemoteCodexToast(t('toast.settingsUnavailable'), 'info')
-              },
-            },
-            {
-              id: 'copy',
-              label: t('menu.copyServer'),
-              icon: { key: 'remote-codex.copy' },
-              run: async () => {
-                try {
-                  await copyToClipboard(serverInfoText(server))
-                  showRemoteCodexToast(t('toast.copied'), 'success')
-                } catch {
-                  showRemoteCodexToast(t('toast.copyFailed'), 'error')
-                }
-              },
-            },
-          ]
+          const serverId = target && target.serverId
+          const server = (cachedServers || []).find((entry) => entry && entry.id === serverId)
+          return server ? buildServerActions(server) : []
         },
       }), 'remote-codex: server context menu')
+      ctx.effect(() => {
+        const activeTarget = () => {
+          try {
+            return ctx.contextMenus.active && typeof ctx.contextMenus.active.getSnapshot === 'function'
+              ? ctx.contextMenus.active.getSnapshot()
+              : null
+          } catch {
+            return null
+          }
+        }
+        const openMenu = (server, point) => {
+          try {
+            const target = {
+              kind: 'remoteCodexServer',
+              value: { serverId: server.id, displayTitle: server.name || server.host },
+            }
+            const active = activeTarget()
+            if (active && active.kind === target.kind && active.value && active.value.serverId === server.id) {
+              ctx.contextMenus.close()
+              return
+            }
+            ctx.contextMenus.open(target, point, { opener: 'remote-codex-server:' + server.id })
+          } catch {}
+        }
+        const serverRowFor = (target) => {
+          if (!target || typeof target.closest !== 'function') return undefined
+          const row = target.closest('[data-row-key^="workspace:"]')
+          if (!row) return undefined
+          const rowKey = row.getAttribute('data-row-key') || ''
+          if (!rowKey.startsWith('workspace:')) return undefined
+          const server = serverWorkspaceOwners.get(rowKey.slice('workspace:'.length))
+          return server ? { row, server } : undefined
+        }
+        const badgeArea = (event, row) => {
+          const rect = row.getBoundingClientRect()
+          return event.clientX >= rect.right - 28 && event.clientX <= rect.right + 1
+            && event.clientY >= rect.top && event.clientY <= rect.bottom
+        }
+        const onPointerDown = (event) => {
+          try {
+            if (event.button !== 0) return
+            const found = serverRowFor(event.target)
+            if (!found || !badgeArea(event, found.row)) return
+            const active = activeTarget()
+            if (active && active.kind === 'remoteCodexServer' && active.value && active.value.serverId === found.server.id) {
+              event.stopImmediatePropagation()
+            }
+          } catch {}
+        }
+        const onMenuEvent = (event) => {
+          try {
+            if (event.defaultPrevented) return
+            const found = serverRowFor(event.target)
+            if (!found) return
+            if (event.type === 'contextmenu') {
+              event.preventDefault()
+              event.stopImmediatePropagation()
+              openMenu(found.server, { x: event.clientX, y: event.clientY })
+              return
+            }
+            if (event.type !== 'click' || !badgeArea(event, found.row)) return
+            const rect = found.row.getBoundingClientRect()
+            event.preventDefault()
+            event.stopImmediatePropagation()
+            openMenu(found.server, { x: rect.right - 8, y: rect.bottom })
+          } catch {}
+        }
+        document.addEventListener('pointerdown', onPointerDown, true)
+        document.addEventListener('click', onMenuEvent, true)
+        document.addEventListener('contextmenu', onMenuEvent, true)
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown, true)
+          document.removeEventListener('click', onMenuEvent, true)
+          document.removeEventListener('contextmenu', onMenuEvent, true)
+        }
+      }, 'remote-codex: server menu trigger')
     }
 
     const inject = ['slots', 'locale', 'contextMenus']

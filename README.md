@@ -7,8 +7,8 @@ DeepSeek Harness (DSH) plugin for using **Codex CLI on remote servers as the con
 - **Own Codex servers**: a **Settings → Codex 服务器** page maintains the server list: server name, host, port, username, password or private key path, and remote directory. There is **no timeout or output configuration**.
 - **Server → Codex project → sessions**: each server gets a top-level workspace titled with the **server name from the settings page**. Every project registered in the remote Codex config becomes a nested workspace under that server, titled with the project folder name, and sessions attach to the project workspace. There is no extra `Codex` parent level. No local workspace is mixed in.
 - **Automatic project discovery**: the plugin reads the remote Codex `config.toml` project entries and creates one workspace per project. The server's remote directory is used as the root/fallback; the project workspace runs Codex in that project's remote directory.
-- **Codex workspace badge**: server and project workspaces show a transparent-background Codex glyph on the right side of their sidebar rows, just before the row actions. The normal folder/expand icon stays on the left.
-- **Server-level menu**: the server row's `...` menu adds **Refresh Codex projects**, **Test SSH connection**, **Server settings**, and **Copy server info**. The server row's new-session button is hidden so conversations start from project workspaces; the native DSH workspace actions remain below the server actions.
+- **Codex workspace glyph**: server and project workspaces show a transparent-background Codex glyph on the right side of their sidebar rows. On a server row the glyph is the **server menu trigger** and DSH's native ellipsis/new-session controls are hidden; on a project row it sits before DSH's native row actions. The normal folder/expand icon stays on the left.
+- **Server-level menu**: clicking the Codex glyph on a server row, or right-clicking the row, opens a server-only menu with **Refresh Codex projects**, **Test SSH connection**, **Server settings**, and **Copy server info**. DSH's native workspace menu (edit/show in folder/archive all/delete workspace) is not shown for server rows. Project rows keep DSH's native workspace menu.
 - **Workspace Tree grouping**: the plugin switches the sidebar grouping to DSH's native Workspace Tree once when Codex workspaces exist, so the hierarchy appears as server → Codex project → sessions. The grouping can still be changed in View options.
 - **Remote Codex mode only in Codex workspaces**: selecting a server or project workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
 - **Real remote Codex state**:
@@ -54,7 +54,7 @@ Click **Test connection** to check SSH, then **Save**. Saving creates or updates
 ## Use Codex workspaces
 
 1. The sidebar workspace tree shows `<server> → <Codex project> → sessions`, for example `TencentCloud → dsh-remote-codex → sessions`.
-2. Expand the server workspace and start a new conversation from the project workspace (the **+** on the project workspace row). The server row's new-session button is hidden; use its `...` menu to refresh Codex projects, test the SSH connection, open the server settings, or copy the server info.
+2. Expand the server workspace and start a new conversation from the project workspace (the **+** on the project workspace row). On the server row, click the Codex glyph (or right-click the row) for the server menu: refresh Codex projects, test the SSH connection, open the server settings, or copy the server info. The server row has no native ellipsis or new-session button.
 3. The conversation automatically switches to the **Remote Codex** provider with the remote model, reasoning depth and permission preset. Codex runs on the remote server in the project's remote directory.
 4. Local workspaces remain normal. Changing DSH's model or permission for a Codex conversation changes what Codex receives; the deployment default is restored to a local model so Codex mode does not leak into local workspaces.
 
@@ -68,7 +68,7 @@ Codex runs non-interactively through `codex exec`, so approval requests do not h
 
 ## Notes
 
-- The Codex workspace badge is a transparent glyph derived from the Codex app icon and is used only to identify these workspaces.
+- The Codex workspace glyph is a transparent glyph derived from the Codex app icon; on server rows it is the server menu trigger, and otherwise it identifies Codex workspaces.
 - The plugin has no timeout or output configuration; internal SSH command limits are fixed.
 - Removing a server from the settings page does not delete already-created workspaces or sessions.
 - A project removed from the remote Codex config has its workspace registration retired on the next sync; its directory and session logs remain.
