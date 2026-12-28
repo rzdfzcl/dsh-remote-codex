@@ -326,6 +326,18 @@ async function resolveSharedRepository({ localDir, localDirs, target, remotePath
     }
   }
   if (!best) return base
+  const localTrackingRemotes = []
+  for (const remote of best.info.remotes) {
+    if (canonicalGitUrl(remote.url) === best.canonical && !localTrackingRemotes.includes(remote.name)) {
+      localTrackingRemotes.push(remote.name)
+    }
+  }
+  const remoteTrackingRemotes = []
+  for (const remote of remoteInfo.remotes) {
+    if (canonicalGitUrl(remote.url) === best.canonical && !remoteTrackingRemotes.includes(remote.name)) {
+      remoteTrackingRemotes.push(remote.name)
+    }
+  }
   return {
     sameRepo: true,
     canonical: best.canonical,
@@ -334,6 +346,8 @@ async function resolveSharedRepository({ localDir, localDirs, target, remotePath
     localDir: best.dir,
     localBranch: best.info.branch,
     remoteBranch: remoteInfo.branch,
+    localTrackingRemotes,
+    remoteTrackingRemotes,
   }
 }
 
@@ -474,6 +488,28 @@ async function pullEnd(side, url, branch) {
   await mergeSyncRef(side, branch, env)
 }
 
+/** Keep `git status` accurate: refresh the tracking refs of matching remotes. */
+async function updateTrackingRefs(side, remotes, branch) {
+  if (!Array.isArray(remotes) || remotes.length === 0 || !branch) return
+  let sha = ''
+  try {
+    const head = await side.run(['rev-parse', '--verify', 'HEAD'])
+    if (head.code !== 0) return
+    sha = String(head.stdout || '').trim()
+  } catch {
+    return
+  }
+  if (!sha) return
+  for (const name of remotes) {
+    if (!name) continue
+    try {
+      await side.run(['update-ref', `refs/remotes/${name}/${branch}`, sha])
+    } catch {
+      // Tracking-ref freshness is cosmetic; the working trees are already synced.
+    }
+  }
+}
+
 /**
  * Synchronize both working directories through their shared repository:
  * commit the remote side and push it, commit the local side and merge/push it,
@@ -506,6 +542,10 @@ export async function syncSharedGitWorkspace({ localDir, target, remotePath }) {
   const remoteResult = await syncEnd(remote, info.remoteUrl, branch, 'dsh-remote-codex: sync remote changes')
   const localResult = await syncEnd(local, info.localUrl, branch, 'dsh-remote-codex: sync local changes')
   await pullEnd(remote, info.remoteUrl, branch)
+  await Promise.all([
+    updateTrackingRefs(local, info.localTrackingRemotes, branch),
+    updateTrackingRefs(remote, info.remoteTrackingRemotes, branch),
+  ])
   return {
     ok: true,
     branch,
