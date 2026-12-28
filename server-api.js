@@ -72,6 +72,39 @@ async function handleApi(ctx, state, url, method, bodyText) {
       }
       return jsonResponse(405, { ok: false, error: 'method not allowed' })
     }
+    if (pathname === '/dsh-remote-codex/sync') {
+      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const body = parseBody(bodyText)
+      if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+      const serverId = typeof body.serverId === 'string' ? body.serverId : ''
+      const servers = readServers(ctx, state.rawConfig)
+      const server = serverId ? findServer(ctx, serverId, state.rawConfig) : servers[0]
+      if (!server) {
+        return jsonResponse(200, {
+          ok: false,
+          error: 'server not found',
+          projects: 0,
+          workspaceIds: await listCodexWorkspaceIds(ctx),
+        })
+      }
+      const result = await syncCodexWorkspaces(ctx, [server])
+      const workspaceIds = await listCodexWorkspaceIds(ctx)
+      const item = result && Array.isArray(result.servers)
+        ? result.servers.find((entry) => entry.server && entry.server.id === server.id)
+        : undefined
+      if (!item) {
+        return jsonResponse(200, { ok: false, error: 'project discovery failed', projects: 0, workspaceIds })
+      }
+      if (item.projects === null) {
+        return jsonResponse(200, {
+          ok: false,
+          error: String(item.error || 'cannot read remote Codex projects'),
+          projects: 0,
+          workspaceIds,
+        })
+      }
+      return jsonResponse(200, { ok: true, projects: item.projects.length, workspaceIds })
+    }
     if (pathname === '/dsh-remote-codex/test') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
       const body = parseBody(bodyText)
@@ -131,7 +164,7 @@ function readNodeBody(req) {
 
 export function registerServerApi(ctx, rawConfig) {
   const state = { rawConfig }
-  const apiPaths = ['/dsh-remote-codex/servers', '/dsh-remote-codex/test']
+  const apiPaths = ['/dsh-remote-codex/servers', '/dsh-remote-codex/sync', '/dsh-remote-codex/test']
 
   ctx.inject(['webServer'], (inner) => {
     const webServer = inner.get('webServer')
@@ -183,7 +216,5 @@ export function registerServerApi(ctx, rawConfig) {
     }, 'dsh-remote-codex: connection fetch routes')
   })
 }
-
-
 
 

@@ -396,12 +396,12 @@ export function syncCodexWorkspaces(ctx, servers) {
         ctx.logger?.warn?.(
           `remote-codex: project discovery failed for ${server.name || server.host}: ${error?.message || error}`,
         )
-        return { server, projects: null }
+        return { server, projects: null, error: String(error?.message || error) }
       }
     }))
 
     const result = []
-    for (const { server, projects } of discovered) {
+    for (const { server, projects, error } of discovered) {
       const dir = join(root, server.dirName || makeDirName(server))
       mkdirSync(dir, { recursive: true })
       writeWorkspaceMeta(dir, server)
@@ -447,7 +447,13 @@ export function syncCodexWorkspaces(ctx, servers) {
           // Stale project cleanup is best-effort.
         }
       }
-      result.push({ server, projects, workspace: serverWorkspace, children })
+      result.push({
+        server,
+        projects,
+        workspace: serverWorkspace,
+        children,
+        ...(error ? { error } : {}),
+      })
     }
     return { servers: result }
   }

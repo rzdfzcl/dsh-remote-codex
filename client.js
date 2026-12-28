@@ -15,12 +15,14 @@ window.__ModuleLoader__.load({
 
     const NS = 'remoteCodex'
     const SERVERS_PATH = '/dsh-remote-codex/servers'
+    const SYNC_PATH = '/dsh-remote-codex/sync'
     const TEST_PATH = '/dsh-remote-codex/test'
 
     const CODEX_LOGO_B64 = 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAEVklEQVR4nNWaf8xXUxzHX/d5emxNIUVPSYuNYqRmTJlGP7DWHkxr/cBmzGZFVmqmjBl/kXk2+ifK5MdarfwYpilTRibz42EYY0lISzGSRtc+9r7t7HZ/nPPcez31/uec773nnvP5/fmcc75Rv/bhHM1oCRwfNURHt9cIZSCmecRNMnDEoeUIMJlGGfg/TKYSmjShs4HdwN/AhKYWiTLCaFSD5HsD+1LPhgHbKs4bpWlrachsbnYWTPzo2RrmjdMPejUgfcPbalcA36l/MfAxcB41olcDxBs+BJYA8/X7OWA58AbwETCq4vxRQmviA3USnyUkc2TDZOAVYAHwcMV5/6M5y4mbxhrg2rpyTEs3JXobsBH4CdgDfAW8BMwq+bYdWKz+40CHQu3rwO2KXkEI1YBFkpnO73+AP4E+7pwZ+eBB4Gr97pIzXydTeig1fj1wRRMa2C7iHwHaRKhpo68TLl3ib5FffSbi39H3I4G7NOYD57tW4D7g8hB/9NXAnZLUGGCLRw5Ypv4vkvRrGeOMyM+lIRenKvQ+6eSTygzYYjuAIQVjRoggw9fAeGktDxaNJuc4s5nRJB9HDzGhdQXvnnCINxM5o4R4wzNqT8x4t9aXvhAGBhRo5ybgAUnMnNQHb6kdm/Gun9qDdTHwOzA9ozhLnO104B7C8IPaizLezfCdxJeBxSktnA98q37k9LuDkRnPzgWeqpOBTrUvKIRuVQIqc7JjgONKxgxL/V6q9lYfwkJ84BpgE3CgxCcSXAD8BfwKTC0Y19/pHy/Cnwb2N5GJrXQY6FnHWOy/Uv2dKiPSOAD85ggj8SnvOilEA3eLeKtZVnmOp8Qc2pxKNUlagwNoCtJA7NQp1v8jVQPlCai3xubN2eU4cqvqK+rWwNxUeDsLONajZjlYQHyCb5x+EPEhDFiSSmobwxeOquOMeiYEXRW+9Wagj/a3Ln6Us+1Xxflo4NqD1L5Lwwwkm4wbnRol/b5TZmbauNBz7UvVWpntYrnm2e0Rqr0YsIkMq5ULLJmlcYeTkN5TmXBmybzJxmiv86xTglqvIm9XHQyYhOcA04A3gatyxm2TSc2UeXypOJ+XxKZojIvZyhkW6S7Rs5PLGPBJGo8BC4HLVEakETvbwOcdRtqkOXv/qWJ9u5MbxqbmaVWuuRfYrGc/F9AV+eSBU4Dv1bcaf2gOA3nZ9jRtFW/AD3uBE9S3Q7BPigbXdS40W1oarOiUB8sd41RiWEV7kg4F7FTjZW1ySvcAeedCVZmIJb1kM5KHlcA5wOgKax2i1XXiqidzE6V6twZKo0Ob/FcrrhXnRaEqp2UblOzsDGheDvEvKggsqrBO1PT9wEpJ2XC/9gQLpJ33AxJdFg6jLS8KVWVigk6iXVzvnER0B5HP/UCCuCITG2q+IIzyaCnKxAkTPY2oSJA+t5Q9yURUZgU+tVBPMRH5mLDvfqAn7ovjo/GvBlHoB1UYSN8H1DFPsKb/BSpm4FoCh0kvAAAAAElFTkSuQmCC'
     const CODEX_LOGO_URL = 'data:image/png;base64,' + CODEX_LOGO_B64
     let cachedWorkspaceRoot = ''
     let cachedWorkspaceIds = []
+    let cachedServers = []
 
     function apiPath(path) {
       if (window.location && window.location.protocol === 'dsh-app:') return '/api' + path
@@ -88,6 +90,19 @@ window.__ModuleLoader__.load({
       'password.clear': '清除密码',
       'password.clearPending': '保存后将清除密码',
       'password.placeholder': '输入新的 SSH 密码（留空不修改）',
+      'menu.refreshProjects': '刷新 Codex 项目',
+      'menu.testSsh': '测试 SSH 连接',
+      'menu.openSettings': '服务器设置',
+      'menu.copyServer': '复制服务器信息',
+      'toast.refreshing': '正在刷新 Codex 项目…',
+      'toast.refreshed': '已刷新：{count} 个 Codex 项目',
+      'toast.refreshFailed': '刷新失败：{msg}',
+      'toast.testing': '正在测试 SSH 连接…',
+      'toast.testOk': 'SSH 连接成功',
+      'toast.testFailed': 'SSH 连接失败：{msg}',
+      'toast.copied': '已复制服务器信息',
+      'toast.copyFailed': '复制失败',
+      'toast.settingsUnavailable': '请在 设置 → Codex 服务器 中编辑',
     }
 
     const en = {
@@ -127,6 +142,19 @@ window.__ModuleLoader__.load({
       'password.clear': 'Clear password',
       'password.clearPending': 'Password will be cleared on Save',
       'password.placeholder': 'Enter a new SSH password (blank keeps the current one)',
+      'menu.refreshProjects': 'Refresh Codex projects',
+      'menu.testSsh': 'Test SSH connection',
+      'menu.openSettings': 'Server settings',
+      'menu.copyServer': 'Copy server info',
+      'toast.refreshing': 'Refreshing Codex projects…',
+      'toast.refreshed': 'Refreshed: {count} Codex projects',
+      'toast.refreshFailed': 'Refresh failed: {msg}',
+      'toast.testing': 'Testing SSH connection…',
+      'toast.testOk': 'SSH connection succeeded',
+      'toast.testFailed': 'SSH connection failed: {msg}',
+      'toast.copied': 'Server info copied',
+      'toast.copyFailed': 'Copy failed',
+      'toast.settingsUnavailable': 'Edit this server in Settings → Codex Servers',
     }
 
     const dictionaries = { zh, en, ja: en, es: en, fr: en, de: en, ru: en, pt: en }
@@ -239,6 +267,7 @@ window.__ModuleLoader__.load({
           if (!alive) return
           if (typeof data.workspaceRoot === 'string') cachedWorkspaceRoot = data.workspaceRoot
           if (Array.isArray(data.workspaceIds)) cachedWorkspaceIds = data.workspaceIds
+          if (Array.isArray(data.servers)) cachedServers = data.servers
           setServers((data.servers || []).map(adoptServer))
           setLoading(false)
         }).catch((error) => {
@@ -300,8 +329,12 @@ window.__ModuleLoader__.load({
           const data = await api('POST', SERVERS_PATH, { servers: servers.map(serverPayload) })
           if (typeof data.workspaceRoot === 'string') cachedWorkspaceRoot = data.workspaceRoot
           if (Array.isArray(data.workspaceIds)) cachedWorkspaceIds = data.workspaceIds
+          if (Array.isArray(data.servers)) cachedServers = data.servers
           setServers((data.servers || []).map(adoptServer))
           setMessage({ kind: 'ok', text: t('saved') })
+          try {
+            window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed'))
+          } catch {}
         } catch (error) {
           setMessage({ kind: 'err', text: t('saveFailed', { msg: String(error && error.message ? error.message : error) }) })
         } finally {
@@ -336,6 +369,92 @@ window.__ModuleLoader__.load({
 
     function normalizeWorkspacePath(value) {
       return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    }
+
+    function showRemoteCodexToast(text, tone) {
+      try {
+        window.dispatchEvent(new CustomEvent('remote-codex-toast', {
+          detail: { text: String(text || ''), tone: tone || 'info' },
+        }))
+      } catch {}
+    }
+
+    function firstLine(value) {
+      const lines = String(value || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      const line = lines.find((entry) => entry !== 'DSH_REMOTE_CODEX_OK') || lines[0] || ''
+      return line.slice(0, 200)
+    }
+
+    function copyToClipboard(text) {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(String(text))
+        }
+      } catch {}
+      return new Promise((resolve, reject) => {
+        try {
+          const area = document.createElement('textarea')
+          area.value = String(text)
+          area.setAttribute('readonly', '')
+          area.style.position = 'fixed'
+          area.style.top = '-1000px'
+          area.style.opacity = '0'
+          document.body.appendChild(area)
+          area.select()
+          const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
+          document.body.removeChild(area)
+          if (ok) resolve()
+          else reject(new Error('copy failed'))
+        } catch (error) {
+          reject(error)
+        }
+      })
+    }
+
+    function serverInfoText(server) {
+      if (!server) return ''
+      const port = Number(server.port) || 22
+      const host = String(server.host || '')
+      const user = String(server.username || '')
+      const account = (user ? user + '@' : '') + host + (port !== 22 ? ':' + port : '')
+      const lines = [String(server.name || host || 'Codex')]
+      if (account) lines.push('SSH: ' + account)
+      if (server.remotePath) lines.push('Remote: ' + String(server.remotePath))
+      return lines.join('\n')
+    }
+
+    function findServerForWorkspaceTarget(target) {
+      if (!target || typeof target.path !== 'string') return undefined
+      const root = normalizeWorkspacePath(cachedWorkspaceRoot)
+      if (!root) return undefined
+      const pathNorm = normalizeWorkspacePath(target.path)
+      for (const server of cachedServers || []) {
+        if (!server || typeof server.dirName !== 'string' || !server.dirName) continue
+        if (pathNorm === normalizeWorkspacePath(cachedWorkspaceRoot + '/' + server.dirName)) return server
+      }
+      return undefined
+    }
+
+    function openServerSettings(ctx) {
+      try {
+        const nav = (ctx && typeof ctx.get === 'function' && ctx.get('settingsNavigation'))
+          || (ctx && ctx.settingsNavigation)
+        if (nav && typeof nav.open === 'function') {
+          nav.open({ section: 'remote-codex' })
+          return true
+        }
+      } catch {}
+      return false
+    }
+
+    function codexServerActionCss(ids) {
+      if (!ids.length) return ''
+      return ids.map((id) => {
+        const key = String('workspace:' + id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+        // Sessions belong to project workspaces. Hide the server row's
+        // new-session button; the server row keeps its context menu.
+        return '[data-row-key="' + key + '"] button[aria-keyshortcuts] { display: none !important; }'
+      }).join('\n')
     }
 
     function codexLogoCss(ids) {
@@ -417,6 +536,8 @@ window.__ModuleLoader__.load({
       const workspaces = useWorkspaces ? useWorkspaces((state) => state.items) : []
       const [root, setRoot] = React.useState(cachedWorkspaceRoot)
       const [apiIds, setApiIds] = React.useState(cachedWorkspaceIds)
+      const [servers, setServers] = React.useState(cachedServers)
+      const [toast, setToast] = React.useState(null)
       const fetched = React.useRef(false)
 
       React.useEffect(() => {
@@ -432,6 +553,10 @@ window.__ModuleLoader__.load({
               cachedWorkspaceIds = data.workspaceIds
               setApiIds(data.workspaceIds)
             }
+            if (Array.isArray(data.servers)) {
+              cachedServers = data.servers
+              setServers(data.servers)
+            }
             const hasServers = Array.isArray(data.servers) && data.servers.length > 0
             const hasWorkspaces = Array.isArray(data.workspaceIds) && data.workspaceIds.length > 0
             if (hasServers || hasWorkspaces) ensureWorkspaceTreeGrouping()
@@ -443,6 +568,22 @@ window.__ModuleLoader__.load({
         return () => {
           alive = false
           window.removeEventListener('remote-codex-workspaces-changed', onChanged)
+        }
+      }, [])
+
+      React.useEffect(() => {
+        let timer
+        const onToast = (event) => {
+          const detail = event && event.detail ? event.detail : {}
+          if (!detail.text) return
+          if (timer) clearTimeout(timer)
+          setToast({ text: String(detail.text), tone: detail.tone || 'info' })
+          timer = setTimeout(() => setToast(null), 4200)
+        }
+        window.addEventListener('remote-codex-toast', onToast)
+        return () => {
+          if (timer) clearTimeout(timer)
+          window.removeEventListener('remote-codex-toast', onToast)
         }
       }, [])
 
@@ -459,9 +600,51 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      const css = codexLogoCss([...idSet])
+      const serverPaths = new Set()
+      if (rootNorm) {
+        for (const server of servers || []) {
+          if (!server || typeof server.dirName !== 'string' || !server.dirName) continue
+          serverPaths.add(normalizeWorkspacePath(rootNorm + '/' + server.dirName))
+        }
+      }
+      const serverIds = new Set()
+      if (serverPaths.size) {
+        for (const workspace of workspaces || []) {
+          const item = workspace || {}
+          if (!serverPaths.has(normalizeWorkspacePath(item.path))) continue
+          const id = item.workspaceId || item.id
+          if (id) serverIds.add(id)
+        }
+      }
+      const css = [codexLogoCss([...idSet]), codexServerActionCss([...serverIds])].filter(Boolean).join('\n')
+      const toneColor = toast && toast.tone === 'error'
+        ? 'var(--dsw-alias-state-error-primary)'
+        : (toast && toast.tone === 'success'
+          ? 'var(--dsw-alias-state-success-primary)'
+          : 'var(--dsw-alias-brand-primary)')
       return h(React.Fragment, null,
         css ? h('style', { key: 'codex-workspace-logo-style' }, css) : null,
+        toast ? h('div', {
+          key: 'remote-codex-toast',
+          style: {
+            position: 'fixed',
+            right: 24,
+            bottom: 24,
+            zIndex: 9999,
+            maxWidth: 420,
+            padding: '10px 14px',
+            borderRadius: 10,
+            border: '1px solid var(--dsw-alias-border-l2)',
+            borderLeft: '3px solid ' + toneColor,
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-primary)',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)',
+            fontSize: 13,
+            lineHeight: 1.5,
+            whiteSpace: 'pre-wrap',
+            pointerEvents: 'none',
+          },
+        }, toast.text) : null,
         props.children)
     }
 
@@ -473,6 +656,35 @@ window.__ModuleLoader__.load({
           h('path', { d: 'M17.5 24.5H28', stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round' }),
           h('circle', { cx: 24.5, cy: 11.5, r: 4.5, stroke: 'currentColor', strokeWidth: 2.2 }),
           h('path', { d: 'M23 11.5L24.2 12.7L26.3 10.3', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' })))
+    }
+
+    function MenuRefreshIcon(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M21 12a9 9 0 1 1-2.64-6.36' }),
+        h('path', { d: 'M21 3v6h-6' }))
+    }
+
+    function MenuTestIcon(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }),
+        h('path', { d: 'M7 9l3 3-3 3' }),
+        h('path', { d: 'M13 15h4' }))
+    }
+
+    function MenuSettingsIcon(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('circle', { cx: 12, cy: 12, r: 3 }),
+        h('path', { d: 'M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1' }))
+    }
+
+    function MenuCopyIcon(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('rect', { x: 9, y: 9, width: 11, height: 11, rx: 2 }),
+        h('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }))
     }
 
     function apply(ctx) {
@@ -493,9 +705,87 @@ window.__ModuleLoader__.load({
         id: 'remote-codex-workspace-logo',
         order: 100,
       }, (props) => h(CodexLogoStyleLayer, props))), 'remote-codex: workspace logo layer')
+      ctx.slots.inject('contextMenu.icon', function* () {
+        for (const [key, Icon] of Object.entries({
+          'remote-codex.refresh': MenuRefreshIcon,
+          'remote-codex.test': MenuTestIcon,
+          'remote-codex.settings': MenuSettingsIcon,
+          'remote-codex.copy': MenuCopyIcon,
+        })) yield ctx.slots.register({ name: 'contextMenu.icon', key }, Icon)
+      })
+      ctx.effect(() => ctx.contextMenus.register({
+        id: 'remote-codex.server',
+        target: 'workspace',
+        order: 40,
+        resolve: (target) => {
+          const server = findServerForWorkspaceTarget(target)
+          if (!server) return []
+          const serverId = server.id
+          return [
+            {
+              id: 'refresh',
+              label: t('menu.refreshProjects'),
+              icon: { key: 'remote-codex.refresh' },
+              run: async () => {
+                showRemoteCodexToast(t('toast.refreshing'), 'info')
+                try {
+                  const data = await api('POST', SYNC_PATH, { serverId })
+                  if (data && data.ok) {
+                    showRemoteCodexToast(t('toast.refreshed', { count: Number(data.projects) || 0 }), 'success')
+                  } else {
+                    showRemoteCodexToast(t('toast.refreshFailed', { msg: firstLine(data && data.error) || 'unknown' }), 'error')
+                  }
+                } catch (error) {
+                  showRemoteCodexToast(t('toast.refreshFailed', { msg: firstLine(error && error.message) || 'request failed' }), 'error')
+                }
+              },
+            },
+            {
+              id: 'test',
+              label: t('menu.testSsh'),
+              icon: { key: 'remote-codex.test' },
+              run: async () => {
+                showRemoteCodexToast(t('toast.testing'), 'info')
+                try {
+                  const data = await api('POST', TEST_PATH, { server })
+                  if (data && data.ok) {
+                    showRemoteCodexToast(t('toast.testOk'), 'success')
+                  } else {
+                    const message = firstLine(data && (data.error || data.output)) || ('exit ' + String(data && data.exitCode))
+                    showRemoteCodexToast(t('toast.testFailed', { msg: message }), 'error')
+                  }
+                } catch (error) {
+                  showRemoteCodexToast(t('toast.testFailed', { msg: firstLine(error && error.message) || 'request failed' }), 'error')
+                }
+              },
+            },
+            {
+              id: 'settings',
+              label: t('menu.openSettings'),
+              icon: { key: 'remote-codex.settings' },
+              run: () => {
+                if (!openServerSettings(ctx)) showRemoteCodexToast(t('toast.settingsUnavailable'), 'info')
+              },
+            },
+            {
+              id: 'copy',
+              label: t('menu.copyServer'),
+              icon: { key: 'remote-codex.copy' },
+              run: async () => {
+                try {
+                  await copyToClipboard(serverInfoText(server))
+                  showRemoteCodexToast(t('toast.copied'), 'success')
+                } catch {
+                  showRemoteCodexToast(t('toast.copyFailed'), 'error')
+                }
+              },
+            },
+          ]
+        },
+      }), 'remote-codex: server context menu')
     }
 
-    const inject = ['slots', 'locale']
+    const inject = ['slots', 'locale', 'contextMenus']
     exports.name = '@local/dsh-remote-codex'
     exports.inject = inject
     exports.apply = apply

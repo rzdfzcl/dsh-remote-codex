@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-remote-codex",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "type": "module",
-  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). Each server workspace contains one nested workspace per remote Codex project, so the sidebar tree shows server → Codex project → sessions. When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and project workspace.",
+  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). Each server workspace contains one nested workspace per remote Codex project, so the sidebar tree shows server → Codex project → sessions, with server-level actions for refreshing projects, testing SSH, settings and copying server info. When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and project workspace.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -56,7 +56,8 @@
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-workspace"
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-context-menu"
       ]
     }
   }

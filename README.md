@@ -8,6 +8,7 @@ DeepSeek Harness (DSH) plugin for using **Codex CLI on remote servers as the con
 - **Server → Codex project → sessions**: each server gets a top-level workspace titled with the **server name from the settings page**. Every project registered in the remote Codex config becomes a nested workspace under that server, titled with the project folder name, and sessions attach to the project workspace. There is no extra `Codex` parent level. No local workspace is mixed in.
 - **Automatic project discovery**: the plugin reads the remote Codex `config.toml` project entries and creates one workspace per project. The server's remote directory is used as the root/fallback; the project workspace runs Codex in that project's remote directory.
 - **Codex workspace badge**: server and project workspaces show a transparent-background Codex glyph on the right side of their sidebar rows, just before the row actions. The normal folder/expand icon stays on the left.
+- **Server-level menu**: the server row's `...` menu adds **Refresh Codex projects**, **Test SSH connection**, **Server settings**, and **Copy server info**. The server row's new-session button is hidden so conversations start from project workspaces; the native DSH workspace actions remain below the server actions.
 - **Workspace Tree grouping**: the plugin switches the sidebar grouping to DSH's native Workspace Tree once when Codex workspaces exist, so the hierarchy appears as server → Codex project → sessions. The grouping can still be changed in View options.
 - **Remote Codex mode only in Codex workspaces**: selecting a server or project workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
 - **Real remote Codex state**:
@@ -53,7 +54,7 @@ Click **Test connection** to check SSH, then **Save**. Saving creates or updates
 ## Use Codex workspaces
 
 1. The sidebar workspace tree shows `<server> → <Codex project> → sessions`, for example `TencentCloud → dsh-remote-codex → sessions`.
-2. Expand the server workspace and start a new conversation from the project workspace (the **+** on the project workspace row). The server workspace row is the first level; sessions should be created in the project rows.
+2. Expand the server workspace and start a new conversation from the project workspace (the **+** on the project workspace row). The server row's new-session button is hidden; use its `...` menu to refresh Codex projects, test the SSH connection, open the server settings, or copy the server info.
 3. The conversation automatically switches to the **Remote Codex** provider with the remote model, reasoning depth and permission preset. Codex runs on the remote server in the project's remote directory.
 4. Local workspaces remain normal. Changing DSH's model or permission for a Codex conversation changes what Codex receives; the deployment default is restored to a local model so Codex mode does not leak into local workspaces.
 
