@@ -525,7 +525,6 @@ window.__ModuleLoader__.load({
       const useWorkspaces = props.useWorkspaces
       const workspaces = useWorkspaces ? useWorkspaces((state) => state.items) : []
       const [root, setRoot] = React.useState(cachedWorkspaceRoot)
-      const [apiIds, setApiIds] = React.useState(cachedWorkspaceIds)
       const [servers, setServers] = React.useState(cachedServers)
       const [toast, setToast] = React.useState(null)
       const fetched = React.useRef(false)
@@ -541,7 +540,6 @@ window.__ModuleLoader__.load({
             if (value) { cachedWorkspaceRoot = value; setRoot(value) }
             if (Array.isArray(data.workspaceIds)) {
               cachedWorkspaceIds = data.workspaceIds
-              setApiIds(data.workspaceIds)
             }
             if (Array.isArray(data.servers)) {
               cachedServers = data.servers
@@ -577,19 +575,7 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      const idSet = new Set()
-      for (const id of apiIds || []) if (id) idSet.add(id)
       const rootNorm = normalizeWorkspacePath(root)
-      if (rootNorm) {
-        for (const workspace of workspaces || []) {
-          const item = workspace || {}
-          const pathNorm = normalizeWorkspacePath(item.path)
-          if (pathNorm.startsWith(rootNorm + '/')) {
-            const id = item.workspaceId || item.id
-            if (id) idSet.add(id)
-          }
-        }
-      }
       const serverByPath = new Map()
       if (rootNorm) {
         for (const server of servers || []) {
@@ -608,7 +594,9 @@ window.__ModuleLoader__.load({
         }
       }
       serverWorkspaceOwners = owners
-      const css = [codexLogoCss([...idSet]), codexServerActionCss([...owners.keys()])].filter(Boolean).join('\n')
+      // Only server workspaces show the Codex glyph; it is the server menu
+      // trigger. Project workspaces under a server keep DSH's native look.
+      const css = [codexLogoCss([...owners.keys()]), codexServerActionCss([...owners.keys()])].filter(Boolean).join('\n')
       const toneColor = toast && toast.tone === 'error'
         ? 'var(--dsw-alias-state-error-primary)'
         : (toast && toast.tone === 'success'
