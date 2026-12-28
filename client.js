@@ -1,7 +1,7 @@
 // @local/dsh-remote-codex — browser half.
 // Settings → Codex 服务器: maintain standalone remote Codex servers (no
 // dsh-remote dependency, no timeout/output configuration). Also injects the
-// Codex workspace logo onto this plugin's workspace rows in the sidebar.
+// transparent Codex glyph onto this plugin's workspace rows in the sidebar.
 
 window.__ModuleLoader__.load({
   id: '@local/dsh-remote-codex',
@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const SERVERS_PATH = '/dsh-remote-codex/servers'
     const TEST_PATH = '/dsh-remote-codex/test'
 
-    const CODEX_LOGO_B64 = 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAASTklEQVR42q2aaXhV1bnHf2utvc+YgQQIEEAQJAQEJKCCoEZFBoeKYoMWS7VOoDjgVW8dHj2k2NpR6yx1um21aHGoM+r1XiMgRUSsSJCZQCCEzCfJGfde6344J4eEKXrb/eU8z3nW3vsd/+//fd8t+P6XKC0tVRUVFU7HHyNGnDZIWEwSiIkCM9oIBmHIB3zpIzGgCSF2C/gGrVcnpP5sy9ef7+x4RmlpqVVRUeEC5nsJ830Ol5WVqWXLlrkAo0ePzjMm6xKEKAMmSiV7pB5nMCYlQ8evEKLTb+qM1jpsYI005tV4PPH6li3r6g99x79TAQEhAeW6qGh8L9vruUkIeZ1SqjAtDMYYbYwxQiBAiEOe32FVkzojhBBCCikRCLTr1mqjnzeu82hl5dr96fsEoLsTTH0Huyuo1FBhThw98VrL41lqKesiMNmu67paa5N+mRRCyLTw4hDjZP5LnUm5QacuI6TIVso6Q0j5414FA2J1B6o/BwxlZYrKSvP/9kCHO4cPLym0Pb6nlWX/QGsXrbUjhFDHul9ImQkdTMpLx7iMMcaVUlpSKlzH+cB1ovM2bVpflc4N53sr0HFjcXHJabbH/7JU1nGOk+xW8A7hE9Eo8VgcANtj4wsGMbrbiDDGGNeybEu7Tk3Cjc/ZvHHdJ8dSQh1L+GEjxp/v8fjfkVL2cl3HEUJY3QkvpSQeiTC4uJgFD9zHtNmzqK+to2bXbmyPJ5PYR9NdCCG1dh0hVa6S1pz8Xn0q161dvbG0tNSqqqo6zALySGGTsvz4aT6P7w0hCLiu66aFp5u3k0wkySsooPy5JykY0B/b6+PnzzxB/yGDicdiSCX5Ds+xtHY1YNuWd1nRiPEzKyoqnLKyMtWdAnLZsmVuUVHJGMvjWwZ4tNY6HTbdv1hKYpF2Rk84lWBODrfNvIwFMy6ipaWV86/4EW0tYYw2B3Pj2EpIY1IA4fX4lg4bOf7UFLyG5NFCSIRCIbFnz54cb6DHh0qq/lq77ncVPv1WjNZYHpsL5szCdWHYmNFMnDqFUeNG0ve4waz+6GOUUt9JCRDCGKOllB6Fmpqf3/fF+vphMag4XIGysjL15JNP6r6Fw56yPb5z3VTCWt+rRhuD7fFwoHovbeEIly+4llPOOoPX/vgCf338j8y/+3by+xWy8t338fp83eVDxhNaa8ey7HyDGVR34KVlZWVlqjINr6IzXJ5QPH5qwOf/ULuuw1GEF0KkILJTdRIHIQStNUIIIm1t9OjZE6kUzQ0NxCIRJpw7hd+98DgP3rWYD1/5G7k9e2aQyaQKw1GVMsY4SllWPBGdubnyi7c6ZBadckGdOGriGmXZJa7rHDF0pFIk43Fi0Siu46brbQd9ANu28WcFM2jkJJMgBB6vFyEFNbuqmF8e4gdzL+e6KefRXNeA47oIY5BK4Qv4sb3eoyhitJRKOK6zuT1cU1JVVRUHUGl4cotGnFzm9XpvPpLwHfHa2tJCXq9enDZtCjMun830y2dzziUzmXDuOYwcfxL+rGz2VVUhpURIiVSSRDxOW0sLruMyeHgR+3ZVMWXWRUTbYwSys5l/939QNG4c+QW9aG5oovHAAWyPBynlYb7XWmvb8hQo6d9RV7d3fWlpqSVSWV3OyFETV1mWPcF1nS6oI4RAa43rOMy+4Xouve5KtJHsq9pDU109TtLB5/fRb1A/9lfX8ot5C9BaE2lrQwjB0BNHcvr50zm59EyGFx/Pu6++x4F9NUy55Ae8/MTTTJ91IZ7sPAoHDcCyFO+++DIv/uEJjHZRlnWIJ4wrpSUd19lQuWH1eCAVQscXjT0lyx9ckz4sDrV+PBrljod+w1nnTWHJrx7m03feTwufxJCCRX8ggGVbtLWE8fj9TJp2LjN/Opeik0ZQt7eOtZ98ylcrV7Hxi/Xk5Ofx1Aevc++P57Hqg4/I65lPdl4eE6eew/x77uSbdV9RPu8mlFJ0SbbUpaWUMhqPnLl105crLACf7b1EKiWcZFfkkUrR2tzMtNllnHPBFBZedjXrV6wiNz8ffzCQSmghkErRHg6TiCcovehC5t62gMLBA1j90afcf9VjbFy7jkhrG8q28Qf87N2xkx2Vuzhn1sV8teoz/MEgkbY2/v78n/jm83U89e6rXHz1VSx99Aly8/NwXbdzMmshpbSV51JghQUoKZiSKjCH0ARjEAimX1bGx+99wlcrVlHQvzBleWMyuN/c2EjRmDHcELqb0eNH89Gby1k8fyG7vv0WZdn4gwF69OqJMQYpJW0tYb76bBUTp07F4/PhuC5KKQoK+7H16w288edXmFp2Ka8/81wX4dOlRqaL4dmALQcOPHEwQo4wRgOiS+ZoV+MLBOjZtw/bNmzA8njQrpsSRCmcRIJoJMoVtyzgybf+ihBw0yU/5te33EHNripy8vMJZmcB4LouWmu01ijbYtO6L+ndr4Be/friJBIAOI6L1+9j29cbyMnLI7tHLq7rHlL0hNBag6Bo6NCTiiy/3x4lpcw2qQQQh3JV13Vwkkn8wSApJUFZFpHWVrLz8yl/6NeMnTiexxf9hrdfXIpSkh4989HGoF33SHiO7fFQvX0HCCgcPJj9u/fg8XrTYKnxBfy4rouTdI5UsQUYo4Ty2V5rjIVlFwshMcbR0BU+pVLEo1H2bNtO8biSTLyHG5s4bngRD77wFPFYnPkXzmb7xkpy8/My1u4Mv52RxACWZdFU30CkNUK/QcfhOg4d8atdzfCSEg7s3UdrcwuBrOBhNcEYo5FCCWEVSyUYmNLp6ARt1fvLGX3qWAYMHUpDbS1FJWN57LWXqNq+kwUzL2PPtm306NUzEyId97lOynuiM6anwy/W3k64qZne/fqh0wTPcRxye+Zz2tSzWP3hRzjJxBHqQZdoOk6CzD/aHEBrTSAri1XLPyTaHmPmT6+kz8CBPPTX51i7YjX3XjUP10niz8pKWfEQ6M3KzaVH797EI5EuoSCEwEk6tIfD5OTnAQaVRrwZcy7H5/fx8auvE8jKOmIn1wE2EvIlRnuORc5Umj78/va7qN6xg9+9/Cc2rt/AL25aiNfrwbbtLrEupCQeizFs9Ch+u+xFHnljKeNLzyQWiRy0pkgZJxqJ4A8EUUoRaW1lwJAhXHnbAl556jlqq6vxeL3HJHwGbCmEPGafl/HC+8sZferJaK25/bK52LaNdYjwpDp74pEok2ZMZ3Bhb3rlZXPOrEtIJhKdvJAerbguylJoV+MN+Lnn8YfZvW0Hrz39DFm5uYdB6BEaYi2NMS3HahKVUoSbmrjoqis5fcZZvPTYEq6+cyGWx0MiHkeqrpxPG4Mv4Gfle++zo7qWA40t/Pdrrx3STqYATymVoR0lp59On8I+PHjLHWijjxn7xqSC3hgTtrTRNUedhaUTK5iTw9z/uJnXn3+Z9StW8p+//ZghI4pZfONCSCTweL0Zaxmt8fh8bN9YyZ1lc7Fsi8baWnyBwMF4Nim26gv4qaupwRcMsOEfa7jhwh/S1tyM1+/vboqRdqKpkdo429N8Rh6pQY+0tXHatKlk5Wbz7osvUb+/lgUz5zDm1PH86i/PYvt8tLe2oiyrC9Z7/X4irWFaGhrwBgJdodQYLNsimJNLS0MjUkqSiQSRcDhDp7tp/ERqVONuldF4pNJoN8GRaBNgtGHyedPZ8Pl6aqp2k1/Qmx2Vldw8aw4F/fry1NvLGDJyJE319ak6kXa90RplWVi23VUgIdCuiy8YJCevB/U1NRlOpSzrIL/qPFc6Arhrrd2Ek9goIy31m7U2u9IvNl2F11i2Rb9Bg/hmzeeEG5twHYes3Fxqqqq46eLL2bVlO0+++RKXzb+eaCRCpK091fNKiTHmMBQRgOM49OjVk0BWgH1Vu1O0Oe2ZtuYWYpEIrS3hQxK/ExsVEmN0dUNt00bZ2NgY1kZ/JoQ0poMrZEYkCXr27UtuXg6XXvMTbn7w52itcZJJAsEg8ViU+6+9kSUPPsK1P7uVP7y2lOElJ9Hc0Eg8GkUqddgYRaTDZeDQIRhj2LdrF7YnFTaO43D5zTeyZPmb3LfkUXr163uYEmk2aow2a8Lh6kYJEI/H3knNZTuNWdIJfOPiRURbw7z14suUXX8Vs2+cT6StLRXHlkUwO4u/LXmG+ReU0d7ayiN/e4H7nn6U44YNI9zYRHtLKyZdT6RSSCFwHYficSXU7auloaYWr89LpK2NC+dewZW3zeMfn6zk+OHDuOPh3x9GRdJcSCSSibczc6HGuqr/cd3kbqmUALQQAjeZJCcvj7GTJvCXR5dQvuBq3vrLq5w2bSpSqUx4uK5Lbl4e1du3c/dPriN0w+0MOOF4Hn97KQ/8+VlOnXI2AM0NDbQ1txCPxbBsm8kzZrD5q38Sj0VRlkUsEmHs5El8uvxT7rlmDg/9LETRmGH0Lizs7AUtpZJJx6ltC9d8AKDKysrUl19+GenRs0++x/aWpidiUipFtL2d8WeeybhJpxIM9qTs+iv5/H9XsOajjzOM0ef3U/5fz7J/zx7q9+2jevsOli99lW2VWxh1yjgunXcVU394KYNHDMfj85GIxYhFIjTV1fHJW+/QVFeHkJL8ggImz5jKuNMnooSPWdfMJR43vPHs8xmEM8ZopSzpJBNP79q55e9lZWUqMwbPKywcUNhz0DopZS9jjBFSyEQsTt/jBnLT4vsZWlzE2hWfsaT8l8QikcxD49Eoj733Nru3buOBeTeQX1CAk0zS3toKBgYXFzFp+lQmTDmbgScMRUhJuKmZmqrdKf7v85Gdl0u/AYU01DWws/JbRp5cQl31Hh6/bzE7Nn2LL1UXjBDCaK1b61rqxx3YvXVnpv8NhUKyvLxcn1A09q5gMOfB9BTaEkKQiMdTdCIYoC3chtfnzTTbSilampqYMuti7vj9YuZNu4TaPdV4fb7UmsAYYtEo8WgqbAoK+9F/yGCOLy6mYEB/AllZOMkkzXV1bK+spHLdVzQeOEB2bg7RSAwwmQGYMcaxbNuKRdsXb9607v4OmUXnsWJ5eXlw5KgJFbbtKXGc1HhFSAnpWLfSgh8KjclEgsffe5Pq7TsJXX0deb17Z9ipkAIpJFIpavdUc/U9d9Grbx8emL+ArJyc1CAMULaFz+/Hsm0cx0k39KJjRuQqZSnXTVZW7940eeHCheHy8nIDmAyRqaioAIjbvqwNPq9/Tqa5N0Z0VOUjMUMpJYlYjN1btzPvjhupr29h/cpVZOXkIEVq2ySlpKH2AJPPm849v7yX9159i+odO8jNz8Pn9+ELBPD4vKQaK0OH0dJNihFCGANuW3v4R7U1e76tqDhLQIU5bD8QCoXkO2+9tjs7t0ezzxu4wOhMQyqOsZHA6/Oxa8sWkkZx6723UXugkQ1r1pKMx0nE4rSHw5w2/VweePYx3nzlTf70u4cI5uTgOk7Go0ehzZmFRyza9rMdWzcsDYVCsqKiXB91Q3NwTlrym2Ag+870qEV9l8VGWzjMFbfezE9vuZa1/1jPyvc/xHVcTjn7DErPPYM3l77Bk4se6JIj3W1rbNtjRaLtj23Z9MUtHXHf7YopfZCi4vEP+/3BW1zX0WkKLLtbcLSFWxk7eRKz51/N4BEjEEKyb+d2Xn/uz3y2/CMCWUGEEN1Mpo0GYZRlq3g08sdvN629MRQKmUOFp5vQEEIIhg0vWeT3B+9PT5673RfIdHflui7ZPXIRQtDaHAZMKmkPxvbR3utKKZUQkng8+uvNm764J72a5UhkUx7DmiYUComtm9eHWtua52o4YFm2AqM7c6bDmJbrEsjKIjs3FzfpkEwkycrJJis3N8Xxjz4+18YYbVm2MtAYibZcs3nTF3cdS/hu98QVFRUmFArJv7+x7J8Ss9zrC/RXyhohpRLGaG0MWhwhyTuSUkiZQa9jJKkWgFKWlFIKx0m+39xY/5OqnZuWh0IhefbZZ5t/eVPfKXnsIcNG/9Dvy7pVKTVBCEl6b+wenBYctqWn67bemI6WUAiplJIYA6521sVi7Y9s3/L1K0DiSAn7r34rIdKJbICcIcPGnO/z+q+QUpYqZWcftHyX5USXJU6qWTnYqLjaaXNdd2UyEXtp25Z/vgM0gxHp4+bf/rFH2h8SMpaxCgYMGJET7D3Zsj2TlBCjQPYXglyE8Hb5UMKYhDGmBcxerfXGhOusjrU2rty7d1clkEy7WvIdrP4vKnCQeixatMgIITpbKi8/v29ff3awj6XsfGOkP3085mqnMRpvqW3cv38/0NgZ7RYtWiQ6qMH3leT/AOl7QjDtBJgcAAAAAElFTkSuQmCC'
+    const CODEX_LOGO_B64 = 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAEVklEQVR4nNWaf8xXUxzHX/d5emxNIUVPSYuNYqRmTJlGP7DWHkxr/cBmzGZFVmqmjBl/kXk2+ifK5MdarfwYpilTRibz42EYY0lISzGSRtc+9r7t7HZ/nPPcez31/uec773nnvP5/fmcc75Rv/bhHM1oCRwfNURHt9cIZSCmecRNMnDEoeUIMJlGGfg/TKYSmjShs4HdwN/AhKYWiTLCaFSD5HsD+1LPhgHbKs4bpWlrachsbnYWTPzo2RrmjdMPejUgfcPbalcA36l/MfAxcB41olcDxBs+BJYA8/X7OWA58AbwETCq4vxRQmviA3USnyUkc2TDZOAVYAHwcMV5/6M5y4mbxhrg2rpyTEs3JXobsBH4CdgDfAW8BMwq+bYdWKz+40CHQu3rwO2KXkEI1YBFkpnO73+AP4E+7pwZ+eBB4Gr97pIzXydTeig1fj1wRRMa2C7iHwHaRKhpo68TLl3ib5FffSbi39H3I4G7NOYD57tW4D7g8hB/9NXAnZLUGGCLRw5Ypv4vkvRrGeOMyM+lIRenKvQ+6eSTygzYYjuAIQVjRoggw9fAeGktDxaNJuc4s5nRJB9HDzGhdQXvnnCINxM5o4R4wzNqT8x4t9aXvhAGBhRo5ybgAUnMnNQHb6kdm/Gun9qDdTHwOzA9ozhLnO104B7C8IPaizLezfCdxJeBxSktnA98q37k9LuDkRnPzgWeqpOBTrUvKIRuVQIqc7JjgONKxgxL/V6q9lYfwkJ84BpgE3CgxCcSXAD8BfwKTC0Y19/pHy/Cnwb2N5GJrXQY6FnHWOy/Uv2dKiPSOAD85ggj8SnvOilEA3eLeKtZVnmOp8Qc2pxKNUlagwNoCtJA7NQp1v8jVQPlCai3xubN2eU4cqvqK+rWwNxUeDsLONajZjlYQHyCb5x+EPEhDFiSSmobwxeOquOMeiYEXRW+9Wagj/a3Ln6Us+1Xxflo4NqD1L5Lwwwkm4wbnRol/b5TZmbauNBz7UvVWpntYrnm2e0Rqr0YsIkMq5ULLJmlcYeTkN5TmXBmybzJxmiv86xTglqvIm9XHQyYhOcA04A3gatyxm2TSc2UeXypOJ+XxKZojIvZyhkW6S7Rs5PLGPBJGo8BC4HLVEakETvbwOcdRtqkOXv/qWJ9u5MbxqbmaVWuuRfYrGc/F9AV+eSBU4Dv1bcaf2gOA3nZ9jRtFW/AD3uBE9S3Q7BPigbXdS40W1oarOiUB8sd41RiWEV7kg4F7FTjZW1ySvcAeedCVZmIJb1kM5KHlcA5wOgKax2i1XXiqidzE6V6twZKo0Ob/FcrrhXnRaEqp2UblOzsDGheDvEvKggsqrBO1PT9wEpJ2XC/9gQLpJ33AxJdFg6jLS8KVWVigk6iXVzvnER0B5HP/UCCuCITG2q+IIzyaCnKxAkTPY2oSJA+t5Q9yURUZgU+tVBPMRH5mLDvfqAn7ovjo/GvBlHoB1UYSN8H1DFPsKb/BSpm4FoCh0kvAAAAAElFTkSuQmCC'
     const CODEX_LOGO_URL = 'data:image/png;base64,' + CODEX_LOGO_B64
     let cachedWorkspaceRoot = ''
     let cachedWorkspaceIds = []
@@ -53,8 +53,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       title: 'Codex 服务器',
-      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每个服务器会创建一个独立的 Codex 子工作区，会话在该服务器上运行 Codex。',
-      workspaceTreeHint: '保存后，请在侧栏工作区的“视图选项 → 分组方式”中选择“工作区树”，即可看到 Codex → 服务器 → 会话的三级结构。',
+      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每个服务器会直接创建一个独立的 Codex 工作区，会话在该服务器上运行 Codex。',
       loading: '正在读取服务器…',
       loadFailed: '读取失败：{msg}',
       empty: '还没有 Codex 服务器。点击“添加服务器”开始。',
@@ -93,8 +92,7 @@ window.__ModuleLoader__.load({
 
     const en = {
       title: 'Codex servers',
-      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: each server gets its own Codex child workspace, and conversations run Codex on that server.',
-      workspaceTreeHint: 'After saving, open View options → Group by in the workspace area and choose Workspace Tree to see the Codex → server → sessions hierarchy.',
+      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: each server appears as its own top-level Codex workspace, and conversations run Codex on that server.',
       loading: 'Loading servers…',
       loadFailed: 'Failed to load: {msg}',
       empty: 'No Codex servers yet. Choose Add server to begin.',
@@ -317,7 +315,6 @@ window.__ModuleLoader__.load({
       return h('div', { style: S.page },
         h('h2', { style: S.h2 }, t('title')),
         h('p', { style: S.intro }, t('intro')),
-        h('p', { style: S.hint }, t('workspaceTreeHint')),
         servers.length === 0
           ? h('p', { style: S.empty }, t('empty'))
           : servers.map((server, index) => h(ServerCard, {
@@ -344,11 +341,17 @@ window.__ModuleLoader__.load({
     function codexLogoCss(ids) {
       if (!ids.length) return ''
       const image = 'url("' + CODEX_LOGO_URL + '")'
+      const mask = image + ' center / 16px 16px no-repeat'
       return ids.map((id) => {
         const key = String('workspace:' + id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-        const selector = '[data-row-key="' + key + '"] > span:first-child'
-        return selector + ' > svg { display: none !important; }\n'
-          + selector + ' { background-image: ' + image + '; background-size: 16px 16px; background-position: center; background-repeat: no-repeat; }'
+        const row = '[data-row-key="' + key + '"]'
+        return row + ' > span:first-child > svg { display: none !important; }\n'
+          + row + ' > span:first-child { background-color: currentColor; -webkit-mask: ' + mask + '; mask: ' + mask + '; }\n'
+          // DSH swaps the folder icon for an expand arrow on row hover.
+          // These workspaces toggle from the row itself, so keep the Codex
+          // glyph visible there instead of hiding it while hovered.
+          + row + ':hover > span:first-child { display: inline-flex !important; }\n'
+          + row + ':hover > span:nth-child(2) { display: none !important; }'
       }).join('\n')
     }
 
@@ -390,7 +393,7 @@ window.__ModuleLoader__.load({
         for (const workspace of workspaces || []) {
           const item = workspace || {}
           const pathNorm = normalizeWorkspacePath(item.path)
-          if (pathNorm === rootNorm || pathNorm.startsWith(rootNorm + '/')) {
+          if (pathNorm.startsWith(rootNorm + '/')) {
             const id = item.workspaceId || item.id
             if (id) idSet.add(id)
           }
@@ -439,6 +442,5 @@ window.__ModuleLoader__.load({
     return module.exports
   },
 })
-
 
 

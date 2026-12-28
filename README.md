@@ -5,9 +5,9 @@ DeepSeek Harness (DSH) plugin for using **Codex CLI on remote servers as the con
 ## What you get
 
 - **Own Codex servers**: a **Settings → Codex 服务器** page maintains the server list: server name, host, port, username, password or private key path, and remote directory. There is **no timeout or output configuration**.
-- **Independent Codex workspaces**: each server gets a Codex child workspace under a parent **Codex** workspace. The child workspace title is the **server name from the settings page**. No local workspace is mixed into this group.
-- **Three-level workspace tree**: in the sidebar workspace area open **View options → Group by → Workspace Tree** to see **Codex → server → sessions**. The Codex workspaces show the **Codex logo**.
-- **Remote Codex mode only in Codex workspaces**: selecting a Codex child workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
+- **Independent Codex workspaces**: each server gets its own **top-level** Codex workspace, titled with the **server name from the settings page**. There is no extra Codex parent group; the server workspaces are listed directly in the sidebar like ordinary workspaces. No local workspace is mixed in.
+- **Codex workspace icon**: each server workspace shows the Codex glyph as its icon. The icon has a transparent background and follows the sidebar theme color.
+- **Remote Codex mode only in Codex workspaces**: selecting a server workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
 - **Real remote Codex state**:
   - model list from remote `codex debug models` (for example GPT-6.3-Astra, GPT-6.2-Sol, ...);
   - reasoning depth (`low`, `medium`, `high`, ...) from remote model metadata and config, passed as `--effort`;
@@ -17,7 +17,7 @@ DeepSeek Harness (DSH) plugin for using **Codex CLI on remote servers as the con
 
 ## Requirements
 
-- DSH `0.3.0-rc.5` or newer (`^0.3.0-rc.5`).
+- DSH `0.3.0-rc.5` or newer (including the `0.4.x` line).
 - Local OpenSSH client (`ssh`).
 - Codex CLI installed and authenticated on each remote server. On Windows the plugin discovers `codex` on PATH or the installed `OpenAI.Codex` app package (`app\resources\codex.exe`); on POSIX it uses `command -v codex`.
 - SSH access to each server. The plugin uses the password or private key configured on its own settings page (or the local SSH agent). It does not read `dsh-remote` machines or mirrors.
@@ -38,7 +38,7 @@ Open **Settings → Codex 服务器** and add one entry per remote server:
 
 | Field | Meaning |
 | --- | --- |
-| Server name | Shown as the child workspace title in the sidebar, e.g. `TencentCloud` |
+| Server name | Shown as the workspace title in the sidebar, e.g. `TencentCloud` |
 | Host | SSH host address |
 | Port | SSH port, default `22` |
 | Username | SSH login user |
@@ -46,12 +46,12 @@ Open **Settings → Codex 服务器** and add one entry per remote server:
 | SSH password | Stored in DSH credential storage; leave blank to keep the saved password |
 | Remote directory | Remote Codex working directory, e.g. `C:\WorkSpace` |
 
-Click **Test connection** to check SSH, then **Save**. Saving creates or updates the **Codex** parent workspace and one child workspace per server. The old single-host plugin configuration is migrated to the first server entry automatically. If the old host matches an ~/.ssh/config Host alias, that alias becomes the server/host name; otherwise the host address is used. You can rename it.
+Click **Test connection** to check SSH, then **Save**. Saving creates or updates one **top-level** workspace per server. If an older version created a shared **Codex** parent workspace, its empty registration is retired automatically; the directory remains because it contains the server workspaces. The old single-host plugin configuration is migrated to the first server entry automatically. If the old host matches an ~/.ssh/config Host alias, that alias becomes the server/host name; otherwise the host address is used. You can rename it.
 
 ## Use Codex workspaces
 
-1. Open the sidebar workspace view options and set **Group by → Workspace Tree** (once).
-2. You will see **Codex → \<server name\> → sessions**. Expand the server workspace and start a new conversation.
+1. Each configured server appears directly in the sidebar as its own workspace, for example `TencentCloud`.
+2. Start a new conversation in that workspace (the **+** on the workspace row).
 3. The conversation automatically switches to the **Remote Codex** provider with the remote model, reasoning depth and permission preset. Codex runs on the remote server in the configured remote directory.
 4. Local workspaces remain normal. Changing DSH's model or permission for a Codex conversation changes what Codex receives; the deployment default is restored to a local model so Codex mode does not leak into local workspaces.
 
@@ -65,7 +65,7 @@ Codex runs non-interactively through `codex exec`, so approval requests do not h
 
 ## Notes
 
-- The Codex workspace icon comes from the Codex app icon and is used only to identify these workspaces.
+- The Codex workspace icon is a transparent glyph derived from the Codex app icon and is used only to identify these workspaces.
 - The plugin has no timeout or output configuration; internal SSH command limits are fixed.
 - Removing a server from the settings page does not delete already-created workspaces or sessions.
 - The remote Codex account must have quota; quota/rate-limit errors appear in the conversation as model errors.
@@ -77,4 +77,3 @@ Plain JavaScript, no build step. `index.js` (plugin entry, auto-selection, defau
 ## License
 
 MIT
-

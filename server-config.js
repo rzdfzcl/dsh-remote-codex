@@ -308,9 +308,9 @@ function writeWorkspaceMeta(dir, server) {
 let syncChain = Promise.resolve()
 
 /**
- * Register/refresh the Codex workspace group:
- *   Codex (parent) -> <server name> (child) -> Sessions.
- * Workspace-tree grouping in DSH then renders the three levels natively.
+ * Register/refresh one top-level Codex workspace per server. The old shared
+ * "Codex" parent workspace is retired so the sidebar lists the server
+ * workspaces directly instead of adding an extra first level.
  */
 export function syncCodexWorkspaces(ctx, servers) {
   const run = async () => {
@@ -322,8 +322,16 @@ export function syncCodexWorkspaces(ctx, servers) {
     if (ready.length === 0) return undefined
     const root = workspaceRoot()
     mkdirSync(root, { recursive: true })
-    let parent = await registry.resolveByPath(root)
-    if (!parent) parent = await registry.create(root, 'Codex')
+    // Retire the old Codex parent registration. Its directory stays because it
+    // holds the server workspace folders; only the extra sidebar level goes.
+    try {
+      const parent = await registry.resolveByPath(root)
+      const empty = parent && (parent.sessionIds?.length ?? 0) === 0
+      if (empty && typeof registry.delete === 'function') await registry.delete(parent.id)
+    } catch {
+      // A parent that cannot be retired (for example because it still owns a
+      // session) must not prevent the server workspaces from synchronizing.
+    }
     const children = []
     for (const server of ready) {
       const dir = join(root, server.dirName || makeDirName(server))
@@ -336,7 +344,7 @@ export function syncCodexWorkspaces(ctx, servers) {
       }
       children.push(workspace)
     }
-    return { parent, children }
+    return { children }
   }
   syncChain = syncChain.then(run, run)
   return syncChain
@@ -345,7 +353,7 @@ function normalizeComparePath(value) {
   return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
-/** Workspace ids of the Codex parent and its child server workspaces. */
+/** Workspace ids of the server workspaces under the Codex root. */
 export async function listCodexWorkspaceIds(ctx) {
   const registry = ctx.get?.('workspaceRegistry')
   if (!registry || typeof registry.resolveByPath !== 'function') return []
@@ -353,18 +361,16 @@ export async function listCodexWorkspaceIds(ctx) {
   const rootNorm = normalizeComparePath(root)
   const ids = []
   try {
-    const parent = await registry.resolveByPath(root)
-    if (parent && parent.id) ids.push(parent.id)
     const list = typeof registry.list === 'function' ? registry.list() : []
     for (const workspace of list) {
       if (!workspace || !workspace.id || ids.includes(workspace.id)) continue
       const pathNorm = normalizeComparePath(workspace.path)
-      if (pathNorm === rootNorm || pathNorm.startsWith(rootNorm + '/')) ids.push(workspace.id)
+      // Only server workspaces (children of the Codex root) get the Codex
+      // logo; the retired parent row must stay out of the sidebar.
+      if (pathNorm.startsWith(rootNorm + '/')) ids.push(workspace.id)
     }
   } catch {
     // The logo is decorative; workspace discovery failures stay silent.
   }
   return ids
 }
-
-
