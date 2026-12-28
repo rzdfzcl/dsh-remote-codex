@@ -22,6 +22,7 @@ import { registerServerApi } from './server-api.js'
 import {
   migrateLegacyServers,
   readServers,
+  registerCodexWorkspaceWriteBack,
   syncCodexWorkspaces,
 } from './server-config.js'
 
@@ -56,6 +57,7 @@ export async function apply(ctx, config) {
   }, 'dsh-remote-codex: LLM adapter')
 
   registerServerApi(ctx, config)
+  registerCodexWorkspaceWriteBack(ctx, config)
 
   let restoreTimer
   const scheduleDefaultRestore = () => {
@@ -183,4 +185,3 @@ export async function apply(ctx, config) {
     void initialize()
   })
 }
-

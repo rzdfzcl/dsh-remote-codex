@@ -6,7 +6,7 @@
 // Only the user/assistant text is exchanged through DSH's timeline.
 
 import { resolveRemoteTarget, discoverCodexCommand, resolveSessionCwd } from './remote-context.js'
-import { createThreadStore } from './codex-threads.js'
+import { sharedThreadStore } from './codex-threads.js'
 import { runSshLines, cmdQuote, posixQuote } from './remote-ssh.js'
 import { getCodexModelCatalog, getActiveModelCatalog, findCatalogModel, FALLBACK_MODEL } from './remote-models.js'
 import { resolveCodexPermissions } from './dsh-sync.js'
@@ -18,6 +18,11 @@ function llmError(message, code) {
   const error = new Error(message)
   error.code = code || 'UNKNOWN'
   return error
+}
+
+function isCodexThreadBusyFailure(message) {
+  const text = String(message || '')
+  return /already has an active writer/i.test(text) || /thread-store conflict/i.test(text)
 }
 
 function messageText(message) {
@@ -117,7 +122,7 @@ export function buildCodexRemoteScript(target, command, options = {}) {
 export class RemoteCodexAdapter {
   constructor(ctx) {
     this.ctx = ctx
-    this.threads = createThreadStore()
+    this.threads = sharedThreadStore()
   }
 
   providerInfo(provider) {
@@ -223,6 +228,7 @@ export class RemoteCodexAdapter {
     let reasoningOpen = false
     let usage
     let failure = ''
+    let failureCode = 'UNKNOWN'
     let lastErrorEvent = ''
 
     try {
@@ -326,9 +332,14 @@ export class RemoteCodexAdapter {
       failure = 'Remote Codex returned no assistant message.'
     }
 
+    if (failure && isCodexThreadBusyFailure(failure)) {
+      failure = `远程 Codex 线程${threadId ? ' ' + threadId : ''}正被另一个 Codex 进程占用（active writer）。请关闭远程 Codex 应用中的该会话或退出 Codex 应用后，再在 DSH 中恢复目标或重新发送消息。`
+      failureCode = 'CODEX_THREAD_BUSY'
+    }
+
     yield* closeOpenBlocks()
     if (failure) {
-      yield { type: 'finish', reason: { kind: 'error', failure: { message: failure, code: 'UNKNOWN' } } }
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: failure, code: failureCode } } }
       return
     }
 
@@ -353,8 +364,6 @@ export class RemoteCodexAdapter {
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
-
-
 
 
 

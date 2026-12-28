@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-remote-codex",
-  "version": "3.4.1",
+  "version": "3.7.0",
   "type": "module",
-  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). Each server workspace contains one nested workspace per remote Codex project, so the sidebar tree shows server → Codex project → sessions. Only server rows show the Codex glyph; it opens a server-only menu (refresh projects, test SSH, server settings, copy server info) instead of DSH's native workspace menu. Project rows keep their native folder icon and menu. When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and project workspace.",
+  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). Each server workspace contains one nested workspace per remote Codex project, so the sidebar tree shows server → Codex project → sessions. Only server rows show the Codex glyph; it opens a server-only menu (add local project, refresh project workspaces, test SSH, server settings, copy server info) instead of DSH's native workspace menu. Server rows hide DSH's native + and ellipsis; add a local project from the server menu to upload it and register it as a remote Codex project. Project rows keep their native folder icon, + and menu, add Refresh sessions to import and synchronize that project's visible conversations, and can push/pull local-project files. When the local folder and remote directory are clones of the same Git repository (including a local clone discovered in a DSH local workspace, a local-project mapping, or a same-named sibling folder), the project menu offers Git sync, which commits both sides, merges and pushes through the repository, and updates the other working tree. DSH turns in an imported session continue the same Codex thread. Remote Codex goals use DSH's native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH does not create a local Goal. When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and project workspace.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -31,6 +31,8 @@
     "index.js",
     "client.js",
     "server-config.js",
+    "local-projects.js",
+    "git-sync.js",
     "remote-projects.js",
     "server-api.js",
     "remote-context.js",
@@ -38,6 +40,7 @@
     "remote-models.js",
     "codex-bridge.js",
     "codex-threads.js",
+    "codex-sessions.js",
     "dsh-sync.js",
     "codex-logo.png",
     "cordis.patch.yml",
@@ -51,9 +54,14 @@
     },
     "client": {
       "platform": "web",
+      "external": [
+        "@deepseek-ai/dsh-client-ui-goal/client"
+      ],
       "inject": [
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-workspace",

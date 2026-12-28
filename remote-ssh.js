@@ -62,6 +62,33 @@ export function sshArguments(target, remoteScript) {
   return args
 }
 
+/**
+ * Build arguments for a localhost-only SSH port forward. Goal control talks to
+ * a persistent app-server on the remote machine through this tunnel; the
+ * app-server itself never listens on a public interface.
+ * @param {object} target - remote SSH target
+ * @param {number} localPort - local loopback port
+ * @param {number} remotePort - remote loopback port
+ * @returns {string[]}
+ */
+export function sshForwardArguments(target, localPort, remotePort) {
+  const args = [
+    '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', 'ConnectTimeout=15',
+    '-o', 'ExitOnForwardFailure=yes',
+    '-o', 'ServerAliveInterval=30',
+  ]
+  const usePassword = typeof target.password === 'string' && target.password.length > 0
+  const usePassphrase = typeof target.passphrase === 'string' && target.passphrase.length > 0
+  if (!usePassword && !usePassphrase) args.push('-o', 'BatchMode=yes')
+  if (target.privateKeyPath && !usePassword) args.push('-i', target.privateKeyPath)
+  if (Array.isArray(target.sshOptions)) args.push(...target.sshOptions)
+  if (target.port && Number(target.port) !== 22) args.push('-p', String(target.port))
+  args.push('-N', '-L', `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`)
+  args.push(target.username ? `${target.username}@${target.host}` : target.host)
+  return args
+}
+
 function spawnSsh(target, remoteScript, env) {
   return spawn(target.sshBinary || 'ssh', sshArguments(target, remoteScript), {
     windowsHide: true,
@@ -188,4 +215,3 @@ export async function* runSshLines(target, remoteScript, options = {}) {
     await auth.cleanup()
   }
 }
-

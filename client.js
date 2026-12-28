@@ -1,7 +1,9 @@
 // @local/dsh-remote-codex — browser half.
 // Settings → Codex 服务器: maintain standalone remote Codex servers (no
 // dsh-remote dependency, no timeout/output configuration). Also injects the
-// transparent Codex glyph onto this plugin's workspace rows in the sidebar.
+// transparent Codex glyph onto server rows, hides the native row actions, and
+// provides the server-menu add-local-project dialog and the native GoalBar
+// for remote Codex goals whose actions are sent back to the remote app-server.
 
 window.__ModuleLoader__.load({
   id: '@local/dsh-remote-codex',
@@ -13,17 +15,38 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    let GoalBar = null
+    try {
+      const goalClient = require('@deepseek-ai/dsh-client-ui-goal/client')
+      GoalBar = goalClient && goalClient.GoalBar
+    } catch (error) {
+      console.warn('remote-codex: the DSH native GoalBar component is unavailable', error)
+    }
+
     const NS = 'remoteCodex'
     const SERVERS_PATH = '/dsh-remote-codex/servers'
     const SYNC_PATH = '/dsh-remote-codex/sync'
+    const SESSIONS_SYNC_PATH = '/dsh-remote-codex/sessions/sync'
+    const SESSION_GOAL_PATH = '/dsh-remote-codex/session-goal'
     const TEST_PATH = '/dsh-remote-codex/test'
+    const LOCAL_PROJECT_CHECK_PATH = '/dsh-remote-codex/local-project/check'
+    const LOCAL_PROJECT_PATH = '/dsh-remote-codex/local-project'
+    const LOCAL_PROJECT_SYNC_PATH = '/dsh-remote-codex/local-project/sync'
+    const LOCAL_PROJECT_GIT_SYNC_PATH = '/dsh-remote-codex/local-project/git-sync'
+    const LOCAL_PROJECT_DIALOG_EVENT = 'remote-codex-local-project-dialog'
+    const SESSIONS_SYNCED_EVENT = 'remote-codex-sessions-synced'
 
     const CODEX_LOGO_B64 = 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAEVklEQVR4nNWaf8xXUxzHX/d5emxNIUVPSYuNYqRmTJlGP7DWHkxr/cBmzGZFVmqmjBl/kXk2+ifK5MdarfwYpilTRibz42EYY0lISzGSRtc+9r7t7HZ/nPPcez31/uec773nnvP5/fmcc75Rv/bhHM1oCRwfNURHt9cIZSCmecRNMnDEoeUIMJlGGfg/TKYSmjShs4HdwN/AhKYWiTLCaFSD5HsD+1LPhgHbKs4bpWlrachsbnYWTPzo2RrmjdMPejUgfcPbalcA36l/MfAxcB41olcDxBs+BJYA8/X7OWA58AbwETCq4vxRQmviA3USnyUkc2TDZOAVYAHwcMV5/6M5y4mbxhrg2rpyTEs3JXobsBH4CdgDfAW8BMwq+bYdWKz+40CHQu3rwO2KXkEI1YBFkpnO73+AP4E+7pwZ+eBB4Gr97pIzXydTeig1fj1wRRMa2C7iHwHaRKhpo68TLl3ib5FffSbi39H3I4G7NOYD57tW4D7g8hB/9NXAnZLUGGCLRw5Ypv4vkvRrGeOMyM+lIRenKvQ+6eSTygzYYjuAIQVjRoggw9fAeGktDxaNJuc4s5nRJB9HDzGhdQXvnnCINxM5o4R4wzNqT8x4t9aXvhAGBhRo5ybgAUnMnNQHb6kdm/Gun9qDdTHwOzA9ozhLnO104B7C8IPaizLezfCdxJeBxSktnA98q37k9LuDkRnPzgWeqpOBTrUvKIRuVQIqc7JjgONKxgxL/V6q9lYfwkJ84BpgE3CgxCcSXAD8BfwKTC0Y19/pHy/Cnwb2N5GJrXQY6FnHWOy/Uv2dKiPSOAD85ggj8SnvOilEA3eLeKtZVnmOp8Qc2pxKNUlagwNoCtJA7NQp1v8jVQPlCai3xubN2eU4cqvqK+rWwNxUeDsLONajZjlYQHyCb5x+EPEhDFiSSmobwxeOquOMeiYEXRW+9Wagj/a3Ln6Us+1Xxflo4NqD1L5Lwwwkm4wbnRol/b5TZmbauNBz7UvVWpntYrnm2e0Rqr0YsIkMq5ULLJmlcYeTkN5TmXBmybzJxmiv86xTglqvIm9XHQyYhOcA04A3gatyxm2TSc2UeXypOJ+XxKZojIvZyhkW6S7Rs5PLGPBJGo8BC4HLVEakETvbwOcdRtqkOXv/qWJ9u5MbxqbmaVWuuRfYrGc/F9AV+eSBU4Dv1bcaf2gOA3nZ9jRtFW/AD3uBE9S3Q7BPigbXdS40W1oarOiUB8sd41RiWEV7kg4F7FTjZW1ySvcAeedCVZmIJb1kM5KHlcA5wOgKax2i1XXiqidzE6V6twZKo0Ob/FcrrhXnRaEqp2UblOzsDGheDvEvKggsqrBO1PT9wEpJ2XC/9gQLpJ33AxJdFg6jLS8KVWVigk6iXVzvnER0B5HP/UCCuCITG2q+IIzyaCnKxAkTPY2oSJA+t5Q9yURUZgU+tVBPMRH5mLDvfqAn7ovjo/GvBlHoB1UYSN8H1DFPsKb/BSpm4FoCh0kvAAAAAElFTkSuQmCC'
     const CODEX_LOGO_URL = 'data:image/png;base64,' + CODEX_LOGO_B64
     let cachedWorkspaceRoot = ''
     let cachedWorkspaceIds = []
     let cachedServers = []
+    let cachedLocalProjects = []
+    let cachedGitProjects = []
     let serverWorkspaceOwners = new Map()
+    let projectWorkspaceOwners = new Map()
+    let runtimeCtx = null
+    let runtimeT = (key) => key
 
     function apiPath(path) {
       if (window.location && window.location.protocol === 'dsh-app:') return '/api' + path
@@ -56,7 +79,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       title: 'Codex 服务器',
-      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，侧栏工作区树显示 服务器 → Codex 项目 → 会话。点击服务器行的 Codex 图标打开服务器菜单。',
+      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，项目的源文件夹会作为该工作区的目录，在 DSH 中编辑工作区的名称或源文件夹会写回远程 Codex 项目，侧栏工作区树显示 服务器 → Codex 项目 → 会话。服务器菜单的“刷新项目工作区”刷新项目工作区；项目工作区的右键菜单提供“刷新会话”，导入 Codex 项目目录下的交互式会话并同步远程新增的可见消息；在 DSH 中继续对话会回写到同一个 Codex 线程。服务器行不显示原生 + 按钮，添加本地项目请用服务器菜单的“添加本地项目…”。点击 Codex 图标打开服务器菜单。远程 Codex 的 Goal 以 DSH 原生目标组件显示，可在 DSH 中继续、暂停、编辑或清除；它由远程 Codex app-server 执行，DSH 不创建本地 Goal。',
       loading: '正在读取服务器…',
       loadFailed: '读取失败：{msg}',
       empty: '还没有 Codex 服务器。点击“添加服务器”开始。',
@@ -84,19 +107,39 @@ window.__ModuleLoader__.load({
       'hint.port': 'SSH 端口，默认 22。',
       'hint.username': 'SSH 登录用户名。',
       'hint.privateKeyPath': '不填则使用密码或本机 SSH agent。',
-      'hint.remotePath': '远程 Codex 项目所在的根目录（项目列表从远程 Codex 配置读取），例如 C:\\WorkSpace。',
+      'hint.remotePath': '远程 Codex 项目所在的根目录（项目及其源文件夹从远程 Codex 项目设置读取），例如 C:\\WorkSpace。',
       'hint.password': '保存在 DSH 凭据存储中；留空表示不修改。',
       'password.configured': '✓ 密码已保存',
       'password.notConfigured': '尚未保存密码',
       'password.clear': '清除密码',
       'password.clearPending': '保存后将清除密码',
       'password.placeholder': '输入新的 SSH 密码（留空不修改）',
-      'menu.refreshProjects': '刷新 Codex 项目',
+      'menu.refreshProjects': '刷新项目工作区',
+      'menu.refreshSessions': '刷新会话',
       'menu.testSsh': '测试 SSH 连接',
       'menu.openSettings': '服务器设置',
       'menu.copyServer': '复制服务器信息',
-      'toast.refreshing': '正在刷新 Codex 项目…',
-      'toast.refreshed': '已刷新：{count} 个 Codex 项目',
+      'menu.addLocalProject': '添加本地项目…',
+      'menu.uploadLocalProject': '上传本地文件到服务器',
+      'menu.downloadLocalProject': '从服务器同步到本地',
+      'menu.gitSync': 'Git 同步',
+      'remoteGoal.status.active': '远程执行中',
+      'remoteGoal.status.paused': '已暂停',
+      'remoteGoal.status.blocked': '受阻',
+      'remoteGoal.status.usageLimited': '额度受限',
+      'remoteGoal.status.budgetLimited': '预算受限',
+      'remoteGoal.status.complete': '已完成',
+      'remoteGoal.status.unknown': '状态未知',
+      'remoteGoal.error.threadBusy': '远程 Codex 线程正被另一个 Codex 进程占用，请关闭占用该线程的应用或会话后重试。',
+      'remoteGoal.error.noMapping': '此会话尚未映射到远程 Codex 线程。',
+      'remoteGoal.error.failed': '远程目标操作失败。',
+      'toast.refreshing': '正在刷新项目工作区…',
+      'toast.refreshed': '已刷新：{count} 个工作区',
+      'toast.refreshingSessions': '正在刷新 Codex 会话…',
+      'toast.sessionsRefreshed': '会话已刷新：新增 {imported} 个、更新 {updated} 个',
+      'toast.sessionsUpToDate': '会话已是最新',
+      'toast.sessionRefreshFailed': '刷新会话失败：{msg}',
+      'toast.sessionRefreshPartial': '会话刷新有 {failed} 项失败：{msg}',
       'toast.refreshFailed': '刷新失败：{msg}',
       'toast.testing': '正在测试 SSH 连接…',
       'toast.testOk': 'SSH 连接成功',
@@ -104,11 +147,44 @@ window.__ModuleLoader__.load({
       'toast.copied': '已复制服务器信息',
       'toast.copyFailed': '复制失败',
       'toast.settingsUnavailable': '请在 设置 → Codex 服务器 中编辑',
+      'toast.uploading': '正在上传本地项目：{name}',
+      'toast.uploaded': '已上传到服务器：{name}',
+      'toast.uploadFailed': '上传失败：{msg}',
+      'toast.downloading': '正在从服务器同步：{name}',
+      'toast.downloaded': '已同步到本地：{name}',
+      'toast.downloadFailed': '下载失败：{msg}',
+      'toast.gitSyncing': '正在通过 Git 同步：{name}',
+      'toast.gitSynced': 'Git 同步完成：{name}',
+      'toast.gitSyncFailed': 'Git 同步失败：{msg}',
+      'toast.gitNotSameRepository': '本地和远程目录已不是同一个 Git 仓库，请刷新后重试。',
+      'toast.gitBranchMismatch': '本地和远程仓库的当前分支不一致，请先让两端位于同一分支。',
+      'dialog.addTitle': '添加本地项目到 {server}',
+      'dialog.addIntro': '选择这台电脑上的项目文件夹。文件会上传到服务器，并在该服务器下创建一个由远程 Codex 处理的项目工作区。',
+      'dialog.localPath': '本地项目文件夹',
+      'dialog.localPathPlaceholder': '例如 D:\\ai_workspace\\my-project',
+      'dialog.chooseFolder': '选择文件夹…',
+      'dialog.picking': '正在选择文件夹…',
+      'dialog.remotePath': '服务器上的目录',
+      'dialog.remotePlaceholder': '例如 C:\\WorkSpace\\my-project',
+      'dialog.remoteHint': '必须位于服务器的远程目录（{root}）下；默认使用本地文件夹名。',
+      'dialog.upload': '上传本地项目文件到服务器',
+      'dialog.overwrite': '允许使用已存在的非空远程目录（合并上传，同名文件会被覆盖）',
+      'dialog.remoteExists': '服务器目录 {path} 已存在且非空。勾选“允许使用已存在的非空远程目录”后才能继续。',
+      'dialog.existing': '这个本地项目已经添加到服务器；再次提交会重新上传本地文件。',
+      'dialog.conflict': '服务器目录已被另一个本地项目使用：{path}',
+      'dialog.chooseUnavailable': '无法打开系统文件夹选择器，请手动输入路径。',
+      'dialog.invalidLocal': '请选择或输入本地项目文件夹。',
+      'dialog.invalidRemote': '请填写服务器上的项目目录。',
+      'dialog.cancel': '取消',
+      'dialog.add': '添加项目',
+      'dialog.adding': '正在上传并登记…',
+      'dialog.added': '已添加项目：{name}',
+      'dialog.addFailed': '添加失败：{msg}',
     }
 
     const en = {
       title: 'Codex servers',
-      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, and the sidebar workspace tree shows server → Codex project → sessions. Click the Codex glyph on a server row to open the server menu.',
+      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, its source folders become that workspace\'s directories, and editing the workspace name or source folders in DSH is written back to the remote Codex project. The sidebar workspace tree shows server → Codex project → sessions. The server menu\'s Refresh project workspaces action refreshes project workspaces; the project workspace context menu offers Refresh sessions, which imports interactive conversations from the Codex project folders and appends new remote visible messages to the matching DSH sessions. Continuing a conversation in DSH writes to the same Codex thread. Server rows no longer show the native + button; add a local project from the server menu\'s Add local project… action. Click the Codex glyph to open the server menu. Remote Codex goals use DSH\'s native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH never creates a local Goal for them.',
       loading: 'Loading servers…',
       loadFailed: 'Failed to load: {msg}',
       empty: 'No Codex servers yet. Choose Add server to begin.',
@@ -136,19 +212,39 @@ window.__ModuleLoader__.load({
       'hint.port': 'SSH port, default 22.',
       'hint.username': 'SSH login user.',
       'hint.privateKeyPath': 'When empty, the password or the local SSH agent is used.',
-      'hint.remotePath': 'Root directory containing the remote Codex projects (the project list is read from the remote Codex config), for example C:\\WorkSpace.',
+      'hint.remotePath': 'Root directory containing the remote Codex projects (the projects and their source folders are read from the remote Codex project settings), for example C:\\WorkSpace.',
       'hint.password': 'Stored in DSH credential storage; leave blank to keep the current value.',
       'password.configured': '✓ Password saved',
       'password.notConfigured': 'No password saved',
       'password.clear': 'Clear password',
       'password.clearPending': 'Password will be cleared on Save',
       'password.placeholder': 'Enter a new SSH password (blank keeps the current one)',
-      'menu.refreshProjects': 'Refresh Codex projects',
+      'menu.refreshProjects': 'Refresh project workspaces',
+      'menu.refreshSessions': 'Refresh sessions',
       'menu.testSsh': 'Test SSH connection',
       'menu.openSettings': 'Server settings',
       'menu.copyServer': 'Copy server info',
-      'toast.refreshing': 'Refreshing Codex projects…',
-      'toast.refreshed': 'Refreshed: {count} Codex projects',
+      'menu.addLocalProject': 'Add local project…',
+      'menu.uploadLocalProject': 'Upload local files to server',
+      'menu.downloadLocalProject': 'Sync server changes to local',
+      'menu.gitSync': 'Git sync',
+      'remoteGoal.status.active': 'Running remotely',
+      'remoteGoal.status.paused': 'Paused',
+      'remoteGoal.status.blocked': 'Blocked',
+      'remoteGoal.status.usageLimited': 'Usage limited',
+      'remoteGoal.status.budgetLimited': 'Budget limited',
+      'remoteGoal.status.complete': 'Complete',
+      'remoteGoal.status.unknown': 'Unknown',
+      'remoteGoal.error.threadBusy': 'The remote Codex thread is in use by another Codex process. Close the app or conversation holding it and try again.',
+      'remoteGoal.error.noMapping': 'This session is not mapped to a remote Codex thread.',
+      'remoteGoal.error.failed': 'Remote goal operation failed.',
+      'toast.refreshing': 'Refreshing project workspaces…',
+      'toast.refreshed': 'Refreshed: {count} workspaces',
+      'toast.refreshingSessions': 'Refreshing Codex sessions…',
+      'toast.sessionsRefreshed': 'Sessions refreshed: imported {imported}, updated {updated}',
+      'toast.sessionsUpToDate': 'Sessions are up to date',
+      'toast.sessionRefreshFailed': 'Session refresh failed: {msg}',
+      'toast.sessionRefreshPartial': '{failed} session sync operation(s) failed: {msg}',
       'toast.refreshFailed': 'Refresh failed: {msg}',
       'toast.testing': 'Testing SSH connection…',
       'toast.testOk': 'SSH connection succeeded',
@@ -156,6 +252,39 @@ window.__ModuleLoader__.load({
       'toast.copied': 'Server info copied',
       'toast.copyFailed': 'Copy failed',
       'toast.settingsUnavailable': 'Edit this server in Settings → Codex Servers',
+      'toast.uploading': 'Uploading local project: {name}',
+      'toast.uploaded': 'Uploaded to server: {name}',
+      'toast.uploadFailed': 'Upload failed: {msg}',
+      'toast.downloading': 'Syncing from server: {name}',
+      'toast.downloaded': 'Synced to local: {name}',
+      'toast.downloadFailed': 'Download failed: {msg}',
+      'toast.gitSyncing': 'Syncing through Git: {name}',
+      'toast.gitSynced': 'Git sync complete: {name}',
+      'toast.gitSyncFailed': 'Git sync failed: {msg}',
+      'toast.gitNotSameRepository': 'The local and remote directories are no longer clones of the same Git repository. Refresh and try again.',
+      'toast.gitBranchMismatch': 'The local and remote repositories are on different branches. Put both workspaces on the same branch first.',
+      'dialog.addTitle': 'Add local project to {server}',
+      'dialog.addIntro': 'Choose a project folder on this computer. Its files are uploaded to the server, and a project workspace handled by the remote Codex is created under that server.',
+      'dialog.localPath': 'Local project folder',
+      'dialog.localPathPlaceholder': 'For example D:\\ai_workspace\\my-project',
+      'dialog.chooseFolder': 'Choose folder…',
+      'dialog.picking': 'Choosing folder…',
+      'dialog.remotePath': 'Directory on the server',
+      'dialog.remotePlaceholder': 'For example C:\\WorkSpace\\my-project',
+      'dialog.remoteHint': 'Must be under the server remote directory ({root}); the local folder name is used by default.',
+      'dialog.upload': 'Upload local project files to the server',
+      'dialog.overwrite': 'Allow using an existing non-empty remote directory (merge upload; same-named files are overwritten)',
+      'dialog.remoteExists': 'The server directory {path} exists and is not empty. Select the option above to continue.',
+      'dialog.existing': 'This local project is already added to the server; submitting again re-uploads the local files.',
+      'dialog.conflict': 'The server directory is already used by another local project: {path}',
+      'dialog.chooseUnavailable': 'The system folder chooser is unavailable; type the path manually.',
+      'dialog.invalidLocal': 'Choose or type a local project folder.',
+      'dialog.invalidRemote': 'Enter a project directory on the server.',
+      'dialog.cancel': 'Cancel',
+      'dialog.add': 'Add project',
+      'dialog.adding': 'Uploading and registering…',
+      'dialog.added': 'Project added: {name}',
+      'dialog.addFailed': 'Failed to add: {msg}',
     }
 
     const dictionaries = { zh, en, ja: en, es: en, fr: en, de: en, ru: en, pt: en }
@@ -184,6 +313,39 @@ window.__ModuleLoader__.load({
       err: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
       passwordRow: { display: 'flex', flexDirection: 'column', gap: 4 },
       passwordLine: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
+    }
+
+    const D = {
+      overlay: {
+        position: 'fixed', inset: 0, zIndex: 10000, padding: 16,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: 'rgba(0, 0, 0, 0.38)',
+      },
+      panel: {
+        width: 'min(560px, 100%)', maxHeight: 'calc(100vh - 32px)', overflow: 'auto',
+        padding: 18, borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 12,
+        background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        boxShadow: '0 18px 48px rgba(0, 0, 0, 0.3)',
+      },
+      header: { display: 'flex', alignItems: 'center', gap: 8 },
+      title: { margin: 0, flex: '1 1 auto', minWidth: 0, fontSize: 16, lineHeight: 1.35, fontWeight: 600 },
+      close: {
+        border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary)',
+        fontSize: 20, lineHeight: '20px', padding: '2px 6px', borderRadius: 6,
+        cursor: 'pointer', fontFamily: 'inherit',
+      },
+      field: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
+      label: { fontSize: 12, fontWeight: 500, color: 'var(--dsw-alias-label-primary)' },
+      row: { display: 'flex', gap: 8, alignItems: 'center' },
+      hint: { margin: 0, fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary)' },
+      warning: { margin: 0, fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-state-warn-primary)' },
+      error: { margin: 0, fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-state-error-primary)' },
+      checkRow: {
+        display: 'flex', gap: 8, alignItems: 'flex-start',
+        fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-label-primary)',
+      },
+      footer: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 },
     }
 
     function Field(props) {
@@ -269,6 +431,8 @@ window.__ModuleLoader__.load({
           if (typeof data.workspaceRoot === 'string') cachedWorkspaceRoot = data.workspaceRoot
           if (Array.isArray(data.workspaceIds)) cachedWorkspaceIds = data.workspaceIds
           if (Array.isArray(data.servers)) cachedServers = data.servers
+          if (Array.isArray(data.localProjects)) cachedLocalProjects = data.localProjects
+          if (Array.isArray(data.gitProjects)) cachedGitProjects = data.gitProjects
           setServers((data.servers || []).map(adoptServer))
           setLoading(false)
         }).catch((error) => {
@@ -331,6 +495,8 @@ window.__ModuleLoader__.load({
           if (typeof data.workspaceRoot === 'string') cachedWorkspaceRoot = data.workspaceRoot
           if (Array.isArray(data.workspaceIds)) cachedWorkspaceIds = data.workspaceIds
           if (Array.isArray(data.servers)) cachedServers = data.servers
+          if (Array.isArray(data.localProjects)) cachedLocalProjects = data.localProjects
+          if (Array.isArray(data.gitProjects)) cachedGitProjects = data.gitProjects
           setServers((data.servers || []).map(adoptServer))
           setMessage({ kind: 'ok', text: t('saved') })
           try {
@@ -370,6 +536,174 @@ window.__ModuleLoader__.load({
 
     function normalizeWorkspacePath(value) {
       return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    }
+
+    function basenameAny(value) {
+      const trimmed = String(value || '').replace(/[\\/]+$/, '')
+      const parts = trimmed.split(/[\\/]/).filter(Boolean)
+      return parts[parts.length - 1] || ''
+    }
+
+    function joinRemotePath(root, name) {
+      const base = String(root || '').replace(/[\\/]+$/, '')
+      const leaf = String(name || '').replace(/^[\\/]+/, '')
+      if (!base || !leaf) return base
+      const joiner = /^[A-Za-z]:[\\/]/.test(base) || base.includes('\\') ? '\\' : '/'
+      return base + joiner + leaf
+    }
+
+    function openLocalProjectDialog(server) {
+      if (!server || !server.id) return
+      try {
+        window.dispatchEvent(new CustomEvent(LOCAL_PROJECT_DIALOG_EVENT, { detail: { server } }))
+      } catch {}
+    }
+
+    function localProjectForTarget(target) {
+      const value = target && typeof target === 'object' ? target : {}
+      const workspaceId = value.workspaceId
+      const path = value.path
+      for (const project of cachedLocalProjects || []) {
+        if (!project) continue
+        if (workspaceId && project.workspaceId && project.workspaceId === workspaceId) return project
+        if (path && project.workspacePath
+          && normalizeWorkspacePath(project.workspacePath) === normalizeWorkspacePath(path)) return project
+      }
+      return undefined
+    }
+
+    function gitSyncProjectForTarget(target) {
+      const value = target && typeof target === 'object' ? target : {}
+      const workspaceId = value.workspaceId
+      const path = value.path
+      for (const project of cachedGitProjects || []) {
+        if (!project) continue
+        if (workspaceId && project.workspaceId && project.workspaceId === workspaceId) return project
+        if (path && project.workspacePath
+          && normalizeWorkspacePath(project.workspacePath) === normalizeWorkspacePath(path)) return project
+      }
+      const local = localProjectForTarget(target)
+      if (local && local.git && local.git.sameRepo) return local
+      return undefined
+    }
+
+    function codexProjectServerForTarget(target) {
+      const value = target && typeof target === 'object' ? target : {}
+      if (value.workspaceId && projectWorkspaceOwners.has(value.workspaceId)) {
+        return projectWorkspaceOwners.get(value.workspaceId)
+      }
+      const path = normalizeWorkspacePath(value.path)
+      if (!path) return undefined
+      const root = normalizeWorkspacePath(cachedWorkspaceRoot)
+      for (const server of cachedServers || []) {
+        if (!server || typeof server.dirName !== 'string' || !server.dirName) continue
+        const base = normalizeWorkspacePath((root ? root + '/' : '') + server.dirName)
+        if (base && path.startsWith(base + '/')) return server
+      }
+      return undefined
+    }
+
+    async function syncLocalProjectFiles(project, direction, t) {
+      if (!project) return
+      const name = project.name || basenameAny(project.localPath) || project.remotePath || ''
+      showRemoteCodexToast(t(direction === 'upload' ? 'toast.uploading' : 'toast.downloading', { name }), 'info')
+      try {
+        const data = await api('POST', LOCAL_PROJECT_SYNC_PATH, {
+          serverId: project.serverId,
+          localPath: project.localPath,
+          remotePath: project.remotePath,
+          direction,
+        })
+        if (!data || data.ok === false) throw new Error((data && data.error) || 'request failed')
+        showRemoteCodexToast(t(direction === 'upload' ? 'toast.uploaded' : 'toast.downloaded', { name }), 'success')
+        // A tar transfer may include a `.git` directory, which can change
+        // whether the two folders are clones of the same repository.
+        try { window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed')) } catch {}
+      } catch (error) {
+        const message = firstLine(error && error.message) || 'request failed'
+        showRemoteCodexToast(t(direction === 'upload' ? 'toast.uploadFailed' : 'toast.downloadFailed', { msg: message }), 'error')
+      }
+    }
+
+    async function syncLocalProjectGit(project, t) {
+      if (!project) return
+      const name = project.name || basenameAny(project.localPath) || project.remotePath || ''
+      showRemoteCodexToast(t('toast.gitSyncing', { name }), 'info')
+      try {
+        const data = await api('POST', LOCAL_PROJECT_GIT_SYNC_PATH, {
+          serverId: project.serverId,
+          localPath: project.localPath,
+          remotePath: project.remotePath,
+        })
+        if (!data || data.ok === false) throw new Error((data && data.error) || 'request failed')
+        showRemoteCodexToast(t('toast.gitSynced', { name }), 'success')
+      } catch (error) {
+        const code = error && error.code
+        const message = code === 'GIT_NOT_SAME_REPOSITORY'
+          ? t('toast.gitNotSameRepository')
+          : (code === 'GIT_BRANCH_MISMATCH'
+            ? t('toast.gitBranchMismatch')
+            : (firstLine(error && error.message) || 'request failed'))
+        showRemoteCodexToast(t('toast.gitSyncFailed', { msg: message }), 'error')
+      }
+    }
+
+    async function refreshClientSessionList(ctx) {
+      try {
+        const sessions = ctx && typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
+        if (sessions && typeof sessions.refresh === 'function') await sessions.refresh()
+      } catch {
+        // The Tree also catches up on its next baseline; a list refresh failure
+        // must not turn a successful import into an error toast.
+      }
+    }
+
+    async function refreshCodexSessions(ctx, server, t) {
+      if (!server || !server.id) return
+      showRemoteCodexToast(t('toast.refreshingSessions'), 'info')
+      try {
+        const data = await api('POST', SESSIONS_SYNC_PATH, { serverId: server.id })
+        const sessions = data && data.sessions
+        if (sessions) {
+          await refreshClientSessionList(ctx)
+          try { window.dispatchEvent(new CustomEvent(SESSIONS_SYNCED_EVENT)) } catch {}
+        }
+        if (!data || data.ok === false) {
+          if (sessions && Number(sessions.failed) > 0) {
+            const message = Array.isArray(sessions.errors) && sessions.errors.length > 0
+              ? firstLine(sessions.errors[0])
+              : 'unknown'
+            showRemoteCodexToast(t('toast.sessionRefreshPartial', {
+              failed: Number(sessions.failed) || 0,
+              msg: message,
+            }), 'error')
+            return
+          }
+          throw new Error((data && data.error) || 'request failed')
+        }
+        if (sessions && Number(sessions.failed) > 0) {
+          const message = Array.isArray(sessions.errors) && sessions.errors.length > 0
+            ? firstLine(sessions.errors[0])
+            : 'unknown'
+          showRemoteCodexToast(t('toast.sessionRefreshPartial', {
+            failed: Number(sessions.failed) || 0,
+            msg: message,
+          }), 'error')
+          return
+        }
+        if (sessions && (Number(sessions.imported) > 0 || Number(sessions.updated) > 0)) {
+          showRemoteCodexToast(t('toast.sessionsRefreshed', {
+            imported: Number(sessions.imported) || 0,
+            updated: Number(sessions.updated) || 0,
+          }), 'success')
+        } else {
+          showRemoteCodexToast(t('toast.sessionsUpToDate'), 'success')
+        }
+      } catch (error) {
+        showRemoteCodexToast(t('toast.sessionRefreshFailed', {
+          msg: firstLine(error && error.message) || 'request failed',
+        }), 'error')
+      }
     }
 
     function showRemoteCodexToast(text, tone) {
@@ -440,10 +774,10 @@ window.__ModuleLoader__.load({
       if (!ids.length) return ''
       return ids.map((id) => {
         const key = String('workspace:' + id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-        // Server rows use the Codex glyph as their menu trigger. Hide the
-        // native ellipsis and new-session controls so DSH's workspace menu
-        // (and server-level session creation) is not exposed.
-        return '[data-row-key="' + key + '"] > span:last-child { display: none !important; }'
+        // Server rows use the Codex glyph as their only trailing action. Hide
+        // the native plus button as well as the ellipsis; local projects are
+        // still added from the server menu's "Add local project…" action.
+        return '[data-row-key="' + key + '"] > span:last-child button { display: none !important; }'
       }).join('\n')
     }
 
@@ -545,6 +879,12 @@ window.__ModuleLoader__.load({
               cachedServers = data.servers
               setServers(data.servers)
             }
+            if (Array.isArray(data.localProjects)) {
+              cachedLocalProjects = data.localProjects
+            }
+            if (Array.isArray(data.gitProjects)) {
+              cachedGitProjects = data.gitProjects
+            }
             const hasServers = Array.isArray(data.servers) && data.servers.length > 0
             const hasWorkspaces = Array.isArray(data.workspaceIds) && data.workspaceIds.length > 0
             if (hasServers || hasWorkspaces) ensureWorkspaceTreeGrouping()
@@ -584,16 +924,28 @@ window.__ModuleLoader__.load({
         }
       }
       const owners = new Map()
+      const projectOwners = new Map()
       if (serverByPath.size) {
         for (const workspace of workspaces || []) {
           const item = workspace || {}
-          const server = serverByPath.get(normalizeWorkspacePath(item.path))
-          if (!server) continue
+          const path = normalizeWorkspacePath(item.path)
+          if (!path) continue
           const id = item.workspaceId || item.id
-          if (id) owners.set(id, server)
+          const server = serverByPath.get(path)
+          if (server) {
+            if (id) owners.set(id, server)
+            continue
+          }
+          if (!id) continue
+          for (const [base, candidate] of serverByPath) {
+            if (!path.startsWith(base + '/')) continue
+            projectOwners.set(id, candidate)
+            break
+          }
         }
       }
       serverWorkspaceOwners = owners
+      projectWorkspaceOwners = projectOwners
       // Only server workspaces show the Codex glyph; it is the server menu
       // trigger. Project workspaces under a server keep DSH's native look.
       const css = [codexLogoCss([...owners.keys()]), codexServerActionCss([...owners.keys()])].filter(Boolean).join('\n')
@@ -667,9 +1019,497 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }))
     }
 
+    function MenuAddProjectIcon(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }),
+        h('path', { d: 'M12 11v5M9.5 13.5h5' }))
+    }
+
+    function MenuUploadIcon(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M12 16V4' }),
+        h('path', { d: 'M7 9l5-5 5 5' }),
+        h('path', { d: 'M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3' }))
+    }
+
+    function MenuDownloadIcon(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M12 4v12' }),
+        h('path', { d: 'M7 11l5 5 5-5' }),
+        h('path', { d: 'M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4' }))
+    }
+
+    function MenuGitSyncIcon(props) {
+      const size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('circle', { cx: 6, cy: 5, r: 2 }),
+        h('circle', { cx: 6, cy: 19, r: 2 }),
+        h('circle', { cx: 18, cy: 8, r: 2 }),
+        h('path', { d: 'M6 7v10' }),
+        h('path', { d: 'M6 19c0-4 3-6 6-6h1a5 5 0 0 0 5-5' }))
+    }
+
+    function LocalProjectDialog(props) {
+      const translate = props && typeof props.t === 'function' ? props.t : runtimeT
+      const [request, setRequest] = React.useState(null)
+      const [localPath, setLocalPath] = React.useState('')
+      const [remotePath, setRemotePath] = React.useState('')
+      const [remoteTouched, setRemoteTouched] = React.useState(false)
+      const [upload, setUpload] = React.useState(true)
+      const [overwrite, setOverwrite] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [picking, setPicking] = React.useState(false)
+      const [needOverwrite, setNeedOverwrite] = React.useState(false)
+      const [existing, setExisting] = React.useState(false)
+      const [warning, setWarning] = React.useState('')
+      const [message, setMessage] = React.useState('')
+
+      React.useEffect(() => {
+        const onOpen = (event) => {
+          const server = event && event.detail && event.detail.server
+          if (!server || !server.id) return
+          setRequest({ server })
+          setLocalPath('')
+          setRemotePath('')
+          setRemoteTouched(false)
+          setUpload(true)
+          setOverwrite(false)
+          setBusy(false)
+          setPicking(false)
+          setNeedOverwrite(false)
+          setExisting(false)
+          setWarning('')
+          setMessage('')
+        }
+        window.addEventListener(LOCAL_PROJECT_DIALOG_EVENT, onOpen)
+        return () => window.removeEventListener(LOCAL_PROJECT_DIALOG_EVENT, onOpen)
+      }, [])
+
+      React.useEffect(() => {
+        if (!request) return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape' || busy || picking) return
+          event.stopPropagation()
+          setRequest(null)
+        }
+        window.addEventListener('keydown', onKey, true)
+        return () => window.removeEventListener('keydown', onKey, true)
+      }, [request, busy, picking])
+
+      if (!request || !request.server) return null
+      const server = request.server
+      const root = String(server.remotePath || '')
+      const computedRemote = joinRemotePath(root, basenameAny(localPath))
+      const effectiveRemote = remoteTouched ? remotePath : computedRemote
+
+      const close = () => {
+        if (busy) return
+        setRequest(null)
+      }
+
+      const chooseFolder = async () => {
+        if (busy || picking) return
+        setMessage('')
+        setPicking(true)
+        try {
+          const ctx = runtimeCtx
+          const ui = (ctx && typeof ctx.get === 'function' && ctx.get('uiWorkspace')) || (ctx && ctx.uiWorkspace)
+          let picked
+          if (ui && typeof ui.pickDirectory === 'function') {
+            picked = await ui.pickDirectory()
+          } else {
+            const remote = (ctx && typeof ctx.get === 'function' && ctx.get('remote')) || (ctx && ctx.remote)
+            const picker = (remote && remote.directoryPicker)
+              || (ctx && typeof ctx.get === 'function' && ctx.get('remote:directoryPicker'))
+            if (!picker || typeof picker.pick !== 'function') {
+              setMessage(translate('dialog.chooseUnavailable'))
+              return
+            }
+            const result = await picker.pick()
+            if (result && result.ok === false) {
+              throw new Error((result.error && result.error.message) || 'directory picker failed')
+            }
+            picked = result && result.ok === true ? result.value : result
+          }
+          if (typeof picked === 'string' && picked.trim()) {
+            setLocalPath(picked.trim())
+            setRemoteTouched(false)
+            setOverwrite(false)
+            setNeedOverwrite(false)
+            setExisting(false)
+            setWarning('')
+            setMessage('')
+          }
+        } catch (error) {
+          const text = String((error && error.message) || error || '')
+          if (!/cancel/i.test(text)) setMessage(translate('dialog.chooseUnavailable'))
+        } finally {
+          setPicking(false)
+        }
+      }
+
+      const checkProject = async () => {
+        const local = localPath.trim()
+        if (!local) {
+          setMessage(translate('dialog.invalidLocal'))
+          return undefined
+        }
+        const remoteValue = effectiveRemote.trim()
+        if (!remoteValue) {
+          setMessage(translate('dialog.invalidRemote'))
+          return undefined
+        }
+        setMessage('')
+        setWarning('')
+        try {
+          const data = await api('POST', LOCAL_PROJECT_CHECK_PATH, {
+            serverId: server.id,
+            localPath: local,
+            remotePath: remoteValue,
+          })
+          if (!data || data.ok === false) {
+            setMessage(translate('dialog.addFailed', { msg: firstLine((data && data.error) || 'request failed') }))
+            return undefined
+          }
+          if (data.localPath && data.localPath !== localPath) setLocalPath(data.localPath)
+          if (data.conflict) {
+            setMessage(translate('dialog.conflict', {
+              path: data.conflict.localPath || data.conflict.remotePath || '',
+            }))
+            setNeedOverwrite(false)
+            setExisting(false)
+            return data
+          }
+          const checked = { ...data }
+          setExisting(Boolean(data.existing))
+          if (data.existing && data.existing.path) {
+            checked.remotePath = data.existing.path
+            setRemotePath(data.existing.path)
+            setRemoteTouched(true)
+            setWarning(translate('dialog.existing'))
+          }
+          const needsOverwrite = Boolean(data.remoteExists && !data.remoteEmpty && !data.existing)
+          setNeedOverwrite(needsOverwrite)
+          if (!needsOverwrite) setOverwrite(false)
+          if (needsOverwrite) {
+            setWarning(translate('dialog.remoteExists', { path: data.remotePath || remoteValue }))
+          }
+          if (data.remotePath && !(data.existing && data.existing.path)) {
+            setRemotePath(data.remotePath)
+            setRemoteTouched(true)
+          }
+          return checked
+        } catch (error) {
+          setMessage(translate('dialog.addFailed', { msg: firstLine(error && error.message) || 'request failed' }))
+          return undefined
+        }
+      }
+
+      const submit = async () => {
+        if (busy || picking) return
+        setBusy(true)
+        try {
+          const checked = await checkProject()
+          if (!checked || checked.conflict) return
+          if (checked.remoteExists && !checked.remoteEmpty && !checked.existing && !overwrite) {
+            setWarning(translate('dialog.remoteExists', { path: checked.remotePath || effectiveRemote.trim() }))
+            return
+          }
+          const payload = {
+            serverId: server.id,
+            localPath: checked.localPath || localPath.trim(),
+            remotePath: checked.remotePath || effectiveRemote.trim(),
+            upload,
+            overwrite: overwrite || Boolean(checked.existing),
+          }
+          const data = await api('POST', LOCAL_PROJECT_PATH, payload)
+          if (!data || data.ok === false) throw new Error((data && data.error) || 'request failed')
+          const added = {
+            serverId: data.serverId || server.id,
+            serverName: data.serverName || server.name || server.host,
+            name: data.name || basenameAny(checked.localPath || localPath),
+            localPath: data.localPath || checked.localPath,
+            remotePath: data.remotePath || checked.remotePath,
+            workspacePath: data.workspacePath,
+            ...(data.git ? { git: data.git } : {}),
+            ...(data.workspaceId ? { workspaceId: data.workspaceId } : {}),
+          }
+          cachedLocalProjects = (cachedLocalProjects || []).filter((entry) => {
+            if (!entry) return false
+            return !(entry.serverId === added.serverId
+              && normalizeWorkspacePath(entry.localPath) === normalizeWorkspacePath(added.localPath))
+          })
+          cachedLocalProjects.push(added)
+          setRequest(null)
+          try { window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed')) } catch {}
+          showRemoteCodexToast(translate('dialog.added', { name: added.name }), 'success')
+          if (added.workspaceId) {
+            setTimeout(() => {
+              try {
+                const ctx = runtimeCtx
+                const ui = (ctx && typeof ctx.get === 'function' && ctx.get('uiWorkspace')) || (ctx && ctx.uiWorkspace)
+                if (ui && typeof ui.startSession === 'function') ui.startSession(added.workspaceId)
+              } catch {}
+            }, 250)
+          }
+        } catch (error) {
+          if (error && error.code === 'REMOTE_EXISTS') {
+            setNeedOverwrite(true)
+            setWarning(translate('dialog.remoteExists', { path: effectiveRemote.trim() }))
+          } else {
+            setMessage(translate('dialog.addFailed', { msg: firstLine(error && error.message) || 'request failed' }))
+          }
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h('div', {
+        style: D.overlay,
+        onMouseDown: (event) => { if (event.target === event.currentTarget) close() },
+      },
+        h('div', {
+          style: D.panel,
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': translate('dialog.addTitle', { server: server.name || server.host }),
+        },
+          h('div', { style: D.header },
+            h('h2', { style: D.title }, translate('dialog.addTitle', { server: server.name || server.host })),
+            h('button', {
+              type: 'button',
+              style: D.close,
+              disabled: busy,
+              onClick: close,
+              'aria-label': translate('dialog.cancel'),
+            }, '×')),
+          h('p', { style: D.hint }, translate('dialog.addIntro')),
+          h('div', { style: D.field },
+            h('span', { style: D.label }, translate('dialog.localPath')),
+            h('div', { style: D.row },
+              h('input', {
+                style: { ...S.input, flex: '1 1 auto', width: 'auto' },
+                type: 'text',
+                value: localPath,
+                spellCheck: false,
+                autoComplete: 'off',
+                placeholder: translate('dialog.localPathPlaceholder'),
+                autoFocus: true,
+                disabled: busy || picking,
+                onChange: (event) => {
+                  setLocalPath(event.target.value)
+                  setMessage('')
+                  setWarning('')
+                  setNeedOverwrite(false)
+                  setExisting(false)
+                  setOverwrite(false)
+                },
+              }),
+              h('button', {
+                type: 'button',
+                style: { ...S.secondary, opacity: busy || picking ? 0.55 : 1 },
+                disabled: busy || picking,
+                onClick: () => { void chooseFolder() },
+              }, picking ? translate('dialog.picking') : translate('dialog.chooseFolder')))),
+          h('div', { style: D.field },
+            h('span', { style: D.label }, translate('dialog.remotePath')),
+            h('input', {
+              style: S.input,
+              type: 'text',
+              value: effectiveRemote,
+              spellCheck: false,
+              autoComplete: 'off',
+              placeholder: translate('dialog.remotePlaceholder'),
+              disabled: busy || picking,
+              onChange: (event) => {
+                setRemotePath(event.target.value)
+                setRemoteTouched(true)
+                setMessage('')
+                setWarning('')
+                setNeedOverwrite(false)
+                setExisting(false)
+                setOverwrite(false)
+              },
+            }),
+            h('span', { style: D.hint }, translate('dialog.remoteHint', { root }))),
+          h('label', { style: D.checkRow },
+            h('input', {
+              type: 'checkbox',
+              checked: upload,
+              disabled: busy || picking,
+              onChange: (event) => {
+                setUpload(event.target.checked)
+                setMessage('')
+                setWarning('')
+                setNeedOverwrite(false)
+                setOverwrite(false)
+              },
+            }),
+            h('span', null, translate('dialog.upload'))),
+          needOverwrite ? h('label', { style: D.checkRow },
+            h('input', {
+              type: 'checkbox',
+              checked: overwrite,
+              disabled: busy || picking,
+              onChange: (event) => {
+                setOverwrite(event.target.checked)
+                setMessage('')
+              },
+            }),
+            h('span', null, translate('dialog.overwrite'))) : null,
+          warning ? h('p', { style: D.warning }, warning) : null,
+          message ? h('p', { style: D.error }, message) : null,
+          h('div', { style: D.footer },
+            h('button', {
+              type: 'button',
+              style: S.secondary,
+              disabled: busy,
+              onClick: close,
+            }, translate('dialog.cancel')),
+            h('button', {
+              type: 'button',
+              style: { ...S.button, opacity: busy ? 0.55 : 1 },
+              disabled: busy || picking,
+              onClick: () => { void submit() },
+            }, busy ? translate('dialog.adding') : translate('dialog.add')))))
+    }
+
+    function remoteGoalSnapshot(goal, sessionId) {
+      if (!goal || typeof goal !== 'object') return null
+      const objective = String(goal.objective || '').trim()
+      if (!objective) return null
+      const status = typeof goal.status === 'string' ? goal.status : ''
+      let phase = 'blocked'
+      if (status === 'active') phase = 'active'
+      else if (status === 'paused') phase = 'paused'
+      else if (status === 'complete') phase = 'complete'
+      let blockedReason
+      if (phase === 'blocked') {
+        const message = status === 'usageLimited'
+          ? runtimeT('remoteGoal.status.usageLimited')
+          : status === 'budgetLimited'
+            ? runtimeT('remoteGoal.status.budgetLimited')
+            : status === 'blocked'
+              ? runtimeT('remoteGoal.status.blocked')
+              : runtimeT('remoteGoal.status.unknown')
+        blockedReason = { code: 'codex-' + (status || 'unknown'), message }
+      }
+      const createdAt = Number(goal.createdAt) || 0
+      return {
+        id: ['remote-codex', goal.threadId || sessionId, createdAt].join(':'),
+        revision: 1,
+        objective,
+        phase,
+        maxGoalRounds: 256,
+        ...(blockedReason ? { blockedReason } : {}),
+      }
+    }
+
+    function RemoteCodexGoalDock(props) {
+      const sessionId = props && (props.sessionId || (props.session && props.session.id)) || ''
+      const goalT = props && typeof props.t === 'function' ? props.t : runtimeT
+      const [goal, setGoal] = React.useState(null)
+      const refreshTimer = React.useRef(null)
+
+      React.useEffect(() => {
+        if (!sessionId) {
+          setGoal(null)
+          return undefined
+        }
+        let alive = true
+        setGoal(null)
+        const load = () => {
+          api('GET', SESSION_GOAL_PATH + '?sessionId=' + encodeURIComponent(sessionId))
+            .then((data) => {
+              if (alive) setGoal(data && data.goal ? data.goal : null)
+            })
+            .catch(() => {})
+        }
+        load()
+        window.addEventListener(SESSIONS_SYNCED_EVENT, load)
+        return () => {
+          alive = false
+          window.removeEventListener(SESSIONS_SYNCED_EVENT, load)
+        }
+      }, [sessionId])
+
+      React.useEffect(() => () => {
+        if (refreshTimer.current) {
+          clearTimeout(refreshTimer.current)
+          refreshTimer.current = null
+        }
+      }, [sessionId])
+
+      const runAction = React.useCallback(async (action, payload) => {
+        if (refreshTimer.current) {
+          clearTimeout(refreshTimer.current)
+          refreshTimer.current = null
+        }
+        try {
+          const data = await api('POST', SESSION_GOAL_PATH, {
+            sessionId,
+            action,
+            ...(payload || {}),
+          })
+          if (data && data.ok === false) {
+            return {
+              ok: false,
+              error: {
+                code: data.code || 'remote-goal',
+                message: data.error || runtimeT('remoteGoal.error.failed'),
+              },
+            }
+          }
+          if (data && Object.prototype.hasOwnProperty.call(data, 'goal')) {
+            setGoal(data.goal || null)
+          } else {
+            const reloaded = await api('GET', SESSION_GOAL_PATH + '?sessionId=' + encodeURIComponent(sessionId))
+            setGoal(reloaded && reloaded.goal ? reloaded.goal : null)
+          }
+          if (action === 'resume') {
+            refreshTimer.current = setTimeout(() => {
+              refreshTimer.current = null
+              api('POST', SESSION_GOAL_PATH, { sessionId, action: 'refresh' })
+                .then((latest) => {
+                  if (latest && Object.prototype.hasOwnProperty.call(latest, 'goal')) {
+                    setGoal(latest.goal || null)
+                  }
+                })
+                .catch(() => {})
+            }, 3000)
+          }
+          return { ok: true }
+        } catch (error) {
+          const code = error && typeof error.code === 'string' ? error.code : ''
+          let message = error && error.message ? String(error.message) : runtimeT('remoteGoal.error.failed')
+          if (code === 'CODEX_THREAD_BUSY') message = runtimeT('remoteGoal.error.threadBusy')
+          else if (code === 'REMOTE_GOAL_NOT_FOUND') message = runtimeT('remoteGoal.error.noMapping')
+          return { ok: false, error: { code: code || 'remote-goal', message } }
+        }
+      }, [sessionId])
+
+      if (!sessionId || !goal || !GoalBar) return null
+      const snapshot = remoteGoalSnapshot(goal, sessionId)
+      if (!snapshot) return null
+      return h(GoalBar, {
+        goal: snapshot,
+        ...(snapshot.phase === 'active' ? { activation: 'armed' } : {}),
+        onEdit: (objective) => runAction('edit', { objective }),
+        onPause: () => runAction('pause'),
+        onResume: () => runAction('resume'),
+        onClear: () => runAction('clear'),
+        t: goalT,
+      })
+    }
+
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, dictionaries), 'remote-codex: locale')
       const t = ctx.locale.bind(NS)
+      runtimeCtx = ctx
+      runtimeT = t
       ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: 'remote-codex',
@@ -680,22 +1520,47 @@ window.__ModuleLoader__.load({
         name: 'settings.section.icon',
         id: 'remote-codex',
       }, SettingsIcon)), 'remote-codex: settings icon')
+      if (GoalBar) {
+        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
+          id: 'remote-codex-goal',
+          order: 5,
+          locale: 'goal',
+          inject: (sessionId) => ({ sessionId }),
+        }, RemoteCodexGoalDock)), 'remote-codex: remote goal dock')
+      }
       ctx.effect(() => ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
         name: 'sidebar.session.action',
         id: 'remote-codex-workspace-logo',
         order: 100,
       }, (props) => h(CodexLogoStyleLayer, props))), 'remote-codex: workspace logo layer')
+      ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay',
+        id: 'remote-codex-local-project-dialog',
+        order: 200,
+        locale: NS,
+      }, LocalProjectDialog)), 'remote-codex: local project dialog')
       ctx.slots.inject('contextMenu.icon', function* () {
         for (const [key, Icon] of Object.entries({
           'remote-codex.refresh': MenuRefreshIcon,
           'remote-codex.test': MenuTestIcon,
           'remote-codex.settings': MenuSettingsIcon,
           'remote-codex.copy': MenuCopyIcon,
+          'remote-codex.addProject': MenuAddProjectIcon,
+          'remote-codex.upload': MenuUploadIcon,
+          'remote-codex.download': MenuDownloadIcon,
+          'remote-codex.gitSync': MenuGitSyncIcon,
         })) yield ctx.slots.register({ name: 'contextMenu.icon', key }, Icon)
       })
       const buildServerActions = (server) => {
         const serverId = server.id
         return [
+          {
+            id: 'addLocalProject',
+            label: t('menu.addLocalProject'),
+            icon: { key: 'remote-codex.addProject' },
+            run: () => openLocalProjectDialog(server),
+          },
           {
             id: 'refresh',
             label: t('menu.refreshProjects'),
@@ -706,6 +1571,8 @@ window.__ModuleLoader__.load({
                 const data = await api('POST', SYNC_PATH, { serverId })
                 if (data && data.ok) {
                   showRemoteCodexToast(t('toast.refreshed', { count: Number(data.projects) || 0 }), 'success')
+                  // Refresh the cached local-clone detection for the project menus.
+                  try { window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed')) } catch {}
                 } else {
                   showRemoteCodexToast(t('toast.refreshFailed', { msg: firstLine(data && data.error) || 'unknown' }), 'error')
                 }
@@ -766,6 +1633,62 @@ window.__ModuleLoader__.load({
           return server ? buildServerActions(server) : []
         },
       }), 'remote-codex: server context menu')
+      ctx.effect(() => ctx.contextMenus.register({
+        id: 'remote-codex.project-sessions',
+        target: 'workspace',
+        order: 145,
+        resolve: (target) => {
+          const server = codexProjectServerForTarget(target)
+          const gitProject = gitSyncProjectForTarget(target)
+          if (!server && !gitProject) return []
+          const actions = []
+          if (gitProject) {
+            actions.push({
+              id: 'gitSync',
+              label: t('menu.gitSync'),
+              icon: { key: 'remote-codex.gitSync' },
+              separatorBefore: true,
+              run: () => { void syncLocalProjectGit(gitProject, t) },
+            })
+          }
+          if (server) {
+            actions.push({
+              id: 'refreshSessions',
+              label: t('menu.refreshSessions'),
+              icon: { key: 'remote-codex.refresh' },
+              separatorBefore: !gitProject,
+              run: () => { void refreshCodexSessions(ctx, server, t) },
+            })
+          }
+          return actions
+        },
+      }), 'remote-codex: project session refresh menu')
+      ctx.effect(() => ctx.contextMenus.register({
+        id: 'remote-codex.local-project',
+        target: 'workspace',
+        order: 150,
+        resolve: (target) => {
+          const project = localProjectForTarget(target)
+          if (!project) return []
+          // Git sync is offered by the project menu for every matching project.
+          if (gitSyncProjectForTarget(target)) return []
+          return [
+            {
+              id: 'upload',
+              label: t('menu.uploadLocalProject'),
+              icon: { key: 'remote-codex.upload' },
+              separatorBefore: true,
+              run: () => { void syncLocalProjectFiles(project, 'upload', t) },
+            },
+            {
+              id: 'download',
+              label: t('menu.downloadLocalProject'),
+              icon: { key: 'remote-codex.download' },
+              run: () => { void syncLocalProjectFiles(project, 'download', t) },
+            },
+          ]
+        },
+      }), 'remote-codex: local project context menu')
       ctx.effect(() => {
         const activeTarget = () => {
           try {
@@ -801,8 +1724,14 @@ window.__ModuleLoader__.load({
         }
         const badgeArea = (event, row) => {
           const rect = row.getBoundingClientRect()
-          return event.clientX >= rect.right - 28 && event.clientX <= rect.right + 1
-            && event.clientY >= rect.top && event.clientY <= rect.bottom
+          if (event.clientY < rect.top || event.clientY > rect.bottom) return false
+          const actions = row.lastElementChild
+          let rightEdge = rect.right
+          if (actions) {
+            const actionsRect = actions.getBoundingClientRect()
+            if (actionsRect.width > 0) rightEdge = actionsRect.left
+          }
+          return event.clientX >= rightEdge - 32 && event.clientX <= rightEdge
         }
         const onPointerDown = (event) => {
           try {
@@ -844,7 +1773,7 @@ window.__ModuleLoader__.load({
       }, 'remote-codex: server menu trigger')
     }
 
-    const inject = ['slots', 'locale', 'contextMenus']
+    const inject = ['slots', 'sessions', 'locale', 'contextMenus']
     exports.name = '@local/dsh-remote-codex'
     exports.inject = inject
     exports.apply = apply

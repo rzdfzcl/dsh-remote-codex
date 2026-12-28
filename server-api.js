@@ -15,6 +15,15 @@ import {
 } from './server-config.js'
 import { resolveDefaultRemoteTarget } from './remote-context.js'
 import { getCodexModelCatalog } from './remote-models.js'
+import { controlRemoteGoal, readRemoteGoalForSession, syncCodexSessions } from './codex-sessions.js'
+import {
+  addLocalProject,
+  checkLocalProject,
+  listLocalProjects,
+  listProjectGitBindings,
+  syncLocalProject,
+  syncLocalProjectViaGit,
+} from './local-projects.js'
 
 function jsonResponse(status, body) {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
@@ -43,11 +52,17 @@ async function handleApi(ctx, state, url, method, bodyText) {
         // Self-heal: recreate the Codex parent/child workspaces if they were
         // removed from DSH's workspace registry while the directories remain.
         try { await syncCodexWorkspaces(ctx, servers) } catch {}
+        const [localProjects, gitProjects] = await Promise.all([
+          listLocalProjects(ctx, servers),
+          listProjectGitBindings(ctx, servers),
+        ])
         return jsonResponse(200, {
           ok: true,
           servers: await describeServers(ctx, servers),
           workspaceRoot: workspaceRoot(),
           workspaceIds: await listCodexWorkspaceIds(ctx),
+          localProjects,
+          gitProjects,
         })
       }
       if (method === 'POST') {
@@ -63,11 +78,17 @@ async function handleApi(ctx, state, url, method, bodyText) {
             if (target) await getCodexModelCatalog(ctx, target)
           } catch {}
         })()
+        const [localProjects, gitProjects] = await Promise.all([
+          listLocalProjects(ctx, servers),
+          listProjectGitBindings(ctx, servers),
+        ])
         return jsonResponse(200, {
           ok: true,
           servers: await describeServers(ctx, servers),
           workspaceRoot: workspaceRoot(),
           workspaceIds: await listCodexWorkspaceIds(ctx),
+          localProjects,
+          gitProjects,
         })
       }
       return jsonResponse(405, { ok: false, error: 'method not allowed' })
@@ -103,7 +124,50 @@ async function handleApi(ctx, state, url, method, bodyText) {
           workspaceIds,
         })
       }
-      return jsonResponse(200, { ok: true, projects: item.projects.length, workspaceIds })
+      const count = Array.isArray(item.children) ? item.children.length : item.projects.length
+      return jsonResponse(200, { ok: true, projects: count, workspaceIds })
+    }
+    if (pathname === '/dsh-remote-codex/sessions/sync') {
+      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const body = parseBody(bodyText)
+      if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+      const serverId = typeof body.serverId === 'string' ? body.serverId : ''
+      const servers = readServers(ctx, state.rawConfig)
+      const server = serverId ? findServer(ctx, serverId, state.rawConfig) : servers[0]
+      if (!server) return jsonResponse(200, { ok: false, error: 'server not found' })
+      const sessions = await syncCodexSessions(ctx, server)
+      return jsonResponse(200, {
+        ok: Number(sessions.failed) === 0,
+        sessions,
+      })
+    }
+    if (pathname === '/dsh-remote-codex/session-goal') {
+      if (method === 'GET') {
+        const sessionId = String(parsed.searchParams.get('sessionId') || '').trim()
+        if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
+        return jsonResponse(200, { ok: true, goal: readRemoteGoalForSession(sessionId) || null })
+      }
+      if (method === 'POST') {
+        const body = parseBody(bodyText)
+        if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+        const action = typeof body.action === 'string' ? body.action.trim() : ''
+        if (!sessionId) {
+          return jsonResponse(400, { ok: false, error: 'sessionId is required', code: 'GOAL_INVALID_SESSION' })
+        }
+        if (!['edit', 'pause', 'resume', 'clear', 'refresh'].includes(action)) {
+          return jsonResponse(400, { ok: false, error: 'unsupported goal action', code: 'GOAL_INVALID_ACTION' })
+        }
+        const goal = await controlRemoteGoal(
+          ctx,
+          state.rawConfig,
+          sessionId,
+          action,
+          action === 'edit' ? body.objective : undefined,
+        )
+        return jsonResponse(200, { ok: true, goal: goal || null })
+      }
+      return jsonResponse(405, { ok: false, error: 'method not allowed' })
     }
     if (pathname === '/dsh-remote-codex/test') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
@@ -141,9 +205,37 @@ async function handleApi(ctx, state, url, method, bodyText) {
       const ok = result.exitCode === 0 && result.output.includes('DSH_REMOTE_CODEX_OK')
       return jsonResponse(200, { ok, exitCode: result.exitCode, output: result.output })
     }
+    if (pathname === '/dsh-remote-codex/local-project/check') {
+      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const body = parseBody(bodyText)
+      if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+      return jsonResponse(200, await checkLocalProject(ctx, body))
+    }
+    if (pathname === '/dsh-remote-codex/local-project') {
+      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const body = parseBody(bodyText)
+      if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+      return jsonResponse(200, await addLocalProject(ctx, body))
+    }
+    if (pathname === '/dsh-remote-codex/local-project/sync') {
+      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const body = parseBody(bodyText)
+      if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+      return jsonResponse(200, await syncLocalProject(ctx, body))
+    }
+    if (pathname === '/dsh-remote-codex/local-project/git-sync') {
+      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const body = parseBody(bodyText)
+      if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+      return jsonResponse(200, await syncLocalProjectViaGit(ctx, body))
+    }
     return jsonResponse(404, { ok: false, error: 'not found' })
   } catch (error) {
-    return jsonResponse(400, { ok: false, error: String(error?.message || error) })
+    return jsonResponse(400, {
+      ok: false,
+      error: String(error?.message || error),
+      ...(error?.code ? { code: error.code } : {}),
+    })
   }
 }
 
@@ -164,7 +256,17 @@ function readNodeBody(req) {
 
 export function registerServerApi(ctx, rawConfig) {
   const state = { rawConfig }
-  const apiPaths = ['/dsh-remote-codex/servers', '/dsh-remote-codex/sync', '/dsh-remote-codex/test']
+  const apiPaths = [
+    '/dsh-remote-codex/servers',
+    '/dsh-remote-codex/sync',
+    '/dsh-remote-codex/sessions/sync',
+    '/dsh-remote-codex/session-goal',
+    '/dsh-remote-codex/test',
+    '/dsh-remote-codex/local-project/check',
+    '/dsh-remote-codex/local-project',
+    '/dsh-remote-codex/local-project/sync',
+    '/dsh-remote-codex/local-project/git-sync',
+  ]
 
   ctx.inject(['webServer'], (inner) => {
     const webServer = inner.get('webServer')
@@ -216,5 +318,3 @@ export function registerServerApi(ctx, rawConfig) {
     }, 'dsh-remote-codex: connection fetch routes')
   })
 }
-
-
