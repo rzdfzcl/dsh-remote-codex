@@ -18,7 +18,7 @@
   "homepage": "https://github.com/rzdfzcl/dsh-remote-codex#readme",
   "license": "MIT",
   "engines": {
-    "dsh": "^0.3.0-rc.5"
+    "dsh": ">=0.3.0-rc.5"
   },
   "icon": "icon.svg",
   "exports": {
@@ -60,3 +60,4 @@
     }
   }
 }
+
