@@ -3,14 +3,16 @@
 //
 // Non-secret server fields live in this plugin's Loader row config under
 // `servers`; each server's SSH password lives in DSH's credential store.
-// Each ready server gets a local placeholder workspace whose sessions run
-// Codex on that server; the placeholder contains only a metadata file naming
-// the server to use.
+// Each ready server gets a local placeholder workspace, and every Codex
+// project registered on that server gets a nested placeholder workspace.
+// Sessions run Codex in the project's remote directory; the placeholders
+// contain only metadata naming the server and project to use.
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { discoverCodexProjects } from './remote-projects.js'
 
 export const WORKSPACE_META = '.codex-workspace.json'
 
@@ -294,23 +296,77 @@ export function readCodexWorkspaceMeta(cwd) {
     if (!existsSync(file)) return undefined
     const meta = JSON.parse(readFileSync(file, 'utf8'))
     if (!meta || typeof meta !== 'object' || typeof meta.serverId !== 'string' || !meta.serverId) return undefined
-    return { serverId: meta.serverId }
+    return {
+      serverId: meta.serverId,
+      ...(typeof meta.remotePath === 'string' && meta.remotePath.trim()
+        ? { remotePath: meta.remotePath.trim() }
+        : {}),
+      ...(typeof meta.projectName === 'string' && meta.projectName.trim()
+        ? { projectName: meta.projectName.trim() }
+        : {}),
+    }
   } catch {
     return undefined
   }
 }
 
-function writeWorkspaceMeta(dir, server) {
+function writeWorkspaceMeta(dir, server, project) {
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, WORKSPACE_META), JSON.stringify({ version: 1, serverId: server.id }, null, 2), 'utf8')
+  const meta = { version: project ? 2 : 1, serverId: server.id }
+  if (project && project.path) {
+    meta.remotePath = project.path
+    if (project.name) meta.projectName = project.name
+  }
+  writeFileSync(join(dir, WORKSPACE_META), JSON.stringify(meta, null, 2), 'utf8')
 }
 
 let syncChain = Promise.resolve()
 
+function envPassword() {
+  return process.env.DSH_REMOTE_CODEX_PASSWORD || process.env.TENCENT_CLOUD_PASSWORD || ''
+}
+
+function projectDirName(remotePath) {
+  const trimmed = String(remotePath || '').replace(/[\\/]+$/, '')
+  const base = slug(trimmed.split(/[\\/]/).pop() || '') || 'project'
+  const hash = createHash('sha1').update(normalizeComparePath(remotePath)).digest('hex').slice(0, 8)
+  return `${base}-${hash}`
+}
+
+async function discoverServerProjects(ctx, server) {
+  const password = (await readServerPassword(ctx, server.id)) || envPassword()
+  const target = {
+    host: server.host,
+    port: server.port || 22,
+    username: server.username,
+    password,
+    privateKeyPath: server.privateKeyPath,
+    passphrase: '',
+    sshBinary: '',
+    sshOptions: [],
+    remotePath: server.remotePath || '',
+    isWindows: /^[A-Za-z]:[\\/]/.test(server.remotePath || ''),
+  }
+  const projects = await discoverCodexProjects(target)
+  const rootNorm = normalizeComparePath(server.remotePath)
+  const seen = new Set()
+  const result = []
+  for (const project of projects) {
+    if (!project || typeof project.path !== 'string') continue
+    const pathNorm = normalizeComparePath(project.path)
+    if (!pathNorm || pathNorm === rootNorm || seen.has(pathNorm)) continue
+    seen.add(pathNorm)
+    result.push({ path: project.path, name: project.name || 'Codex' })
+  }
+  return result
+}
+
 /**
- * Register/refresh one top-level Codex workspace per server. The old shared
- * "Codex" parent workspace is retired so the sidebar lists the server
- * workspaces directly instead of adding an extra first level.
+ * Register/refresh the sidebar hierarchy:
+ *   <server> -> <Codex project> -> sessions.
+ * The server workspace stays the first level; each remote Codex project is a
+ * workspace nested under its server by directory path. The old shared "Codex"
+ * parent is retired so it does not add an extra first level.
  */
 export function syncCodexWorkspaces(ctx, servers) {
   const run = async () => {
@@ -332,19 +388,68 @@ export function syncCodexWorkspaces(ctx, servers) {
       // A parent that cannot be retired (for example because it still owns a
       // session) must not prevent the server workspaces from synchronizing.
     }
-    const children = []
-    for (const server of ready) {
-      const dir = join(root, server.dirName || makeDirName(server))
-      writeWorkspaceMeta(dir, server)
-      let workspace = await registry.resolveByPath(dir)
-      if (!workspace) {
-        workspace = await registry.create(dir, server.name || server.host)
-      } else if (workspace.title !== (server.name || server.host) && typeof workspace.setTitle === 'function') {
-        await workspace.setTitle(server.name || server.host)
+
+    const discovered = await Promise.all(ready.map(async (server) => {
+      try {
+        return { server, projects: await discoverServerProjects(ctx, server) }
+      } catch (error) {
+        ctx.logger?.warn?.(
+          `remote-codex: project discovery failed for ${server.name || server.host}: ${error?.message || error}`,
+        )
+        return { server, projects: null }
       }
-      children.push(workspace)
+    }))
+
+    const result = []
+    for (const { server, projects } of discovered) {
+      const dir = join(root, server.dirName || makeDirName(server))
+      mkdirSync(dir, { recursive: true })
+      writeWorkspaceMeta(dir, server)
+      const serverTitle = server.name || server.host
+      let serverWorkspace = await registry.resolveByPath(dir)
+      if (!serverWorkspace) {
+        serverWorkspace = await registry.create(dir, serverTitle)
+      } else if (serverWorkspace.title !== serverTitle && typeof serverWorkspace.setTitle === 'function') {
+        await serverWorkspace.setTitle(serverTitle)
+      }
+
+      const children = []
+      if (projects !== null) {
+        const desired = projects.map((project) => ({
+          project,
+          dir: join(dir, projectDirName(project.path)),
+        }))
+        const desiredPaths = new Set(desired.map((entry) => normalizeComparePath(entry.dir)))
+        for (const entry of desired) {
+          writeWorkspaceMeta(entry.dir, server, entry.project)
+          const projectTitle = entry.project.name || 'Codex'
+          let workspace = await registry.resolveByPath(entry.dir)
+          if (!workspace) {
+            workspace = await registry.create(entry.dir, projectTitle)
+          } else if (workspace.title !== projectTitle && typeof workspace.setTitle === 'function') {
+            await workspace.setTitle(projectTitle)
+          }
+          children.push(workspace)
+        }
+        // Remove stale project workspaces under this server. The server
+        // workspace and every other workspace stay in place.
+        try {
+          const list = typeof registry.list === 'function' ? registry.list() : []
+          const serverNorm = normalizeComparePath(dir)
+          for (const workspace of list) {
+            if (!workspace || !workspace.id || workspace.id === serverWorkspace.id) continue
+            const pathNorm = normalizeComparePath(workspace.path)
+            if (!pathNorm.startsWith(serverNorm + '/')) continue
+            if (desiredPaths.has(pathNorm)) continue
+            if (typeof registry.delete === 'function') await registry.delete(workspace.id)
+          }
+        } catch {
+          // Stale project cleanup is best-effort.
+        }
+      }
+      result.push({ server, projects, workspace: serverWorkspace, children })
     }
-    return { children }
+    return { servers: result }
   }
   syncChain = syncChain.then(run, run)
   return syncChain
@@ -353,7 +458,7 @@ function normalizeComparePath(value) {
   return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
-/** Workspace ids of the server workspaces under the Codex root. */
+/** Workspace ids of the server and project workspaces under the Codex root. */
 export async function listCodexWorkspaceIds(ctx) {
   const registry = ctx.get?.('workspaceRegistry')
   if (!registry || typeof registry.resolveByPath !== 'function') return []

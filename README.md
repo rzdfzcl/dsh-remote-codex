@@ -5,14 +5,16 @@ DeepSeek Harness (DSH) plugin for using **Codex CLI on remote servers as the con
 ## What you get
 
 - **Own Codex servers**: a **Settings → Codex 服务器** page maintains the server list: server name, host, port, username, password or private key path, and remote directory. There is **no timeout or output configuration**.
-- **Independent Codex workspaces**: each server gets its own **top-level** Codex workspace, titled with the **server name from the settings page**. There is no extra Codex parent group; the server workspaces are listed directly in the sidebar like ordinary workspaces. No local workspace is mixed in.
-- **Codex workspace badge**: each server workspace shows a transparent-background Codex glyph on the right side of its sidebar row, just before the row actions. The normal folder/expand icon stays on the left.
-- **Remote Codex mode only in Codex workspaces**: selecting a server workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
+- **Server → Codex project → sessions**: each server gets a top-level workspace titled with the **server name from the settings page**. Every project registered in the remote Codex config becomes a nested workspace under that server, titled with the project folder name, and sessions attach to the project workspace. There is no extra `Codex` parent level. No local workspace is mixed in.
+- **Automatic project discovery**: the plugin reads the remote Codex `config.toml` project entries and creates one workspace per project. The server's remote directory is used as the root/fallback; the project workspace runs Codex in that project's remote directory.
+- **Codex workspace badge**: server and project workspaces show a transparent-background Codex glyph on the right side of their sidebar rows, just before the row actions. The normal folder/expand icon stays on the left.
+- **Workspace Tree grouping**: the plugin switches the sidebar grouping to DSH's native Workspace Tree once when Codex workspaces exist, so the hierarchy appears as server → Codex project → sessions. The grouping can still be changed in View options.
+- **Remote Codex mode only in Codex workspaces**: selecting a server or project workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
 - **Real remote Codex state**:
   - model list from remote `codex debug models` (for example GPT-6.3-Astra, GPT-6.2-Sol, ...);
   - reasoning depth (`low`, `medium`, `high`, ...) from remote model metadata and config, passed as `--effort`;
   - permissions from remote Codex `sandbox_mode` / `approval_policy` mirrored into DSH's permission preset, and changing DSH's permission selector is passed back to Codex;
-  - working directory is the configured remote directory.
+  - working directory is the project workspace's remote directory (the configured remote directory for the server workspace and the server-root fallback).
 - **Thread continuity** per DSH session (`~/.dsh/remote-codex/threads.json`).
 
 ## Requirements
@@ -38,26 +40,26 @@ Open **Settings → Codex 服务器** and add one entry per remote server:
 
 | Field | Meaning |
 | --- | --- |
-| Server name | Shown as the workspace title in the sidebar, e.g. `TencentCloud` |
+| Server name | Shown as the first-level server workspace title in the sidebar, e.g. `TencentCloud` |
 | Host | SSH host address |
 | Port | SSH port, default `22` |
 | Username | SSH login user |
 | Private key path | Optional local private key path |
 | SSH password | Stored in DSH credential storage; leave blank to keep the saved password |
-| Remote directory | Remote Codex working directory, e.g. `C:\WorkSpace` |
+| Remote directory | Root containing the remote Codex projects, e.g. `C:\WorkSpace` |
 
-Click **Test connection** to check SSH, then **Save**. Saving creates or updates one **top-level** workspace per server. If an older version created a shared **Codex** parent workspace, its empty registration is retired automatically; the directory remains because it contains the server workspaces. The old single-host plugin configuration is migrated to the first server entry automatically. If the old host matches an ~/.ssh/config Host alias, that alias becomes the server/host name; otherwise the host address is used. You can rename it.
+Click **Test connection** to check SSH, then **Save**. Saving creates or updates the server workspace and one nested workspace for each project found in the remote Codex `config.toml` (entries under `[projects.'<directory>']`). The server's own remote directory is used as the root and is not duplicated as a project workspace. If an older version created a shared **Codex** parent workspace, its empty registration is retired automatically. The old single-host plugin configuration is migrated to the first server entry automatically. If the old host matches an ~/.ssh/config Host alias, that alias becomes the server/host name; otherwise the host address is used. You can rename it.
 
 ## Use Codex workspaces
 
-1. Each configured server appears directly in the sidebar as its own workspace, for example `TencentCloud`.
-2. Start a new conversation in that workspace (the **+** on the workspace row).
-3. The conversation automatically switches to the **Remote Codex** provider with the remote model, reasoning depth and permission preset. Codex runs on the remote server in the configured remote directory.
+1. The sidebar workspace tree shows `<server> → <Codex project> → sessions`, for example `TencentCloud → dsh-remote-codex → sessions`.
+2. Expand the server workspace and start a new conversation from the project workspace (the **+** on the project workspace row). The server workspace row is the first level; sessions should be created in the project rows.
+3. The conversation automatically switches to the **Remote Codex** provider with the remote model, reasoning depth and permission preset. Codex runs on the remote server in the project's remote directory.
 4. Local workspaces remain normal. Changing DSH's model or permission for a Codex conversation changes what Codex receives; the deployment default is restored to a local model so Codex mode does not leak into local workspaces.
 
 ## How it works
 
-The plugin registers a DSH LLM provider (`remote-codex`). Codex workspaces are local placeholder directories under `~/.dsh/codex-workspaces/`; they contain only a `.codex-workspace.json` marker naming the configured server. They do not mirror remote files. Codex runs over SSH on the remote server, so edits and commands happen there; DSH's local file tree/terminal will not show the remote files.
+The plugin registers a DSH LLM provider (`remote-codex`). Codex workspaces are local placeholder directories under `~/.dsh/codex-workspaces/`: a server workspace names the configured server, and each nested project workspace contains a marker naming the server and the project's remote directory. They do not mirror remote files. Codex runs over SSH on the remote server in the project directory, so edits and commands happen there; DSH's local file tree/terminal will not show the remote files.
 
 On each Codex turn the plugin runs `codex exec --json` on the remote host with the selected `--model`, `--effort`, `sandbox_mode` and `approval_policy`, streaming Codex reasoning/text into the DSH conversation. DSH's own system prompt and tool schemas are not sent; Codex uses its own tools. Codex's internal command/file tool activity is not rendered as DSH tool cards.
 
@@ -68,11 +70,12 @@ Codex runs non-interactively through `codex exec`, so approval requests do not h
 - The Codex workspace badge is a transparent glyph derived from the Codex app icon and is used only to identify these workspaces.
 - The plugin has no timeout or output configuration; internal SSH command limits are fixed.
 - Removing a server from the settings page does not delete already-created workspaces or sessions.
+- A project removed from the remote Codex config has its workspace registration retired on the next sync; its directory and session logs remain.
 - The remote Codex account must have quota; quota/rate-limit errors appear in the conversation as model errors.
 
 ## Development
 
-Plain JavaScript, no build step. `index.js` (plugin entry, auto-selection, default/permission sync), `server-config.js` (server list, credentials, workspaces), `server-api.js` (settings/test routes), `codex-bridge.js` (DSH LLM adapter and Codex JSONL bridge), `remote-models.js` (remote model/reasoning/permission catalog), `dsh-sync.js` (DSH permission/default-model synchronization), `remote-context.js` (server resolution and CLI discovery), `remote-ssh.js` (OpenSSH transport), `codex-threads.js` (thread mapping), `client.js` (server settings page and workspace icon). Bundle row: `cordis.patch.yml`; metadata: `locale/*.json`.
+Plain JavaScript, no build step. `index.js` (plugin entry, auto-selection, default/permission sync), `server-config.js` (server list, credentials, nested workspaces), `remote-projects.js` (remote Codex project discovery), `server-api.js` (settings/test routes), `codex-bridge.js` (DSH LLM adapter and Codex JSONL bridge), `remote-models.js` (remote model/reasoning/permission catalog), `dsh-sync.js` (DSH permission/default-model synchronization), `remote-context.js` (server/project resolution and CLI discovery), `remote-ssh.js` (OpenSSH transport), `codex-threads.js` (thread mapping), `client.js` (server settings page, workspace tree grouping assist, workspace badge). Bundle row: `cordis.patch.yml`; metadata: `locale/*.json`.
 
 ## License
 

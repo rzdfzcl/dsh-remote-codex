@@ -37,9 +37,12 @@ function envPassword() {
   return process.env.DSH_REMOTE_CODEX_PASSWORD || process.env.TENCENT_CLOUD_PASSWORD || ''
 }
 
-async function targetFromServer(ctx, server) {
+async function targetFromServer(ctx, server, meta) {
   if (!server || !server.host) return undefined
   const password = (await readServerPassword(ctx, server.id)) || envPassword()
+  const remotePath = meta && typeof meta.remotePath === 'string' && meta.remotePath.trim()
+    ? meta.remotePath.trim()
+    : (server.remotePath || '')
   return {
     host: server.host,
     port: server.port || 22,
@@ -50,12 +53,12 @@ async function targetFromServer(ctx, server) {
     useAgent: false,
     sshBinary: '',
     sshOptions: [],
-    remotePath: server.remotePath || '',
+    remotePath,
     command: '',
     timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
     source: 'server',
     serverId: server.id,
-    isWindows: /^[A-Za-z]:[\\/]/.test(server.remotePath || ''),
+    isWindows: /^[A-Za-z]:[\\/]/.test(remotePath),
   }
 }
 
@@ -65,14 +68,15 @@ async function targetFromServer(ctx, server) {
  */
 export async function resolveRemoteTarget(ctx, options = {}) {
   let server
+  let meta
   if (options.serverId) {
     server = findServer(ctx, options.serverId)
   } else {
     const cwd = options.sessionCwd || resolveSessionCwd(ctx, options.sessionId)
-    const meta = readCodexWorkspaceMeta(cwd)
+    meta = readCodexWorkspaceMeta(cwd)
     if (meta) server = findServer(ctx, meta.serverId)
   }
-  return targetFromServer(ctx, server)
+  return targetFromServer(ctx, server, meta)
 }
 
 /** Pick the first configured server for global model-catalog discovery. */

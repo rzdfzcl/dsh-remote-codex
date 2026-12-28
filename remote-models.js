@@ -40,8 +40,8 @@ function shellCommand(target, command, args) {
 function readConfigScript(target) {
   if (target.isWindows) {
     const ps = [
-      '$home = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }',
-      '$file = Join-Path $home "config.toml"',
+      '$codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }',
+      '$file = Join-Path $codexHome "config.toml"',
       'if (Test-Path -LiteralPath $file) { [Console]::Out.Write((Get-Content -Raw -LiteralPath $file)) }',
     ].join('; ')
     const encoded = Buffer.from(ps, 'utf16le').toString('base64')
@@ -284,7 +284,6 @@ export function isCatalogFallback() {
 }
 
 export { FALLBACK_MODEL }
-
 
 
 

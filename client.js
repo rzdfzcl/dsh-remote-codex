@@ -53,7 +53,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       title: 'Codex 服务器',
-      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每个服务器会直接创建一个独立的 Codex 工作区，会话在该服务器上运行 Codex。',
+      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，侧栏工作区树显示 服务器 → Codex 项目 → 会话。',
       loading: '正在读取服务器…',
       loadFailed: '读取失败：{msg}',
       empty: '还没有 Codex 服务器。点击“添加服务器”开始。',
@@ -81,7 +81,7 @@ window.__ModuleLoader__.load({
       'hint.port': 'SSH 端口，默认 22。',
       'hint.username': 'SSH 登录用户名。',
       'hint.privateKeyPath': '不填则使用密码或本机 SSH agent。',
-      'hint.remotePath': 'Codex 的远程工作目录，例如 C:\\WorkSpace。',
+      'hint.remotePath': '远程 Codex 项目所在的根目录（项目列表从远程 Codex 配置读取），例如 C:\\WorkSpace。',
       'hint.password': '保存在 DSH 凭据存储中；留空表示不修改。',
       'password.configured': '✓ 密码已保存',
       'password.notConfigured': '尚未保存密码',
@@ -92,7 +92,7 @@ window.__ModuleLoader__.load({
 
     const en = {
       title: 'Codex servers',
-      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: each server appears as its own top-level Codex workspace, and conversations run Codex on that server.',
+      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, and the sidebar workspace tree shows server → Codex project → sessions.',
       loading: 'Loading servers…',
       loadFailed: 'Failed to load: {msg}',
       empty: 'No Codex servers yet. Choose Add server to begin.',
@@ -120,7 +120,7 @@ window.__ModuleLoader__.load({
       'hint.port': 'SSH port, default 22.',
       'hint.username': 'SSH login user.',
       'hint.privateKeyPath': 'When empty, the password or the local SSH agent is used.',
-      'hint.remotePath': 'Remote Codex working directory, for example C:\\WorkSpace.',
+      'hint.remotePath': 'Root directory containing the remote Codex projects (the project list is read from the remote Codex config), for example C:\\WorkSpace.',
       'hint.password': 'Stored in DSH credential storage; leave blank to keep the current value.',
       'password.configured': '✓ Password saved',
       'password.notConfigured': 'No password saved',
@@ -355,6 +355,63 @@ window.__ModuleLoader__.load({
       }).join('\n')
     }
 
+    function workspaceViewStorageKey() {
+      let key = ''
+      let version = -1
+      try {
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const candidate = window.localStorage.key(i)
+          const match = candidate && candidate.match(/^dsh\.workspace\.view\.v(\d+)$/)
+          if (!match) continue
+          const value = Number(match[1])
+          if (value > version) {
+            version = value
+            key = candidate
+          }
+        }
+      } catch {}
+      return key || 'dsh.workspace.view.v5'
+    }
+
+    // The plugin's hierarchy is server -> Codex project -> sessions. DSH only
+    // draws that as a tree under its Workspace Tree grouping, so switch the
+    // persisted view once when Codex workspaces exist. The marker keeps a
+    // later manual grouping choice from being overridden.
+    function ensureWorkspaceTreeGrouping() {
+      try {
+        const storage = window.localStorage
+        const key = workspaceViewStorageKey()
+        const marker = 'dsh-remote-codex.workspace-tree.v1'
+        if (storage.getItem(marker) === key) return
+        let value
+        const raw = storage.getItem(key)
+        if (raw) {
+          try { value = JSON.parse(raw) } catch { value = undefined }
+        }
+        const wrapper = value && typeof value === 'object' && value.state && typeof value.state === 'object'
+        const state = wrapper ? value.state : (value && typeof value === 'object' ? value : undefined)
+        if (state && state.groupBy === 'workspace-tree') {
+          storage.setItem(marker, key)
+          return
+        }
+        const nextState = state
+          ? { ...state, groupBy: 'workspace-tree' }
+          : {
+              groupBy: 'workspace-tree',
+              orderBy: 'updated',
+              groupExpansion: {},
+              sessionOrderByAccount: {},
+              archivedFilter: 'default',
+            }
+        const next = wrapper ? { ...value, state: nextState } : nextState
+        storage.setItem(key, JSON.stringify(next))
+        storage.setItem(marker, key)
+        window.location.reload()
+      } catch {
+        // Grouping is a convenience; failure must not break the sidebar.
+      }
+    }
+
     function CodexLogoStyleLayer(props) {
       const useWorkspaces = props.useWorkspaces
       const workspaces = useWorkspaces ? useWorkspaces((state) => state.items) : []
@@ -375,6 +432,9 @@ window.__ModuleLoader__.load({
               cachedWorkspaceIds = data.workspaceIds
               setApiIds(data.workspaceIds)
             }
+            const hasServers = Array.isArray(data.servers) && data.servers.length > 0
+            const hasWorkspaces = Array.isArray(data.workspaceIds) && data.workspaceIds.length > 0
+            if (hasServers || hasWorkspaces) ensureWorkspaceTreeGrouping()
           }).catch(() => {})
         }
         const onChanged = () => { void load() }
@@ -442,4 +502,3 @@ window.__ModuleLoader__.load({
     return module.exports
   },
 })
-
