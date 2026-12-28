@@ -381,7 +381,7 @@ window.__ModuleLoader__.load({
 
     function firstLine(value) {
       const lines = String(value || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-      const line = lines.find((entry) => entry !== 'DSH_REMOTE_CODEX_OK') || lines[0] || ''
+      const line = lines.find((entry) => entry !== 'DSH_REMOTE_CODEX_OK' && !/^\[(stderr|stdout)\]$/i.test(entry)) || ''
       return line.slice(0, 200)
     }
 
