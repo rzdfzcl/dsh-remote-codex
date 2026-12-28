@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-remote-codex",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "type": "module",
-  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). Each server is a top-level workspace with a transparent Codex icon. When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and workspace.",
+  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). Each server is a top-level workspace with a transparent Codex badge on the right side of its sidebar row. When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and workspace.",
   "keywords": [
     "dsh",
     "dsh-plugin",

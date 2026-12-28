@@ -6,7 +6,7 @@ DeepSeek Harness (DSH) plugin for using **Codex CLI on remote servers as the con
 
 - **Own Codex servers**: a **Settings → Codex 服务器** page maintains the server list: server name, host, port, username, password or private key path, and remote directory. There is **no timeout or output configuration**.
 - **Independent Codex workspaces**: each server gets its own **top-level** Codex workspace, titled with the **server name from the settings page**. There is no extra Codex parent group; the server workspaces are listed directly in the sidebar like ordinary workspaces. No local workspace is mixed in.
-- **Codex workspace icon**: each server workspace shows the Codex glyph as its icon. The icon has a transparent background and follows the sidebar theme color.
+- **Codex workspace badge**: each server workspace shows a transparent-background Codex glyph on the right side of its sidebar row, just before the row actions. The normal folder/expand icon stays on the left.
 - **Remote Codex mode only in Codex workspaces**: selecting a server workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
 - **Real remote Codex state**:
   - model list from remote `codex debug models` (for example GPT-6.3-Astra, GPT-6.2-Sol, ...);
@@ -65,7 +65,7 @@ Codex runs non-interactively through `codex exec`, so approval requests do not h
 
 ## Notes
 
-- The Codex workspace icon is a transparent glyph derived from the Codex app icon and is used only to identify these workspaces.
+- The Codex workspace badge is a transparent glyph derived from the Codex app icon and is used only to identify these workspaces.
 - The plugin has no timeout or output configuration; internal SSH command limits are fixed.
 - Removing a server from the settings page does not delete already-created workspaces or sessions.
 - The remote Codex account must have quota; quota/rate-limit errors appear in the conversation as model errors.

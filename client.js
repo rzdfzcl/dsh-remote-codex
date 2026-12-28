@@ -345,13 +345,13 @@ window.__ModuleLoader__.load({
       return ids.map((id) => {
         const key = String('workspace:' + id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
         const row = '[data-row-key="' + key + '"]'
-        return row + ' > span:first-child > svg { display: none !important; }\n'
-          + row + ' > span:first-child { background-color: currentColor; -webkit-mask: ' + mask + '; mask: ' + mask + '; }\n'
-          // DSH swaps the folder icon for an expand arrow on row hover.
-          // These workspaces toggle from the row itself, so keep the Codex
-          // glyph visible there instead of hiding it while hovered.
-          + row + ':hover > span:first-child { display: inline-flex !important; }\n'
-          + row + ':hover > span:nth-child(2) { display: none !important; }'
+        // Keep DSH's native folder/expand icon on the left. The transparent
+        // Codex glyph is a trailing badge just before the row actions, so the
+        // title stretch puts it at the right of the workspace row.
+        return row + ' > span:last-child { order: 2; }\n'
+          + row + '::after { content: ""; flex: none; order: 1; width: 16px; height: 20px;'
+          + ' background-color: var(--dsw-alias-label-tertiary);'
+          + ' -webkit-mask: ' + mask + '; mask: ' + mask + '; }'
       }).join('\n')
     }
 
@@ -442,5 +442,4 @@ window.__ModuleLoader__.load({
     return module.exports
   },
 })
-
 
