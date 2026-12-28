@@ -40,6 +40,9 @@ async function handleApi(ctx, state, url, method, bodyText) {
       if (method === 'GET') {
         try { await migrateLegacyServers(ctx, state.rawConfig) } catch {}
         const servers = readServers(ctx, state.rawConfig)
+        // Self-heal: recreate the Codex parent/child workspaces if they were
+        // removed from DSH's workspace registry while the directories remain.
+        try { await syncCodexWorkspaces(ctx, servers) } catch {}
         return jsonResponse(200, {
           ok: true,
           servers: await describeServers(ctx, servers),
@@ -180,5 +183,7 @@ export function registerServerApi(ctx, rawConfig) {
     }, 'dsh-remote-codex: connection fetch routes')
   })
 }
+
+
 
 
