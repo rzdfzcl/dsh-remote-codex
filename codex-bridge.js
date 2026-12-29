@@ -184,12 +184,7 @@ export class RemoteCodexAdapter {
   }
 
   imageRequestTarget(_provider, _model, image) {
-    const width = Math.min(Math.max(1, Number(image.width) || 2048), 2048)
-    const height = Math.min(Math.max(1, Number(image.height) || 2048), 2048)
-    const bytes = Number(image.bytes) || 0
-    const maxImageBytes = Math.min(bytes > 0 ? bytes : 10 * 1024 * 1024, 10 * 1024 * 1024)
-    const imageTargetBytes = Math.min(bytes > 0 ? bytes : 4 * 1024 * 1024, 4 * 1024 * 1024)
-    return { width, height, maxImageBytes, imageTargetBytes }
+    return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }
   }
 
   async prepareCodexImages(model, references, signal) {
