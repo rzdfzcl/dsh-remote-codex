@@ -10,6 +10,7 @@ import { sharedThreadStore } from './codex-threads.js'
 import { runSshLines, cmdQuote, posixQuote } from './remote-ssh.js'
 import { getCodexModelCatalog, getActiveModelCatalog, findCatalogModel, FALLBACK_MODEL } from './remote-models.js'
 import { resolveCodexPermissions } from './dsh-sync.js'
+import { uploadRemoteImages, removeRemoteImages } from './codex-images.js'
 
 export const REMOTE_CODEX_PROVIDER = 'remote-codex'
 export const REMOTE_CODEX_MODEL = FALLBACK_MODEL
@@ -30,8 +31,18 @@ function messageText(message) {
   const parts = []
   for (const block of message.content) {
     if (block && block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+    else if (block && block.type === 'image' && block.offloaded) parts.push('[图片已卸载]')
   }
   return parts.join('\n')
+}
+
+function messageImages(message) {
+  if (!message || !Array.isArray(message.content)) return []
+  const images = []
+  for (const block of message.content) {
+    if (block && block.type === 'image' && block.attachment && !block.offloaded) images.push(block.attachment)
+  }
+  return images
 }
 
 // User-role messages include DSH-injected runtime context, notices and
@@ -46,43 +57,66 @@ const PROMPT_SOURCE_KINDS = new Set([
   'team-message',
 ])
 
+function modelInputModalities(model) {
+  const values = Array.isArray(model?.inputModalities) ? model.inputModalities : []
+  const modalities = values.filter((value) => value === 'text' || value === 'image')
+  if (!modalities.includes('text')) modalities.unshift('text')
+  return [...new Set(modalities)]
+}
+
 export function isPromptMessage(message) {
   if (!message || message.role !== 'user') return false
   const kind = message.source && message.source.kind
   return kind === undefined || PROMPT_SOURCE_KINDS.has(kind)
 }
 
-/** Build the text sent as Codex's stdin prompt for this DSH request. */
-export function buildCodexPrompt(messages, hasThread) {
+function promptEntryText(entry) {
+  return entry.text || '[图片]'
+}
+
+/**
+ * Prompt messages that belong to this request: every prompt for a new thread,
+ * and only prompt messages after the last assistant reply for a continuation.
+ */
+function promptEntries(messages, hasThread) {
   const list = Array.isArray(messages) ? messages : []
-  const userEntries = []
+  const entries = []
   for (let i = 0; i < list.length; i++) {
     const message = list[i]
     if (!isPromptMessage(message)) continue
     const text = messageText(message).trim()
-    if (text) userEntries.push({ index: i, text })
+    const images = messageImages(message)
+    if (!text && images.length === 0) continue
+    entries.push({ index: i, text, images })
   }
+  if (entries.length === 0 || !hasThread) return entries
+
+  let lastAssistant = -1
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i] && list[i].role === 'assistant') {
+      lastAssistant = i
+      break
+    }
+  }
+  const recent = entries.filter((entry) => entry.index > lastAssistant)
+  return recent.length > 0 ? recent : [entries[entries.length - 1]]
+}
+
+/** Build the text sent as Codex's stdin prompt for this DSH request. */
+export function buildCodexPrompt(messages, hasThread) {
+  const list = Array.isArray(messages) ? messages : []
+  const userEntries = promptEntries(list, hasThread)
   if (userEntries.length === 0) return ''
 
-  if (hasThread) {
-    let lastAssistant = -1
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i] && list[i].role === 'assistant') {
-        lastAssistant = i
-        break
-      }
-    }
-    const recent = userEntries.filter((entry) => entry.index > lastAssistant).map((entry) => entry.text)
-    if (recent.length > 0) return recent.join('\n\n')
-    return userEntries[userEntries.length - 1].text
-  }
+  if (hasThread) return userEntries.map(promptEntryText).join('\n\n')
 
   let assistantCount = 0
   const transcript = []
   for (const message of list) {
     if (isPromptMessage(message)) {
       const text = messageText(message).trim()
-      if (text) transcript.push('User: ' + text)
+      const images = messageImages(message)
+      if (text || images.length > 0) transcript.push('User: ' + (text || '[图片]'))
     } else if (message && message.role === 'assistant') {
       const text = messageText(message).trim()
       if (text) {
@@ -91,8 +125,17 @@ export function buildCodexPrompt(messages, hasThread) {
       }
     }
   }
-  if (userEntries.length === 1 && assistantCount === 0) return userEntries[0].text
+  if (userEntries.length === 1 && assistantCount === 0) return promptEntryText(userEntries[0])
   return 'Continue this conversation as the assistant and reply to the last user message.\n\n' + transcript.join('\n\n')
+}
+
+/** Image attachments that belong to the same request prompt as buildCodexPrompt. */
+export function collectPromptImages(messages, hasThread) {
+  const images = []
+  for (const entry of promptEntries(messages, hasThread)) {
+    images.push(...entry.images)
+  }
+  return images
 }
 
 /**
@@ -138,7 +181,29 @@ export class RemoteCodexAdapter {
   }
 
   imageRequestTarget(_provider, _model, image) {
-    return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }
+    const width = Math.min(Math.max(1, Number(image.width) || 2048), 2048)
+    const height = Math.min(Math.max(1, Number(image.height) || 2048), 2048)
+    const bytes = Number(image.bytes) || 0
+    const maxImageBytes = Math.min(bytes > 0 ? bytes : 10 * 1024 * 1024, 10 * 1024 * 1024)
+    const imageTargetBytes = Math.min(bytes > 0 ? bytes : 4 * 1024 * 1024, 4 * 1024 * 1024)
+    return { width, height, maxImageBytes, imageTargetBytes }
+  }
+
+  async prepareCodexImages(model, references, signal) {
+    const attachments = this.ctx.get?.('attachments')
+    if (!attachments || typeof attachments.readImageRequest !== 'function') {
+      throw llmError('Remote Codex image input requires the DSH attachment service.', 'UNSUPPORTED_CONTENT')
+    }
+    const images = []
+    for (const ref of references) {
+      const prepared = await attachments.readImageRequest(
+        ref,
+        this.imageRequestTarget(REMOTE_CODEX_PROVIDER, model, ref),
+        signal,
+      )
+      images.push({ mediaType: prepared.mediaType, data: prepared.data })
+    }
+    return images
   }
 
   async listModels(provider) {
@@ -154,7 +219,7 @@ export class RemoteCodexAdapter {
       id: model.id,
       name: model.name,
       description: model.description,
-      inputModalities: ['text'],
+      inputModalities: modelInputModalities(model),
     }))
   }
 
@@ -171,7 +236,7 @@ export class RemoteCodexAdapter {
       id: model,
       name: entry?.name || model,
       ...(entry?.description ? { description: entry.description } : {}),
-      inputModalities: ['text'],
+      inputModalities: modelInputModalities(entry),
       context: { contextWindow: entry?.contextWindow || 200000 },
       defaultMaxTokens: entry?.defaultMaxTokens || 16384,
       ...(reasoning ? { reasoning } : {}),
@@ -211,160 +276,181 @@ export class RemoteCodexAdapter {
     if (selectedEffort) extraArgs.push('--effort', String(selectedEffort))
     if (permissions.sandbox) extraArgs.push('-c', `sandbox_mode='${permissions.sandbox}'`)
     if (permissions.approval) extraArgs.push('-c', `approval_policy='${permissions.approval}'`)
-    const script = buildCodexRemoteScript(target, command, {
-      json: true,
-      threadId,
-      extraArgs,
-    })
-
-    const lineState = { exitCode: null, stderr: '', aborted: false, timedOut: false }
-    const itemStates = new Map()
-    let text = ''
-    let reasoning = ''
-    let textIndex = -1
-    let reasoningIndex = -1
-    let nextIndex = 0
-    let textOpen = false
-    let reasoningOpen = false
-    let usage
-    let failure = ''
-    let failureCode = 'UNKNOWN'
-    let lastErrorEvent = ''
-
+    const promptImages = collectPromptImages(options.messages, Boolean(threadId))
+    if (promptImages.length > 0 && !modelInputModalities(selectedEntry).includes('image')) {
+      throw llmError(`Remote Codex model "${options.model}" does not declare image input.`, 'UNSUPPORTED_CONTENT')
+    }
+    let remoteImages
     try {
-      for await (const line of runSshLines(target, script, {
-        signal: options.signal,
-        timeoutMs: target.timeoutMs || 600000,
-        input: prompt,
-        state: lineState,
-      })) {
-        if (options.signal?.aborted) break
-        const trimmed = String(line || '').trim()
-        if (!trimmed.startsWith('{')) continue
-        let event
-        try { event = JSON.parse(trimmed) } catch { continue }
-        if (!event || typeof event !== 'object') continue
-
-        if (event.type === 'thread.started' && typeof event.thread_id === 'string' && event.thread_id) {
-          if (sessionId) this.threads.set(sessionId, event.thread_id)
-          continue
+      if (promptImages.length > 0) {
+        let images
+        try {
+          images = await this.prepareCodexImages(options.model, promptImages, options.signal)
+        } catch (error) {
+          if (error?.code === 'UNSUPPORTED_CONTENT') throw error
+          throw llmError(`Cannot prepare images for Remote Codex: ${error?.message || error}`, 'IMAGE_PREPARE_FAILED')
         }
-        if (event.type === 'item.updated' || event.type === 'item.completed') {
-          const item = event.item
-          if (!item || typeof item !== 'object') continue
-          const kind = item.type
-          if (kind !== 'agent_message' && kind !== 'reasoning') continue
-          const full = typeof item.text === 'string' ? item.text : ''
-          if (!full) continue
-          const itemId = typeof item.id === 'string' && item.id ? item.id : kind
-          let entry = itemStates.get(itemId)
-          if (!entry || entry.kind !== kind) {
-            entry = { kind, emitted: '', fresh: true }
-            itemStates.set(itemId, entry)
+        try {
+          remoteImages = await uploadRemoteImages(target, images, { signal: options.signal })
+        } catch (error) {
+          throw llmError(error?.message || String(error), 'IMAGE_UPLOAD_FAILED')
+        }
+        for (const imagePath of remoteImages.paths) extraArgs.push('--image', imagePath)
+      }
+      const script = buildCodexRemoteScript(target, command, {
+        json: true,
+        threadId,
+        extraArgs,
+      })
+
+      const lineState = { exitCode: null, stderr: '', aborted: false, timedOut: false }
+      const itemStates = new Map()
+      let text = ''
+      let reasoning = ''
+      let textIndex = -1
+      let reasoningIndex = -1
+      let nextIndex = 0
+      let textOpen = false
+      let reasoningOpen = false
+      let usage
+      let failure = ''
+      let failureCode = 'UNKNOWN'
+      let lastErrorEvent = ''
+
+      try {
+        for await (const line of runSshLines(target, script, {
+          signal: options.signal,
+          timeoutMs: target.timeoutMs || 600000,
+          input: prompt,
+          state: lineState,
+        })) {
+          if (options.signal?.aborted) break
+          const trimmed = String(line || '').trim()
+          if (!trimmed.startsWith('{')) continue
+          let event
+          try { event = JSON.parse(trimmed) } catch { continue }
+          if (!event || typeof event !== 'object') continue
+
+          if (event.type === 'thread.started' && typeof event.thread_id === 'string' && event.thread_id) {
+            if (sessionId) this.threads.set(sessionId, event.thread_id)
+            continue
           }
-          const delta = full.startsWith(entry.emitted) ? full.slice(entry.emitted.length) : full
-          if (!delta) continue
-          if (kind === 'reasoning') {
-            if (!reasoningOpen) {
-              reasoningIndex = nextIndex++
-              reasoningOpen = true
-              yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' }
+          if (event.type === 'item.updated' || event.type === 'item.completed') {
+            const item = event.item
+            if (!item || typeof item !== 'object') continue
+            const kind = item.type
+            if (kind !== 'agent_message' && kind !== 'reasoning') continue
+            const full = typeof item.text === 'string' ? item.text : ''
+            if (!full) continue
+            const itemId = typeof item.id === 'string' && item.id ? item.id : kind
+            let entry = itemStates.get(itemId)
+            if (!entry || entry.kind !== kind) {
+              entry = { kind, emitted: '', fresh: true }
+              itemStates.set(itemId, entry)
             }
-            reasoning += delta
-            yield { type: 'reasoning-delta', index: reasoningIndex, text: delta }
-          } else {
-            if (!textOpen) {
-              textIndex = nextIndex++
-              textOpen = true
-              yield { type: 'block-start', index: textIndex, blockType: 'text' }
-            } else if (entry.fresh && text.length > 0 && !/\n$/.test(text)) {
-              const separator = '\n\n'
-              text += separator
-              yield { type: 'text-delta', index: textIndex, text: separator }
+            const delta = full.startsWith(entry.emitted) ? full.slice(entry.emitted.length) : full
+            if (!delta) continue
+            if (kind === 'reasoning') {
+              if (!reasoningOpen) {
+                reasoningIndex = nextIndex++
+                reasoningOpen = true
+                yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' }
+              }
+              reasoning += delta
+              yield { type: 'reasoning-delta', index: reasoningIndex, text: delta }
+            } else {
+              if (!textOpen) {
+                textIndex = nextIndex++
+                textOpen = true
+                yield { type: 'block-start', index: textIndex, blockType: 'text' }
+              } else if (entry.fresh && text.length > 0 && !/\n$/.test(text)) {
+                const separator = '\n\n'
+                text += separator
+                yield { type: 'text-delta', index: textIndex, text: separator }
+              }
+              text += delta
+              yield { type: 'text-delta', index: textIndex, text: delta }
             }
-            text += delta
-            yield { type: 'text-delta', index: textIndex, text: delta }
+            entry.emitted = full
+            entry.fresh = false
+            continue
           }
-          entry.emitted = full
-          entry.fresh = false
-          continue
+          if (event.type === 'turn.completed') {
+            if (event.usage && typeof event.usage === 'object') usage = event.usage
+            continue
+          }
+          if (event.type === 'turn.failed') {
+            const message = event.error && typeof event.error.message === 'string' ? event.error.message : ''
+            if (message) failure = message
+            continue
+          }
+          if (event.type === 'error' && typeof event.message === 'string') {
+            lastErrorEvent = event.message
+          }
         }
-        if (event.type === 'turn.completed') {
-          if (event.usage && typeof event.usage === 'object') usage = event.usage
-          continue
-        }
-        if (event.type === 'turn.failed') {
-          const message = event.error && typeof event.error.message === 'string' ? event.error.message : ''
-          if (message) failure = message
-          continue
-        }
-        if (event.type === 'error' && typeof event.message === 'string') {
-          lastErrorEvent = event.message
-        }
+      } catch (error) {
+        failure = failure || String(error?.message || error)
       }
-    } catch (error) {
-      failure = failure || String(error?.message || error)
-    }
 
-    const closeOpenBlocks = function* closeBlocks() {
-      if (reasoningOpen) {
-        reasoningOpen = false
-        yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: reasoning } }
+      const closeOpenBlocks = function* closeBlocks() {
+        if (reasoningOpen) {
+          reasoningOpen = false
+          yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: reasoning } }
+        }
+        if (textOpen) {
+          textOpen = false
+          yield { type: 'block-end', index: textIndex, block: { type: 'text', text } }
+        }
       }
-      if (textOpen) {
-        textOpen = false
-        yield { type: 'block-end', index: textIndex, block: { type: 'text', text } }
-      }
-    }
 
-    if (options.signal?.aborted || lineState.aborted) {
+      if (options.signal?.aborted || lineState.aborted) {
+        yield* closeOpenBlocks()
+        yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'Remote Codex execution cancelled.', code: 'ABORTED' } } }
+        return
+      }
+
+      if (lineState.timedOut) {
+        failure = `Remote Codex timed out after ${target.timeoutMs} ms.`
+      } else if (!failure && lineState.exitCode !== 0) {
+        const stderrTail = String(lineState.stderr || '').trim().slice(-2000)
+        failure = lastErrorEvent || stderrTail || `Remote Codex exited with code ${lineState.exitCode}.`
+      } else if (!failure && !text) {
+        failure = 'Remote Codex returned no assistant message.'
+      }
+
+      if (failure && isCodexThreadBusyFailure(failure)) {
+        failure = `远程 Codex 线程${threadId ? ' ' + threadId : ''}正被另一个 Codex 进程占用（active writer）。请关闭远程 Codex 应用中的该会话或退出 Codex 应用后，再在 DSH 中恢复目标或重新发送消息。`
+        failureCode = 'CODEX_THREAD_BUSY'
+      }
+
       yield* closeOpenBlocks()
-      yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'Remote Codex execution cancelled.', code: 'ABORTED' } } }
-      return
-    }
+      if (failure) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { message: failure, code: failureCode } } }
+        return
+      }
 
-    if (lineState.timedOut) {
-      failure = `Remote Codex timed out after ${target.timeoutMs} ms.`
-    } else if (!failure && lineState.exitCode !== 0) {
-      const stderrTail = String(lineState.stderr || '').trim().slice(-2000)
-      failure = lastErrorEvent || stderrTail || `Remote Codex exited with code ${lineState.exitCode}.`
-    } else if (!failure && !text) {
-      failure = 'Remote Codex returned no assistant message.'
-    }
-
-    if (failure && isCodexThreadBusyFailure(failure)) {
-      failure = `远程 Codex 线程${threadId ? ' ' + threadId : ''}正被另一个 Codex 进程占用（active writer）。请关闭远程 Codex 应用中的该会话或退出 Codex 应用后，再在 DSH 中恢复目标或重新发送消息。`
-      failureCode = 'CODEX_THREAD_BUSY'
-    }
-
-    yield* closeOpenBlocks()
-    if (failure) {
-      yield { type: 'finish', reason: { kind: 'error', failure: { message: failure, code: failureCode } } }
-      return
-    }
-
-    if (usage) {
-      const input = Number(usage.input_tokens)
-      const cached = Number(usage.cached_input_tokens)
-      const output = Number(usage.output_tokens)
-      if (Number.isFinite(input) || Number.isFinite(output)) {
-        const inputTokens = Number.isFinite(input) ? Math.max(0, input - (Number.isFinite(cached) ? cached : 0)) : 0
-        const outputTokens = Number.isFinite(output) ? output : 0
-        yield {
-          type: 'usage',
-          usage: {
-            inputTokens,
-            outputTokens,
-            ...(Number.isFinite(cached) ? { cacheReadTokens: cached } : {}),
-            totalTokens: (Number.isFinite(input) ? input : 0) + outputTokens,
-          },
+      if (usage) {
+        const input = Number(usage.input_tokens)
+        const cached = Number(usage.cached_input_tokens)
+        const output = Number(usage.output_tokens)
+        if (Number.isFinite(input) || Number.isFinite(output)) {
+          const inputTokens = Number.isFinite(input) ? Math.max(0, input - (Number.isFinite(cached) ? cached : 0)) : 0
+          const outputTokens = Number.isFinite(output) ? output : 0
+          yield {
+            type: 'usage',
+            usage: {
+              inputTokens,
+              outputTokens,
+              ...(Number.isFinite(cached) ? { cacheReadTokens: cached } : {}),
+              totalTokens: (Number.isFinite(input) ? input : 0) + outputTokens,
+            },
+          }
         }
       }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } finally {
+      if (remoteImages) await removeRemoteImages(target, remoteImages.dir)
     }
-    yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
-
-
-
 

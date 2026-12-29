@@ -65,7 +65,7 @@ function effortName(id) {
   return names[key] || (key ? key[0].toUpperCase() + key.slice(1) : String(id || ''))
 }
 
-function makeModel(id, name, description, priority) {
+function makeModel(id, name, description, priority, inputModalities = ['text']) {
   return {
     id,
     name: name || id,
@@ -73,6 +73,7 @@ function makeModel(id, name, description, priority) {
     priority: Number.isFinite(Number(priority)) ? Number(priority) : 9999,
     contextWindow: 200000,
     defaultMaxTokens: 16384,
+    inputModalities: [...inputModalities],
     efforts: [],
     defaultEffort: '',
   }
@@ -107,6 +108,12 @@ function parseModelCatalog(text) {
     const defaultEffort = efforts.some((entry) => entry.id === preferred)
       ? preferred
       : (efforts[0]?.id || '')
+    const rawModalities = Array.isArray(item.input_modalities)
+      ? item.input_modalities
+      : (Array.isArray(item.inputModalities) ? item.inputModalities : [])
+    const inputModalities = [...new Set(rawModalities.filter((value) => value === 'text' || value === 'image'))]
+    if (rawModalities.length === 0 && item.supports_image_detail_original === true) inputModalities.push('image')
+    if (!inputModalities.includes('text')) inputModalities.unshift('text')
     models.push({
       id,
       name: typeof item.display_name === 'string' && item.display_name ? item.display_name : id,
@@ -114,6 +121,7 @@ function parseModelCatalog(text) {
       priority: Number(item.priority),
       contextWindow: Number(item.max_context_window) || Number(item.context_window) || 200000,
       defaultMaxTokens: Number(item.max_output_tokens) || 16384,
+      inputModalities,
       efforts,
       defaultEffort,
     })
@@ -171,7 +179,7 @@ function parseCodexConfig(text) {
 }
 
 function catalogSignature(models, defaultModel, fallback, permissions) {
-  const modelSig = models.map((model) => `${model.id}:${model.name}:${model.defaultEffort}:${model.efforts.map((effort) => effort.id).join(',')}`).join('|')
+  const modelSig = models.map((model) => `${model.id}:${model.name}:${model.defaultEffort}:${model.efforts.map((effort) => effort.id).join(',')}:${(model.inputModalities || []).join(',')}`).join('|')
   return `${modelSig}#${defaultModel}#${fallback ? '1' : '0'}#${permissions.sandbox}#${permissions.approval}`
 }
 
@@ -284,6 +292,4 @@ export function isCatalogFallback() {
 }
 
 export { FALLBACK_MODEL }
-
-
 
