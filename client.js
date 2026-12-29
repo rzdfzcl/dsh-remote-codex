@@ -124,6 +124,18 @@ window.__ModuleLoader__.load({
       'menu.uploadLocalProject': '上传本地文件到服务器',
       'menu.downloadLocalProject': '从服务器同步到本地',
       'menu.gitSync': 'Git 同步',
+      'turn.check': '查看远程轮次',
+      'turn.active': '远程运行中',
+      'turn.idle': '远程空闲',
+      'turn.steer': '追加指令',
+      'turn.interrupt': '停止本轮',
+      'turn.placeholder': '给正在运行的轮次追加指令',
+      'turn.sent': '指令已接收',
+      'turn.stopping': '已请求停止',
+      'turn.changed': '远程轮次已变化，请重新查看。',
+      'turn.unavailable': '无法连接到运行该线程的进程。',
+      'turn.unknown': '暂时无法获取轮次 ID',
+      'turn.approval': '等待审批',
       'remoteGoal.status.active': '远程执行中',
       'remoteGoal.status.paused': '已暂停',
       'remoteGoal.status.blocked': '受阻',
@@ -249,6 +261,18 @@ window.__ModuleLoader__.load({
       'menu.uploadLocalProject': 'Upload local files to server',
       'menu.downloadLocalProject': 'Sync server changes to local',
       'menu.gitSync': 'Git sync',
+      'turn.check': 'Check remote turn',
+      'turn.active': 'Running remotely',
+      'turn.idle': 'Idle',
+      'turn.steer': 'Send instruction',
+      'turn.interrupt': 'Stop this turn',
+      'turn.placeholder': 'Add an instruction to the running turn',
+      'turn.sent': 'Instruction accepted',
+      'turn.stopping': 'Stop requested',
+      'turn.changed': 'The remote turn changed. Check again.',
+      'turn.unavailable': 'Cannot reach the process running this thread.',
+      'turn.unknown': 'Turn ID unavailable',
+      'turn.approval': 'Waiting for approval',
       'remoteGoal.status.active': 'Running remotely',
       'remoteGoal.status.paused': 'Paused',
       'remoteGoal.status.blocked': 'Blocked',
@@ -1492,9 +1516,63 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function RemoteTurnControls({ sessionId, threadId }) {
+      const [turn, setTurn] = React.useState(null)
+      const [text, setText] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [message, setMessage] = React.useState('')
+      const pending = React.useRef(false)
+      async function run(action) {
+        if (pending.current) return
+        pending.current = true
+        setBusy(true)
+        setMessage('')
+        try {
+          const data = await api('POST', '/dsh-remote-codex/session-turn', {
+            sessionId, threadId, action, turnId: turn?.turnId,
+            ...(action === 'steer' ? { text } : {}),
+          })
+          if (!data.ok) throw new Error(data.error || 'Remote turn request failed.')
+          if (action === 'status') setTurn(data)
+          if (action === 'steer') {
+            setText('')
+            setMessage(runtimeT('turn.sent'))
+          }
+          if (action === 'interrupt') {
+            setTurn(null)
+            setMessage(runtimeT('turn.stopping'))
+          }
+        } catch (error) {
+          setTurn(null)
+          setMessage(error.code === 'TURN_CHANGED' ? runtimeT('turn.changed')
+            : error.code === 'THREAD_UNAVAILABLE' ? runtimeT('turn.unavailable') : error.message)
+        } finally {
+          pending.current = false
+          setBusy(false)
+        }
+      }
+      const button = (action, style, disabled) => h('button', {
+        type: 'button', style, disabled: busy || disabled, onClick: () => run(action),
+      }, runtimeT('turn.' + (action === 'status' ? 'check' : action)))
+      const status = turn?.turnId ? (turn.flags?.includes('waitingOnApproval') ? 'approval' : 'active')
+        : turn?.status === 'idle' ? 'idle' : 'unknown'
+      return h('div', { style: A.card },
+        turn?.turnId && h('textarea', {
+          style: S.input, rows: 2, value: text, disabled: busy,
+          placeholder: runtimeT('turn.placeholder'), onChange: e => setText(e.target.value),
+        }),
+        h('div', { style: { ...A.actions, alignItems: 'center' } },
+          turn && h('span', { style: A.secondaryText }, runtimeT('turn.' + status)),
+          message && h('span', { role: 'status', style: A.secondaryText }, message),
+          button('status', A.secondary),
+          turn?.turnId && button('steer', A.button, !text.trim()),
+          turn?.turnId && button('interrupt', A.danger)))
+    }
+
     function RemoteCodexGoalDock(props) {
       const sessionId = props && (props.sessionId || (props.session && props.session.id)) || ''
       const goalT = props && typeof props.t === 'function' ? props.t : runtimeT
+      const [mapping, setMapping] = React.useState(null)
       const [goal, setGoal] = React.useState(null)
       const [approvals, setApprovals] = React.useState([])
       const [approvalBridge, setApprovalBridge] = React.useState(null)
@@ -1514,7 +1592,9 @@ window.__ModuleLoader__.load({
         const load = () => {
           api('GET', SESSION_GOAL_PATH + '?sessionId=' + encodeURIComponent(sessionId))
             .then((data) => {
-              if (alive) setGoal(data && data.goal ? data.goal : null)
+              if (!alive) return
+              setMapping(data?.threadId ? { sessionId, threadId: data.threadId } : null)
+              setGoal(data?.goal || null)
             })
             .catch(() => {})
         }
@@ -1638,9 +1718,10 @@ window.__ModuleLoader__.load({
           })
       }, [sessionId])
 
-      if (!sessionId || !goal || !GoalBar) return null
-      const snapshot = remoteGoalSnapshot(goal, sessionId)
-      if (!snapshot) return null
+      if (!sessionId || mapping?.sessionId !== sessionId) return null
+      const controls = h(RemoteTurnControls, { ...mapping, key: sessionId + '/' + mapping.threadId })
+      const snapshot = goal && GoalBar && remoteGoalSnapshot(goal, sessionId)
+      if (!snapshot) return controls
       const decisionLabel = (decision) => {
         const key = 'approval.decision.' + decision
         const label = runtimeT(key)
@@ -1731,8 +1812,7 @@ window.__ModuleLoader__.load({
         const status = renderBridgeStatus()
         if (status) approvalNodes.push(status)
       }
-      if (approvalNodes.length === 0) return goalElement
-      return h(React.Fragment, null, ...approvalNodes, goalElement)
+      return h(React.Fragment, null, controls, ...approvalNodes, goalElement)
     }
 
     function apply(ctx) {
@@ -1750,15 +1830,13 @@ window.__ModuleLoader__.load({
         name: 'settings.section.icon',
         id: 'remote-codex',
       }, SettingsIcon)), 'remote-codex: settings icon')
-      if (GoalBar) {
-        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock',
-          id: 'remote-codex-goal',
-          order: 5,
-          locale: 'goal',
-          inject: (sessionId) => ({ sessionId }),
-        }, RemoteCodexGoalDock)), 'remote-codex: remote goal dock')
-      }
+      ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock',
+        id: 'remote-codex-goal',
+        order: 5,
+        locale: 'goal',
+        inject: (sessionId) => ({ sessionId }),
+      }, RemoteCodexGoalDock)), 'remote-codex: remote turn and goal dock')
       ctx.effect(() => ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
         name: 'sidebar.session.action',
         id: 'remote-codex-workspace-logo',

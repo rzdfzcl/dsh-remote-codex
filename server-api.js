@@ -17,6 +17,8 @@ import { resolveDefaultRemoteTarget } from './remote-context.js'
 import { getCodexModelCatalog } from './remote-models.js'
 import {
   controlRemoteGoal,
+  controlRemoteTurn,
+  mappedRemoteThread,
   decideRemoteApproval,
   ensureRemoteApprovalBridge,
   listRemoteApprovals,
@@ -148,11 +150,22 @@ async function handleApi(ctx, state, url, method, bodyText) {
         sessions,
       })
     }
+    if (pathname === '/dsh-remote-codex/session-turn') {
+      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const body = parseBody(bodyText)
+      if (!body || typeof body.sessionId !== 'string' || !['status', 'steer', 'interrupt'].includes(body.action)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid turn request.' })
+      }
+      return jsonResponse(200, { ok: true, ...await controlRemoteTurn(ctx, state.rawConfig, body) })
+    }
     if (pathname === '/dsh-remote-codex/session-goal') {
       if (method === 'GET') {
         const sessionId = String(parsed.searchParams.get('sessionId') || '').trim()
         if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
-        return jsonResponse(200, { ok: true, goal: readRemoteGoalForSession(sessionId) || null })
+        const entry = mappedRemoteThread(sessionId)
+        return jsonResponse(200, {
+          ok: true, threadId: entry?.threadId, goal: entry ? readRemoteGoalForSession(sessionId, entry) || null : null,
+        })
       }
       if (method === 'POST') {
         const body = parseBody(bodyText)
@@ -305,6 +318,7 @@ export function registerServerApi(ctx, rawConfig) {
     '/dsh-remote-codex/servers',
     '/dsh-remote-codex/sync',
     '/dsh-remote-codex/sessions/sync',
+    '/dsh-remote-codex/session-turn',
     '/dsh-remote-codex/session-goal',
     '/dsh-remote-codex/session-approvals',
     '/dsh-remote-codex/test',

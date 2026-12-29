@@ -4,7 +4,7 @@
 // it is the client the app-server talks to while a Goal turn waits on a human
 // decision.
 
-import { openCodexAppServerConnection } from './remote-projects.js'
+import { openThreadConnection } from './remote-projects.js'
 
 const RETRY_DELAY_MS = 5000
 const bridges = new Map()
@@ -181,7 +181,7 @@ function startBridgeConnection(bridge) {
   void (async () => {
     let connection
     try {
-      connection = await openCodexAppServerConnection(bridge.target, {
+      connection = await openThreadConnection(bridge.target, bridge.threadId, {
         clientName: 'dsh-remote-codex-approvals',
         onServerRequest: (message) => handleServerRequest(bridge, generation, message),
         onNotification: () => {},

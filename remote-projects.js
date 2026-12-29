@@ -536,14 +536,21 @@ function openCodexAppServerWebSocket(url, timeoutMs, options = {}) {
  * JSON-RPC result.
  */
 export async function openCodexAppServerConnection(target, options = {}) {
-  const { port } = await ensurePersistentCodexAppServer(target)
-  const localPort = await findFreeLocalPort()
+  const proxy = options.transport === 'daemon'
+  const command = proxy ? await discoverCodexCommand(undefined, target) : null
+  const port = proxy || options.existingOnly ? PERSISTENT_APP_SERVER_PORT
+    : (await ensurePersistentCodexAppServer(target)).port
+  let localPort = proxy ? 0 : await findFreeLocalPort()
   const auth = await createSshAuth(target)
-  const tunnel = spawn(target.sshBinary || 'ssh', sshForwardArguments(target, localPort, port), {
+  const args = proxy
+    ? sshArguments(target, appServerCommand(target, command) + ' proxy')
+    : sshForwardArguments(target, localPort, port)
+  const tunnel = spawn(target.sshBinary || 'ssh', args, {
     windowsHide: true,
     env: auth.env,
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: proxy ? 'pipe' : ['ignore', 'ignore', 'pipe'],
   })
+  let relay, socket
   let stderr = ''
   tunnel.stderr.on('data', (chunk) => {
     stderr = (stderr + chunk.toString('utf8')).slice(-2000)
@@ -555,6 +562,8 @@ export async function openCodexAppServerConnection(target, options = {}) {
     if (!cleanupPromise) {
       cleanupPromise = (async () => {
         try { if (client) client.close() } catch {}
+        relay?.close()
+        socket?.destroy()
         try { tunnel.kill() } catch {}
         try { await auth.cleanup() } catch {}
       })()
@@ -567,8 +576,34 @@ export async function openCodexAppServerConnection(target, options = {}) {
     void cleanup()
     try { options.onClose?.(event) } catch {}
   }
-  try {
-    await waitForLocalPort(localPort, Number(options.tunnelTimeoutMs) > 0 ? Number(options.tunnelTimeoutMs) : 20000)
+  const exited = new Promise((_, reject) => {
+    tunnel.once('error', reject)
+    tunnel.once('close', () => {
+      socket?.destroy()
+      reject(new Error(stderr.trim() || 'SSH connection closed.'))
+    })
+  })
+  const connect = async () => {
+    if (proxy) {
+      // app-server proxy carries raw WebSocket frames over SSH stdio.
+      tunnel.stdin.on('error', () => socket?.destroy())
+      relay = net.createServer((peer) => {
+        if (socket || cleanupPromise) return peer.destroy()
+        socket = peer
+        relay.close()
+        peer.on('error', () => peer.destroy())
+        peer.pipe(tunnel.stdin)
+        tunnel.stdout.pipe(peer)
+      })
+      await new Promise((resolve, reject) => {
+        relay.once('error', reject)
+        relay.listen(localPort, '127.0.0.1', resolve)
+      })
+      localPort = relay.address().port
+    } else {
+      await waitForLocalPort(localPort, Number(options.tunnelTimeoutMs) > 0 ? Number(options.tunnelTimeoutMs) : 20000)
+    }
+    if (cleanupPromise) throw new Error('SSH connection closed.')
     client = await openCodexAppServerWebSocket(
       `ws://127.0.0.1:${localPort}`,
       Number(options.connectTimeoutMs) > 0 ? Number(options.connectTimeoutMs) : 10000,
@@ -591,8 +626,11 @@ export async function openCodexAppServerConnection(target, options = {}) {
         await cleanup()
       },
     }
+  }
+  try {
+    return await Promise.race([connect(), exited])
   } catch (error) {
-    if (error && !error.code && stderr.trim()) {
+    if (error && !error.code && stderr.trim() && error.message !== stderr.trim()) {
       error.message = `${error.message} (${stderr.trim().slice(-400)})`
     }
     await cleanup()
@@ -600,13 +638,68 @@ export async function openCodexAppServerConnection(target, options = {}) {
   }
 }
 
-/**
- * Talk to the remote persistent app-server through an SSH loopback tunnel.
- * Every call owns its tunnel and WebSocket; the remote app-server keeps
- * running between calls.
- */
-async function withCodexAppServerWebSocket(target, work, options = {}) {
-  const connection = await openCodexAppServerConnection(target, options)
+async function loaded(request, threadId) {
+  const seen = new Set()
+  let cursor
+  do {
+    seen.add(cursor)
+    const page = await request('thread/loaded/list', { cursor, limit: 100 })
+    if (page.data.includes(threadId)) return true
+    cursor = page.nextCursor
+  } while (cursor && !seen.has(cursor))
+  return false
+}
+
+// Probe only existing endpoints. Never retry a mutation on another server.
+export async function openThreadConnection(target, threadId, options = {}) {
+  let lastError
+  for (const transport of ['daemon', 'plugin']) {
+    let connection
+    let selected = false
+    try {
+      connection = await openCodexAppServerConnection(target, {
+        ...options, transport, existingOnly: true,
+        onClose: event => { if (selected) options.onClose?.(event) },
+      })
+      if (await loaded(connection.request, threadId)) {
+        selected = true
+        return connection
+      }
+    } catch (error) {
+      lastError = error
+    } finally {
+      if (!selected) await connection?.close()
+    }
+  }
+  if (options.existingOnly) {
+    throw goalControlError('THREAD_UNAVAILABLE', 'No reachable Codex app-server has this thread loaded.' +
+      (lastError ? ' ' + lastError.message : ''))
+  }
+  return openCodexAppServerConnection(target, options)
+}
+
+export async function operateLiveTurn(request, threadId, { action, turnId, text }) {
+  const { thread } = await request('thread/read', { threadId, includeTurns: true })
+  if (thread.id !== threadId) throw new Error('Unexpected remote thread.')
+  let turn = thread.turns?.at(-1)
+  if (!turn && thread.status?.type === 'active') {
+    const page = await request('thread/turns/list', { threadId, sortDirection: 'desc', limit: 1 })
+    turn = page.data[0]
+  }
+  const current = (!thread.status?.type || thread.status.type === 'active') &&
+    turn?.status === 'inProgress' && turn.id ? turn.id : null
+  if (action === 'status') return { turnId: current, status: thread.status?.type, flags: thread.status?.activeFlags || [] }
+  if (!current || current !== turnId) throw goalControlError('TURN_CHANGED', 'Remote turn changed. Refresh its status.')
+  if (action === 'steer' && typeof text === 'string' && text.trim()) {
+    await request('turn/steer', { threadId, expectedTurnId: current, input: [{ type: 'text', text }] })
+  } else if (action === 'interrupt') {
+    await request('turn/interrupt', { threadId, turnId: current })
+  } else throw new Error('Invalid remote turn action or empty instruction.')
+  return { turnId: current }
+}
+
+async function withCodexAppServerWebSocket(target, threadId, work, options = {}) {
+  const connection = await openThreadConnection(target, threadId, options)
   try {
     return await work(connection.request)
   } finally {
@@ -641,7 +734,7 @@ export async function controlCodexThreadGoal(target, threadId, action, objective
   }
 
   try {
-    return await withCodexAppServerWebSocket(target, async (request) => {
+    return await withCodexAppServerWebSocket(target, id, async (request) => {
       if (action === 'refresh') {
         const result = await request('thread/goal/get', { threadId: id })
         return normalizeCodexGoal(result && result.goal) || null
@@ -911,6 +1004,27 @@ export async function readCodexThreads(target, threadIds, options = {}) {
     for (const threadId of ids) {
       try {
         const result = await request('thread/read', { threadId, includeTurns: true })
+        // Recent servers return metadata only even with includeTurns.
+        if (result?.thread && !result.thread.turns?.length) {
+          const turns = []
+          const seen = new Set()
+          let cursor
+          do {
+            seen.add(cursor)
+            let page
+            try {
+              page = await request('thread/turns/list', {
+                threadId, sortDirection: 'asc', itemsView: 'full', limit: 100, cursor,
+              })
+            } catch (error) {
+              if (!cursor && /unknown method|method not found|unsupported method/i.test(error.message)) break
+              throw error
+            }
+            turns.push(...page.data)
+            cursor = page.nextCursor
+          } while (cursor && !seen.has(cursor))
+          result.thread.turns = turns
+        }
         const detail = normalizeThreadDetail(result && result.thread)
         if (detail) threads.push(detail)
         else errors.push({ threadId, error: 'Codex returned no thread data.' })
