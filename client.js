@@ -2199,6 +2199,9 @@ window.__ModuleLoader__.load({
         match: {
           'plugin:remote-codex/activity': event => {
             const data = event.data
+            if (event.ignorable && ['text', 'reasoning'].includes(data?.progress) && typeof data.text === 'string') {
+              return { id: 'progress-' + event.seq, role: 'start' }
+            }
             if (!event.ignorable || !data?.callId || !data.args || !data.name) return null
             return { id: data.callId, role: data.start ? 'start' : 'update' }
           },
@@ -2208,6 +2211,13 @@ window.__ModuleLoader__.load({
         buildViewNode(context) {
           const first = context.start || context.matches[0]
           const event = context.state || context.matches.at(-1).event
+          if (event.data.progress) {
+            const location = first.location
+            return { key: context.key, id: context.id, kind: 'assistant-step', target: 'chat',
+              anchorSeq: first.event.seq, location, visibility: 'visible',
+              data: { status: 'settled', time: event.time, turn: location.turn?.turn, step: location.step?.step,
+                blocks: [{ kind: event.data.progress, text: event.data.text }] } }
+          }
           const { callId, name, args, result } = event.data
           const argsRaw = JSON.stringify(args)
           const location = first.location
