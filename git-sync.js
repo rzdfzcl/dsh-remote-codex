@@ -433,36 +433,53 @@ async function commitAll(side, message, env) {
   return { committed: true }
 }
 
+async function conflictPaths(side) {
+  const result = await side.run(['-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=U'])
+  if (result.code !== 0) throw gitFailure(side, 'git diff', result)
+  return result.stdout.trim().split(/\r?\n/).filter(Boolean).slice(0, 4).join(', ')
+}
+
+function conflictError(side, paths) {
+  return Object.assign(new Error(paths), {
+    code: side.kind === 'local' ? 'GIT_CONFLICT_LOCAL' : 'GIT_CONFLICT_REMOTE',
+  })
+}
+
 async function mergeSyncRef(side, branch, env) {
-  let result
-  try {
-    result = await side.run(
-      ['merge', '--ff', '--no-edit', '--no-gpg-sign', '--allow-unrelated-histories', SYNC_REF],
-      env,
-    )
-  } catch (error) {
-    throw error
-  }
+  const result = await side.run(
+    ['merge', '--ff', '--no-edit', '--no-gpg-sign', '--allow-unrelated-histories', SYNC_REF], env,
+  )
   if (result.code === 0) return
-  try { await side.run(['merge', '--abort'], env) } catch {}
+  const paths = await conflictPaths(side).catch(() => '')
+  if (paths) {
+    const abort = await side.run(['merge', '--abort'], env)
+    if (abort.code !== 0) throw gitFailure(side, 'git merge --abort', abort)
+    throw conflictError(side, paths)
+  }
   throw gitFailure(side, `merge of ${branch}`, result)
 }
 
+// Retry a transient transport failure once. Never disable TLS verification or force a push.
+export async function transferGit(side, args, env) {
+  const result = await side.run(args, env)
+  if (result.code === 0 || result.timedOut ||
+      !/failed to receive handshake|connection reset by peer|could not resolve host|connection timed out|requested URL returned error: 50[234]/i.test(result.stderr)) {
+    return result
+  }
+  await new Promise(resolve => setTimeout(resolve, 750))
+  return side.run(args, env)
+}
+
 async function pushWithPullRetry(side, url, branch, env) {
-  let result = await side.run(['push', url, `HEAD:refs/heads/${branch}`], env)
+  let result = await transferGit(side, ['push', url, `HEAD:refs/heads/${branch}`], env)
   if (result.code === 0) return
   const firstFailure = gitFailure(side, 'git push', result)
-  // The branch may have moved: fetch, merge and retry once. An authentication
-  // failure makes the fetch fail too, so the original push error is reported.
-  let fetched
-  try {
-    fetched = await side.run(['fetch', '--no-tags', url, `+refs/heads/${branch}:${SYNC_REF}`])
-  } catch {
-    throw firstFailure
-  }
-  if (fetched.code !== 0) throw firstFailure
+  // Only a rejected non-fast-forward push warrants a merge.
+  if (!/non-fast-forward|fetch first|\[rejected\]|拒绝.*推送/i.test(result.stderr + result.stdout)) throw firstFailure
+  const fetched = await transferGit(side, ['fetch', '--no-tags', url, `+refs/heads/${branch}:${SYNC_REF}`])
+  if (fetched.code !== 0) throw gitFailure(side, 'git fetch', fetched)
   await mergeSyncRef(side, branch, env)
-  result = await side.run(['push', url, `HEAD:refs/heads/${branch}`], env)
+  result = await transferGit(side, ['push', url, `HEAD:refs/heads/${branch}`], env)
   if (result.code !== 0) throw gitFailure(side, 'git push', result)
 }
 
@@ -486,7 +503,7 @@ async function syncEnd(side, url, branch, message) {
 }
 
 async function finishEnd(side, url, branch) {
-  const fetched = await side.run(['fetch', '--no-tags', url, `+refs/heads/${branch}:${SYNC_REF}`])
+  const fetched = await transferGit(side, ['fetch', '--no-tags', url, `+refs/heads/${branch}:${SYNC_REF}`])
   if (fetched.code !== 0) throw gitFailure(side, 'git fetch', fetched)
   await checkBranch(side, branch)
   const merge = await side.run(['merge', '--ff-only', SYNC_REF])
@@ -555,6 +572,11 @@ export async function syncGitSides(local, remote, info) {
   // so a continuously generated file cannot keep the sync running forever.
   let pending
   for (let attempt = 0; attempt < 2; attempt++) {
+    // Never stage unresolved files left by a previous manual merge.
+    await Promise.all([local, remote].map(async side => {
+      const paths = await conflictPaths(side)
+      if (paths) throw conflictError(side, paths)
+    }))
     const remoteResult = await syncEnd(remote, info.remoteUrl, branch, 'dsh-remote-codex: sync remote changes')
     const localResult = await syncEnd(local, info.localUrl, branch, 'dsh-remote-codex: sync local changes')
     result.remoteCommitted ||= remoteResult.committed

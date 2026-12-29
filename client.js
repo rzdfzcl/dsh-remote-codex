@@ -199,6 +199,8 @@ window.__ModuleLoader__.load({
       'toast.downloadFailed': '下载失败：{msg}',
       'toast.gitSyncing': '正在通过 Git 同步：{name}',
       'toast.gitSynced': 'Git 同步完成：{name}',
+      'toast.gitConflictLocal': '本地仓库有合并冲突，请先解决后再同步。冲突文件为 {paths}',
+      'toast.gitConflictRemote': '远程工作区有合并冲突，请先解决后再同步。冲突文件为 {paths}',
       'toast.gitSyncFailed': 'Git 同步失败：{msg}',
       'toast.gitNotSameRepository': '本地和远程目录已不是同一个 Git 仓库，请刷新后重试。',
       'toast.gitBranchMismatch': '本地和远程仓库的当前分支不一致，请先让两端位于同一分支。',
@@ -343,6 +345,8 @@ window.__ModuleLoader__.load({
       'toast.downloadFailed': 'Download failed: {msg}',
       'toast.gitSyncing': 'Syncing through Git: {name}',
       'toast.gitSynced': 'Git sync complete: {name}',
+      'toast.gitConflictLocal': 'Resolve the local merge conflict before syncing again. Files: {paths}',
+      'toast.gitConflictRemote': 'Resolve the remote workspace merge conflict before syncing again. Files: {paths}',
       'toast.gitSyncFailed': 'Git sync failed: {msg}',
       'toast.gitNotSameRepository': 'The local and remote directories are no longer clones of the same Git repository. Refresh and try again.',
       'toast.gitBranchMismatch': 'The local and remote repositories are on different branches. Put both workspaces on the same branch first.',
@@ -765,6 +769,11 @@ window.__ModuleLoader__.load({
         showRemoteCodexToast(t('toast.gitSynced', { name }), 'success')
       } catch (error) {
         const code = error && error.code
+        if (code === 'GIT_CONFLICT_LOCAL' || code === 'GIT_CONFLICT_REMOTE') {
+          const key = code === 'GIT_CONFLICT_LOCAL' ? 'toast.gitConflictLocal' : 'toast.gitConflictRemote'
+          showRemoteCodexToast(t(key, { paths: error.message }), 'error')
+          return
+        }
         const message = code === 'GIT_NOT_SAME_REPOSITORY'
           ? t('toast.gitNotSameRepository')
           : (code === 'GIT_BRANCH_MISMATCH'
