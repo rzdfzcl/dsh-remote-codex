@@ -1,0 +1,71 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { activityRecorder } from './codex-activity.js'
+
+const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+const code = source.slice(source.indexOf('    function completedArguments'), source.indexOf('    function apply(ctx)'))
+const definition = Function(code + '\nreturn remoteActivityDefinition()')()
+
+function project(records) {
+  const nodes = new Map()
+  const location = { kind: 'step', turn: { turn: 2 }, step: { step: 1 } }
+  for (const [seq, data] of records.entries()) {
+    const event = { seq, time: seq + 10, data, ignorable: true }
+    const { role, id } = definition.match['plugin:remote-codex/activity'](event)
+    const match = { event, location }
+    const context = nodes.get(id) || { key: id, id, matches: [] }
+    assert.equal(role, context.start ? 'update' : 'start')
+    context.start ??= match
+    context.matches.push(match)
+    context.state = definition[role](context, match)
+    context.node = definition.buildViewNode(context)
+    assert.equal(context.node.kind, 'tool-call')
+    assert.equal(context.node.anchorSeq, context.start.event.seq)
+    nodes.set(id, context)
+  }
+  return [...nodes.values()].map(c => c.node.data.root)
+}
+
+test('native terminal keeps one row on replay and retains bounded output and exit status', () => {
+  const records = []
+  const a = activityRecorder({ isWindows: true, remotePath: 'D:\\app' }, data => records.push(data))
+  const item = { id: '1', type: 'commandExecution', command: 'npm test' }
+  a.itemEvent(item, false)
+  assert.equal(project(records)[0].phase, 'start')
+  a.itemEvent(item, false)
+  a.itemEvent({ ...item, exitCode: 1 }, true, 'x'.repeat(5000))
+  a.itemEvent(item, true)
+  a.finish('', 'completed')
+  assert.equal(records.length, 2)
+  const [root] = project(records)
+  assert.equal(root.call.name, 'pwsh')
+  assert.equal(root.args.text('command'), item.command)
+  assert.equal(root.content[0].text, 'x'.repeat(4000) + '\n[exit code: 1]')
+})
+
+test('file items and final shell patch produce distinct native diffs without duplicate paths', () => {
+  const records = []
+  const a = activityRecorder({}, data => records.push(data))
+  const diff = '@@ -1 +1 @@\n-old\n+new\n@@ -5 +5 @@\n-a\n+b\n'
+  a.itemEvent({ id: 'file', type: 'fileChange', changes: [
+    { kind: { type: 'update' }, path: '/repo/x', diff },
+    { kind: { type: 'add' }, path: '/repo/y', diff: 'created' },
+  ] }, true)
+  a.finish(['x', 'z'].map(p => 'diff --git a/' + p + ' b/' + p + '\n--- a/' + p + '\n+++ b/' + p + '\n' + diff).join(''), 'completed')
+  const roots = project(records)
+  assert.deepEqual(roots.map(r => r.name), ['edit', 'write', 'edit'])
+  assert.deepEqual(roots[0].meta.diffs[1], { path: '/repo/x', oldText: 'a', newText: 'b' })
+  assert.equal(roots[1].args.text('content'), 'created')
+  assert.equal(roots[2].meta.path, 'z')
+})
+
+test('interrupted tools settle as errors without recording private MCP arguments', () => {
+  const records = []
+  const a = activityRecorder({}, data => records.push(data))
+  a.itemEvent({ type: 'mcpToolCall', id: 'a', server: 's', tool: 't', arguments: { token: 'secret' } }, false)
+  a.finish('', 'interrupted')
+  assert.equal(project(records)[0].isError, true)
+  assert.ok(!JSON.stringify(records).includes('secret'))
+  assert.ok(!source.includes('turn.activity'))
+})
