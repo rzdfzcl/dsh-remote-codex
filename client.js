@@ -136,6 +136,9 @@ window.__ModuleLoader__.load({
       'turn.unavailable': '无法连接到运行该线程的进程。',
       'turn.unknown': '暂时无法获取轮次 ID',
       'turn.approval': '等待审批',
+      'turn.input': '等待回答',
+      'input.submit': '提交回答',
+      'input.text': '输入回答',
       'remoteGoal.status.active': '远程执行中',
       'remoteGoal.status.paused': '已暂停',
       'remoteGoal.status.blocked': '受阻',
@@ -273,6 +276,9 @@ window.__ModuleLoader__.load({
       'turn.unavailable': 'Cannot reach the process running this thread.',
       'turn.unknown': 'Turn ID unavailable',
       'turn.approval': 'Waiting for approval',
+      'turn.input': 'Waiting for input',
+      'input.submit': 'Submit answers',
+      'input.text': 'Enter an answer',
       'remoteGoal.status.active': 'Running remotely',
       'remoteGoal.status.paused': 'Paused',
       'remoteGoal.status.blocked': 'Blocked',
@@ -1554,7 +1560,8 @@ window.__ModuleLoader__.load({
       const button = (action, style, disabled) => h('button', {
         type: 'button', style, disabled: busy || disabled, onClick: () => run(action),
       }, runtimeT('turn.' + (action === 'status' ? 'check' : action)))
-      const status = turn?.turnId ? (turn.flags?.includes('waitingOnApproval') ? 'approval' : 'active')
+      const status = turn?.turnId ? (turn.flags?.includes('waitingOnUserInput') ? 'input'
+        : turn.flags?.includes('waitingOnApproval') ? 'approval' : 'active')
         : turn?.status === 'idle' ? 'idle' : 'unknown'
       return h('div', { style: A.card },
         turn?.turnId && h('textarea', {
@@ -1567,6 +1574,44 @@ window.__ModuleLoader__.load({
           button('status', A.secondary),
           turn?.turnId && button('steer', A.button, !text.trim()),
           turn?.turnId && button('interrupt', A.danger)))
+    }
+
+    function RemoteQuestions({ approval, busy, decide }) {
+      const [answers, setAnswers] = React.useState(() => Object.create(null))
+      const [typing, setTyping] = React.useState({})
+      const { id, questions } = approval
+      const ready = questions.every(q => Object.hasOwn(answers, q.id) && answers[q.id].trim())
+      return h('div', { style: { ...A.card, maxHeight: '42vh', overflowY: 'auto' } },
+        ...questions.map(q => {
+          const options = q.options || []
+          const value = Object.hasOwn(answers, q.id) ? answers[q.id] : ''
+          const select = (answer, custom = false) => {
+            setTyping(old => ({ ...old, [q.id]: custom }))
+            setAnswers(old => ({ ...old, [q.id]: answer }))
+          }
+          return h('fieldset', {
+            key: q.id, disabled: busy, style: { border: 0, padding: '4px 0 10px', minWidth: 0 },
+          },
+          h('legend', { style: { whiteSpace: 'pre-wrap', fontWeight: 600 } },
+            q.header && h('div', { style: A.meta }, q.header), q.question),
+          ...options.map((option, index) => h('label', {
+            key: index, style: { display: 'flex', gap: 6, padding: '4px 0', cursor: 'pointer' },
+          }, h('input', {
+            type: 'radio', name: id + '/' + q.id, checked: !typing[q.id] && value === option.label,
+            onChange: () => select(option.label),
+          }), h('span', null, option.label,
+            option.description && h('div', { style: A.secondaryText }, option.description)))),
+          (!options.length || q.isOther) && h('input', {
+            type: q.isSecret ? 'password' : 'text', autoComplete: 'off', style: S.input,
+            placeholder: runtimeT('input.text'), 'aria-label': q.question,
+            value: typing[q.id] ? value : '',
+            onChange: event => select(event.target.value, true),
+          }))
+        }),
+        h('button', {
+          type: 'button', disabled: busy || !ready, style: { ...A.button, opacity: busy || !ready ? 0.55 : 1 },
+          onClick: () => decide(id, 'answer', answers),
+        }, runtimeT('input.submit')))
     }
 
     function RemoteCodexGoalDock(props) {
@@ -1614,7 +1659,7 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       React.useEffect(() => {
-        if (!sessionId || !activeGoal) {
+        if (!sessionId || mapping?.sessionId !== sessionId) {
           setApprovals([])
           setApprovalBridge(null)
           setApprovalError('')
@@ -1640,7 +1685,7 @@ window.__ModuleLoader__.load({
           alive = false
           clearInterval(timer)
         }
-      }, [sessionId, activeGoal])
+      }, [sessionId, mapping?.sessionId, mapping?.threadId, activeGoal])
 
       const runAction = React.useCallback(async (action, payload) => {
         if (refreshTimer.current) {
@@ -1690,12 +1735,12 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
 
-      const decideApproval = React.useCallback((approvalId, decision) => {
+      const decideApproval = React.useCallback((approvalId, decision, answers) => {
         if (!sessionId || !approvalId || approvalBusyRef.current) return
         approvalBusyRef.current = true
         setApprovalBusy(approvalId)
         setApprovalError('')
-        api('POST', SESSION_APPROVALS_PATH, { sessionId, approvalId, decision })
+        api('POST', SESSION_APPROVALS_PATH, { sessionId, approvalId, decision, answers })
           .then((data) => {
             if (data && data.ok === false) {
               const error = new Error(data.error || '')
@@ -1721,7 +1766,6 @@ window.__ModuleLoader__.load({
       if (!sessionId || mapping?.sessionId !== sessionId) return null
       const controls = h(RemoteTurnControls, { ...mapping, key: sessionId + '/' + mapping.threadId })
       const snapshot = goal && GoalBar && remoteGoalSnapshot(goal, sessionId)
-      if (!snapshot) return controls
       const decisionLabel = (decision) => {
         const key = 'approval.decision.' + decision
         const label = runtimeT(key)
@@ -1734,6 +1778,9 @@ window.__ModuleLoader__.load({
       }
       const renderApproval = (approval) => {
         const kind = approval && approval.kind
+        if (kind === 'userInput') return h(RemoteQuestions, {
+          key: approval.id, approval, busy: Boolean(approvalBusy), decide: decideApproval,
+        })
         const title = kind === 'fileChange'
           ? runtimeT('approval.title.fileChange')
           : kind === 'permissions'
@@ -1791,7 +1838,7 @@ window.__ModuleLoader__.load({
         return null
       }
 
-      const goalElement = h(GoalBar, {
+      const goalElement = snapshot && h(GoalBar, {
         goal: snapshot,
         ...(snapshot.phase === 'active' ? { activation: 'armed' } : {}),
         onEdit: (objective) => runAction('edit', { objective }),

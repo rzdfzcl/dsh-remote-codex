@@ -4,7 +4,7 @@
 // it is the client the app-server talks to while a Goal turn waits on a human
 // decision.
 
-import { openThreadConnection } from './remote-projects.js'
+import { openThreadConnection, REQUEST_CLEARED } from './remote-projects.js'
 
 const RETRY_DELAY_MS = 5000
 const bridges = new Map()
@@ -110,6 +110,7 @@ function serializableApproval(record) {
     decisions: [...record.decisions.keys()],
     createdAt: record.createdAt,
   }
+  if (record.kind === 'userInput') return { ...base, questions: params.questions }
   if (record.kind === 'command') {
     return {
       ...base,
@@ -146,7 +147,7 @@ function scheduleRetry(bridge) {
   bridge.retryTimer = setTimeout(() => {
     bridge.retryTimer = null
     startBridgeConnection(bridge)
-  }, RETRY_DELAY_MS)
+  }, bridge.existingOnly ? 30000 : RETRY_DELAY_MS)
   bridge.retryTimer.unref?.()
 }
 
@@ -181,10 +182,19 @@ function startBridgeConnection(bridge) {
   void (async () => {
     let connection
     try {
-      connection = await openThreadConnection(bridge.target, bridge.threadId, {
+      connection = await bridge.connect(bridge.target, bridge.threadId, {
         clientName: 'dsh-remote-codex-approvals',
         onServerRequest: (message) => handleServerRequest(bridge, generation, message),
-        onNotification: () => {},
+        existingOnly: bridge.existingOnly,
+        onNotification: ({ method, params }) => {
+          if (bridge.generation !== generation || method !== 'serverRequest/resolved' ||
+              params?.threadId !== bridge.threadId) return
+          for (const [id, record] of bridge.pending) {
+            if (record.requestId === undefined || record.requestId !== params.requestId) continue
+            bridge.pending.delete(id)
+            record.resolve(REQUEST_CLEARED)
+          }
+        },
         onClose: () => markBridgeDisconnected(bridge, generation, 'The remote approval connection closed.'),
       })
       if (bridge.disposed || bridge.generation !== generation) {
@@ -228,6 +238,7 @@ function createPendingApproval(bridge, options) {
     bridge.pending.set(id, {
       id,
       kind: options.kind,
+      requestId: options.requestId,
       method: options.method,
       params: options.params || {},
       decisions: options.decisions,
@@ -260,6 +271,24 @@ async function handleServerRequest(bridge, generation, message) {
   }
   const method = typeof message.method === 'string' ? message.method : ''
   const params = message.params && typeof message.params === 'object' ? message.params : {}
+  if (params.threadId && params.threadId !== bridge.threadId) {
+    throw approvalError('APPROVAL_UNSUPPORTED', 'Unexpected Codex thread.')
+  }
+
+  if (method === 'item/tool/requestUserInput' || method === 'tool/requestUserInput') {
+    const questions = params.questions
+    if (!Array.isArray(questions) || !questions.length ||
+        questions.some(q => typeof q?.id !== 'string' || !q.id || typeof q.question !== 'string' ||
+          (q.header != null && typeof q.header !== 'string') ||
+          (q.options != null && (!Array.isArray(q.options) || q.options.some(o => typeof o?.label !== 'string' ||
+            (o.description != null && typeof o.description !== 'string'))))) ||
+        new Set(questions.map(q => q.id)).size !== questions.length) {
+      throw approvalError('APPROVAL_UNSUPPORTED', 'Invalid Codex user input request.')
+    }
+    return createPendingApproval(bridge, {
+      kind: 'userInput', method, params, decisions: new Map(), requestId: message.id,
+    })
+  }
 
   if (method === 'item/commandExecution/requestApproval') {
     return createPendingApproval(bridge, {
@@ -297,6 +326,7 @@ async function handleServerRequest(bridge, generation, message) {
 function disposeBridge(bridge, key) {
   if (!bridge || bridge.disposed) return
   bridge.disposed = true
+  clearTimeout(bridge.idleTimer)
   if (bridge.retryTimer) {
     clearTimeout(bridge.retryTimer)
     bridge.retryTimer = null
@@ -320,15 +350,16 @@ function disposeBridge(bridge, key) {
  * @param {object} target - remote SSH target (including the resolved password)
  * @param {string} threadId - remote Codex thread id
  */
-export function ensureApprovalBridge(sessionId, target, threadId) {
+export function ensureApprovalBridge(sessionId, target, threadId, existingOnly = false, connect = openThreadConnection) {
   const key = typeof sessionId === 'string' ? sessionId : ''
   const id = typeof threadId === 'string' ? threadId.trim() : ''
   if (!key || !id || !target) return
   const existing = bridges.get(key)
-  if (existing && !existing.disposed && existing.threadId === id) return
+  if (touchApprovalBridge(key, id, existingOnly)) return
   if (existing) disposeBridge(existing, key)
   const bridge = {
     sessionId: key,
+    existingOnly, connect,
     target,
     threadId: id,
     connection: null,
@@ -342,6 +373,7 @@ export function ensureApprovalBridge(sessionId, target, threadId) {
     retryTimer: null,
   }
   bridges.set(key, bridge)
+  touchApprovalBridge(key, id, existingOnly)
   startBridgeConnection(bridge)
 }
 
@@ -349,9 +381,17 @@ export function ensureApprovalBridge(sessionId, target, threadId) {
  * Whether this session already owns an approval bridge for the thread. Used to
  * avoid resolving the server password again on every UI poll.
  */
-export function hasApprovalBridge(sessionId, threadId) {
+export function touchApprovalBridge(sessionId, threadId, existingOnly = false) {
   const bridge = bridges.get(sessionId)
-  return Boolean(bridge && !bridge.disposed && bridge.threadId === threadId)
+  if (!bridge || bridge.disposed || bridge.threadId !== threadId) return false
+  // Only observe non-Goal sessions while the dock is open.
+  bridge.existingOnly = existingOnly
+  clearTimeout(bridge.idleTimer)
+  if (existingOnly) {
+    bridge.idleTimer = setTimeout(() => disposeBridge(bridge, sessionId), 60000)
+    bridge.idleTimer.unref?.()
+  }
+  return true
 }
 
 export function listApprovalRequests(sessionId) {
@@ -378,11 +418,24 @@ export function approvalBridgeStatus(sessionId) {
  * command/file-change use {decision}, permissions use {permissions, scope}.
  * @returns {boolean} true when the approval was found and resolved
  */
-export function decideApprovalRequest(sessionId, approvalId, decisionId) {
+export function decideApprovalRequest(sessionId, approvalId, decisionId, answers) {
   const bridge = bridges.get(sessionId)
   if (!bridge) throw approvalError('APPROVAL_NOT_FOUND', 'No approval bridge is active for this session.')
   const record = bridge.pending.get(approvalId)
   if (!record) throw approvalError('APPROVAL_NOT_FOUND', 'The approval request is no longer pending.')
+  if (record.kind === 'userInput') {
+    const entries = record.params.questions.map(q => {
+      const value = answers?.[q.id]
+      if (decisionId !== 'answer' || typeof value !== 'string' || !value.trim() ||
+          (q.options?.length && !q.isOther && !q.options.some(o => o.label === value))) {
+        throw approvalError('APPROVAL_INVALID_DECISION', 'Invalid or missing answer.')
+      }
+      return [q.id, { answers: [value] }]
+    })
+    bridge.pending.delete(approvalId)
+    record.resolve({ answers: Object.fromEntries(entries) })
+    return true
+  }
   if (!record.decisions.has(decisionId)) {
     throw approvalError('APPROVAL_INVALID_DECISION', `The decision "${decisionId}" is not available for this request.`)
   }

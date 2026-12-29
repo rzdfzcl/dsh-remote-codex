@@ -222,7 +222,7 @@ async function handleApi(ctx, state, url, method, bodyText) {
         if (!sessionId || !approvalId || !decision) {
           return jsonResponse(400, { ok: false, error: 'sessionId, approvalId and decision are required' })
         }
-        decideRemoteApproval(sessionId, approvalId, decision)
+        decideRemoteApproval(sessionId, approvalId, decision, body.answers)
         return jsonResponse(200, { ok: true })
       }
       return jsonResponse(405, { ok: false, error: 'method not allowed' })

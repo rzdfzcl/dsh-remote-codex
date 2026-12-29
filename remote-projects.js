@@ -13,6 +13,8 @@ import {
   sshForwardArguments,
 } from './remote-ssh.js'
 
+export const REQUEST_CLEARED = Symbol('server request cleared')
+
 const COMMAND_CACHE_TTL_MS = 5 * 60 * 1000
 const commandCache = new Map()
 const APP_SERVER_TIMEOUT_MS = 20000
@@ -470,7 +472,7 @@ function openCodexAppServerWebSocket(url, timeoutMs, options = {}) {
       Promise.resolve()
         .then(() => options.onServerRequest(message))
         .then((result) => {
-          if (ws.readyState !== 1) return
+          if (result === REQUEST_CLEARED || ws.readyState !== 1) return
           ws.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: result === undefined ? null : result }))
         })
         .catch((error) => {
@@ -882,6 +884,24 @@ function safeMessageContent(content) {
   })
 }
 
+// Read-only fallback for CLI streams and saved turns without a live RPC.
+export function questionText(item) {
+  if (!['request_user_input', 'request_user_input_async', 'requestUserInput',
+    'item/tool/requestUserInput', 'tool/requestUserInput'].includes(item?.name || item?.tool || item?.method || item?.type)) return ''
+  let args = item.arguments ?? item.params ?? item
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) } catch { return '' }
+  }
+  if (!Array.isArray(args?.questions)) return ''
+  return args.questions.map(q => {
+    const title = q?.question || q?.title
+    if (typeof title !== 'string') return ''
+    const options = Array.isArray(q.options) ? q.options : []
+    return [title, ...options.map(o => typeof o === 'string' ? o : o?.label)
+      .filter(label => typeof label === 'string').map(label => '- ' + label)].join('\n')
+  }).filter(Boolean).join('\n\n')
+}
+
 // Only the visible user/assistant messages are carried into DSH. Command,
 // file-change and reasoning items stay in Codex, matching the plugin's live
 // bridge, which also does not render Codex tool activity as DSH cards.
@@ -889,7 +909,11 @@ function visibleThreadItems(items) {
   const visible = []
   for (const item of Array.isArray(items) ? items : []) {
     if (!item || typeof item !== 'object') continue
-    if (item.type !== 'userMessage' && item.type !== 'agentMessage') continue
+    if (item.type !== 'userMessage' && item.type !== 'agentMessage') {
+      const text = questionText(item)
+      if (text) visible.push({ type: 'agentMessage', id: item.id, text })
+      continue
+    }
     const entry = {
       type: item.type,
       id: typeof item.id === 'string' ? item.id : '',

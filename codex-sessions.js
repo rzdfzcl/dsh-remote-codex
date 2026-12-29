@@ -12,7 +12,7 @@ import {
   approvalBridgeStatus,
   decideApprovalRequest,
   ensureApprovalBridge,
-  hasApprovalBridge,
+  touchApprovalBridge,
   listApprovalRequests,
 } from './codex-approvals.js'
 import { sharedThreadStore } from './codex-threads.js'
@@ -1403,8 +1403,7 @@ async function runRemoteGoalControl(ctx, rawConfig, sessionId, action, objective
 
 /**
  * Start (or reuse) the persistent remote app-server connection that receives
- * Codex approval requests for this session. The client polls this while the
- * remote Goal is active.
+ * Codex approvals and questions while the mapped session is visible.
  */
 export async function ensureRemoteApprovalBridge(ctx, rawConfig, sessionId) {
   const key = typeof sessionId === 'string' ? sessionId.trim() : ''
@@ -1413,12 +1412,12 @@ export async function ensureRemoteApprovalBridge(ctx, rawConfig, sessionId) {
   const entry = state.sessions[key]
   if (!entry || typeof entry.threadId !== 'string' || !entry.threadId) return
   if (typeof entry.serverId !== 'string' || !entry.serverId) return
-  if (hasApprovalBridge(key, entry.threadId)) return
-  if (!entry.remoteGoal || entry.remoteGoal.status !== 'active') return
+  const existingOnly = entry.remoteGoal?.status !== 'active'
+  if (touchApprovalBridge(key, entry.threadId, existingOnly)) return
   const server = findServer(ctx, entry.serverId, rawConfig)
   if (!server) return
   const target = await serverTargetFor(ctx, server)
-  ensureApprovalBridge(key, target, entry.threadId)
+  ensureApprovalBridge(key, target, entry.threadId, existingOnly)
 }
 
 /** Pending Codex approvals plus the state of the approval connection. */
@@ -1430,8 +1429,8 @@ export function listRemoteApprovals(sessionId) {
 }
 
 /** Forward one approval decision from DSH back to the remote app-server. */
-export function decideRemoteApproval(sessionId, approvalId, decision) {
-  return decideApprovalRequest(sessionId, approvalId, decision)
+export function decideRemoteApproval(sessionId, approvalId, decision, answers) {
+  return decideApprovalRequest(sessionId, approvalId, decision, answers)
 }
 
 function managedGoalMatchesState(goal, entry) {

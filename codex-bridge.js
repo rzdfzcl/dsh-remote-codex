@@ -6,6 +6,7 @@
 // Only the user/assistant text is exchanged through DSH's timeline.
 
 import { resolveRemoteTarget, discoverCodexCommand, resolveSessionCwd } from './remote-context.js'
+import { questionText } from './remote-projects.js'
 import { sharedThreadStore } from './codex-threads.js'
 import { runSshLines, cmdQuote, posixQuote } from './remote-ssh.js'
 import { getCodexModelCatalog, getActiveModelCatalog, findCatalogModel, FALLBACK_MODEL } from './remote-models.js'
@@ -335,8 +336,11 @@ export class RemoteCodexAdapter {
             if (sessionId) this.threads.set(sessionId, event.thread_id)
             continue
           }
-          if (event.type === 'item.updated' || event.type === 'item.completed') {
-            const item = event.item
+          const question = questionText(event.item || event)
+          if (question || event.type === 'item.updated' || event.type === 'item.completed') {
+            const item = question
+              ? { id: event.item?.id || event.id, type: 'agent_message', text: question }
+              : event.item
             if (!item || typeof item !== 'object') continue
             const kind = item.type
             if (kind !== 'agent_message' && kind !== 'reasoning') continue
