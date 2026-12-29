@@ -77,18 +77,30 @@ export async function* runAppTurn({
   signal?.throwIfAborted()
   if (active.has(sessionId)) throw new Error('Remote session is already busy.')
   const epoch = generation
-  const route = {}
-  active.set(sessionId, route)
-  let server = getServer(target, connect)
   const agent = ctx?.get?.('agents')?.get(sessionId)
   const inbox = agent?.inbox
   // Do not consume backlog from an earlier turn. Busy Enter defaults to
   // next-turn in DSH, while explicit steering uses next-step.
   const backlog = new Set((inbox?.nextTurn || []).map(m => m.id))
+  const skipped = new Set()
+  const eligible = m => m?.id && m.source?.kind === 'user' && !skipped.has(m.id)
+  const nextMessage = () => inbox.nextStep?.find(eligible) ||
+    inbox.nextTurn?.find(m => eligible(m) && !backlog.has(m.id))
+  const locate = id => {
+    for (const [target, rows] of [['next-step', inbox.nextStep], ['next-turn', inbox.nextTurn]]) {
+      const start = rows?.findIndex(m => m.id === id)
+      if (start >= 0) return { target, start }
+    }
+  }
+  const route = {}
+  active.set(sessionId, route)
+  let server = getServer(target, connect)
   let detachInbox, inboxTimer, checkInbox, steeringDisabled = false
   let idle, total, state, wake, stopped
   const queue = []
   const texts = new Map()
+  const phases = new Map()
+  const completedItems = new Set()
   const outputs = new Map()
   let turnDiff = ''
   let usage, confirmStop, released = false
@@ -235,7 +247,7 @@ export async function* runAppTurn({
       })
       // Some DSH hosts isolate session/event listeners by agent scope.
       inboxTimer = setInterval(() => {
-        if (inbox.nextStep?.length || inbox.nextTurn?.some(m => !backlog.has(m.id))) checkInbox()
+        if (!steeringDisabled && nextMessage()) checkInbox()
       }, 300)
       inboxTimer.unref?.()
       checkInbox()
@@ -254,23 +266,31 @@ export async function* runAppTurn({
       if (event.checkInbox) {
         event.consumed()
         if (steeringDisabled) continue
-        const step = inbox.nextStep?.find(m => m.source?.kind === 'user')
-        const message = step || inbox.nextTurn?.find(m => m.source?.kind === 'user' && !backlog.has(m.id))
-        if (!message?.id || !Array.isArray(message.content)) continue
-        const targetQueue = step ? 'next-step' : 'next-turn'
-        const index = () => (step ? inbox.nextStep : inbox.nextTurn).findIndex(m => m.id === message.id)
+        const message = nextMessage()
+        if (!message) continue
+        // A failed attachment must not block later text or be prepared on every poll.
+        skipped.add(message.id)
         const input = []
         try {
+          if (!Array.isArray(message.content)) continue
           const images = message.content.filter(part => part.type === 'image')
           if (images.length && (!prepareSteerImages || images.some(p => !p.attachment || p.offloaded))) continue
           if (message.content.some(p => !['text', 'image'].includes(p.type))) continue
           const prepared = images.length ? await prepareSteerImages(images.map(p => p.attachment)) : []
+          if (prepared.length !== images.length) continue
           let i = 0
           for (const part of message.content) {
             if (part.type === 'image') input.push(prepared[i++])
             else if (part.text?.trim()) input.push({ type: 'text', text: part.text })
           }
-          if (!input.length || stopped || index() < 0) continue
+        } catch (error) {
+          ctx.logger?.warn?.('remote-codex: attachment preparation failed: ' + error.message)
+          continue
+        } finally {
+          if (nextMessage()) checkInbox()
+        }
+        if (!input.length || stopped || !locate(message.id)) continue
+        try {
           await route.request('turn/steer', { threadId, expectedTurnId: route.id, input })
         } catch (error) {
           // Do not automatically retry an ambiguous acknowledgement.
@@ -278,16 +298,16 @@ export async function* runAppTurn({
           ctx.logger?.warn?.('remote-codex: steering failed: ' + error.message)
           continue
         }
-        const start = index()
-        if (start >= 0 && !released) {
+        // A queued message can move to next-step while the RPC is in flight.
+        const position = locate(message.id)
+        if (position && !released) {
+          // Cancel only the local delivery. An ordinary claim is restored on
+          // interruption because this remote turn has no new DSH step/start.
           agent.session.append('agent/inbox/spliced', {
-            target: targetQueue, start, removedCount: 1, inserted: [],
+            ...position, removedCount: 1, inserted: [], outcome: 'canceled',
           })
           agent.session.append('user/message', message, { surfaceOp: 'append' })
           resetIdle()
-          if (inbox.nextStep?.length || inbox.nextTurn?.some(m => !backlog.has(m.id))) {
-            checkInbox()
-          }
         }
         continue
       }
@@ -321,6 +341,16 @@ export async function* runAppTurn({
       const { method, params: p } = event
       if ((p.turnId || p.turn?.id) !== route.id || (p.turn?.id && p.turn.id !== route.id)) continue
       resetIdle()
+      // Some servers only send a full item list in the terminal snapshot.
+      // Feed missing completions through the same ordered path as live events.
+      if (method === 'turn/completed' && p.turn.items?.length) {
+        const missing = p.turn.items.filter(item => item.status !== 'inProgress' && !completedItems.has(item.id))
+        if (missing.length) {
+          queue.unshift(...missing.map(item => ({ method: 'item/completed', params: { turnId: route.id, item } })),
+            { method, params: { ...p, turn: { ...p.turn, items: [] } } })
+          continue
+        }
+      }
       if (activity && method === 'turn/diff/updated') {
         const diff = String(p.diff || '')
         turnDiff = diff.length > 100000 ? diff.slice(0, 100000) + '\n…' : diff
@@ -330,6 +360,8 @@ export async function* runAppTurn({
         if (last) usage = { input_tokens: last.inputTokens, output_tokens: last.outputTokens, cached_input_tokens: last.cachedInputTokens }
       }
       if (method === 'item/started' || method === 'item/completed') {
+        if (p.item.phase) phases.set(p.item.id, p.item.phase === 'finalAnswer' ? 'final_answer' : p.item.phase)
+        if (method === 'item/completed' && p.item.status !== 'inProgress') completedItems.add(p.item.id)
         activity?.itemEvent(p.item, method === 'item/completed' && p.item.status !== 'inProgress', outputs.get(p.item.id))
         if (method === 'item/completed') outputs.delete(p.item.id)
       }
@@ -339,21 +371,25 @@ export async function* runAppTurn({
       if (method === 'item/agentMessage/delta' || method === 'item/reasoning/summaryTextDelta') {
         const text = (texts.get(p.itemId) || '') + p.delta
         texts.set(p.itemId, text)
-        yield { type: 'item.updated', item: { id: p.itemId, type: method.includes('reasoning') ? 'reasoning' : 'agent_message', text } }
+        const item = { id: p.itemId, type: method.includes('reasoning') ? 'reasoning' : 'agent_message', text }
+        if (!activity?.stage?.({ ...item, phase: phases.get(p.itemId) }, false)) {
+          yield { type: 'item.updated', item }
+        }
       }
       if (method === 'item/completed' && ['agentMessage', 'reasoning'].includes(p.item.type)) {
         const { id, type, summary } = p.item
-        const text = type === 'reasoning' ? summary?.join('\n') : p.item.text
-        if (text && !texts.get(id)?.startsWith(text)) {
+        const text = (type === 'reasoning' ? summary?.join('\n') : p.item.text) || texts.get(id)
+        const item = { id, type: type === 'reasoning' ? type : 'agent_message', text }
+        const staged = text && activity?.stage?.({ ...item, phase: phases.get(id) }, true)
+        if (text && (!texts.get(id)?.startsWith(text) || phases.get(id) === 'final_answer')) {
           texts.set(id, text)
-          yield { type: 'item.completed', item: { id, type: type === 'reasoning' ? type : 'agent_message', text } }
+          if (!staged) yield { type: 'item.completed', item }
         }
       }
       if (method === 'turn/completed') {
         state.status = p.turn.status
-        for (const item of p.turn.items || []) {
-          if (item.status !== 'inProgress') activity?.itemEvent(item, true, outputs.get(item.id))
-        }
+        const reply = activity?.takeReply?.()
+        if (reply?.text) yield { type: 'item.completed', item: reply }
         if (state.status === 'completed') {
           await onComplete(threadId, route.id)
           yield { type: 'turn.completed', usage }

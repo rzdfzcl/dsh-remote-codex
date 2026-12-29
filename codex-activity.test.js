@@ -100,3 +100,23 @@ test('CLI command events project to the same native terminal node', () => {
   assert.equal(roots[0].name, 'bash')
   assert.match(roots[0].content[0].text, /repo/)
 })
+
+test('native progress nodes use their own sequence and preserve the complete shell command on expansion', () => {
+  const location = { kind: 'step', turn: { turn: 1 }, step: { step: 2 } }
+  const records = []
+  const a = activityRecorder({ isWindows: true }, data => records.push(data))
+  a.stage({ type: 'agent_message', phase: 'commentary', id: 'x', text: 'Checking' }, true)
+  const command = '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command git status'
+  a.itemEvent({ id: 'tool', type: 'commandExecution', command }, false)
+  a.itemEvent({ id: 'tool', type: 'commandExecution', exitCode: 0 }, true)
+  const event = { data: records[0], seq: 9, time: 10, ignorable: true }
+  const match = { event, location }
+  const { id } = definition.match['plugin:remote-codex/activity'](event)
+  const node = definition.buildViewNode({ id, key: id, matches: [match], start: match, state: event })
+  assert.equal(node.kind, 'assistant-step')
+  assert.equal(node.anchorSeq, 9)
+  assert.deepEqual(node.data.blocks, [{ kind: 'text', text: 'Checking' }])
+  const [root] = project(records.slice(1))
+  assert.equal(root.args.text('description'), 'git status')
+  assert.equal(root.args.text('command'), command)
+})

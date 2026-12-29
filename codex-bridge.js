@@ -391,6 +391,13 @@ export class RemoteCodexAdapter {
           })) {
             let event
             try { event = JSON.parse(line) } catch { continue }
+            if (event?.item?.type === 'agent_message' || event?.item?.type === 'reasoning') {
+              if (activity?.stage(event.item, event.type === 'item.completed')) continue
+            }
+            if (event?.type === 'turn.completed') {
+              const reply = activity?.takeReply()
+              if (reply) yield { type: 'item.completed', item: reply }
+            }
             cliActivity(activity, event)
             yield event
           }

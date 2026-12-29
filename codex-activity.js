@@ -85,13 +85,20 @@ function fileCard(change) {
   return { name: kind === 'add' ? 'write' : 'edit', args, meta: { path, diffs } }
 }
 
+function commandTitle(command) {
+  const line = command.trim().replace(/^(?:"[^"]*\\(?:powershell|pwsh)\.exe"|(?:powershell|pwsh)(?:\.exe)?)\s+(?:-\w+\s+)*-(?:Command|c)\s+/i, '')
+    .replace(/^\S*\/(?:ba|z)?sh\s+-[lc]+\s+/, '').split(/\r?\n/)[0]
+  return line.length > 72 ? line.slice(0, 71) + '…' : line || 'Codex'
+}
+
 function cards(item, target, output) {
   switch (item.type) {
     case 'commandExecution': {
+      if (typeof item.command !== 'string') return []
       const cwd = item.cwd || target.remotePath || ''
       const code = Number.isInteger(item.exitCode) ? item.exitCode : null
       return [{ name: target.isWindows ? 'pwsh' : 'bash',
-        args: { command: item.command, description: 'Codex · ' + item.command, workdir: cwd },
+        args: { command: item.command, description: commandTitle(item.command), workdir: cwd },
         meta: { cwd }, output: (item.aggregatedOutput ?? output).slice(-4000) + '\n[exit code: ' + code + ']' }]
     }
     case 'fileChange': return (item.changes || []).filter(c => c.path).map(fileCard)
@@ -118,12 +125,49 @@ export function activityRecorder(target, append) {
       console.warn('remote-codex: session activity unavailable', error.message)
     }
   }
+  // DSH anchors a model step at its first visible token. Keep progress
+  // outside that step so subsequent text cannot jump above older tools.
+  const projected = new Set()
+  let waiting
+  function flushProgress() {
+    if (!waiting || disabled) return
+    const { id, type, text } = waiting
+    write({ progress: type === 'reasoning' ? 'reasoning' : 'text', text })
+    if (!disabled) {
+      projected.add(id)
+      waiting = undefined
+    }
+  }
+  function stage(item, complete) {
+    if (disabled || !item.id) return false
+    if (projected.has(item.id)) return true
+    if (waiting && waiting.id !== item.id) flushProgress()
+    if (disabled || item.phase === 'final_answer') {
+      if (waiting?.id === item.id) waiting = undefined
+      return false
+    }
+    // Older servers omit phase. Keep the last message until a following
+    // item proves it is progress, or turn completion makes it the reply.
+    if (item.text) waiting = item
+    if (complete && (item.phase === 'commentary' || item.type === 'reasoning')) flushProgress()
+    return !disabled
+  }
+  function takeReply() {
+    const item = waiting
+    waiting = undefined
+    return item
+  }
   function itemEvent(item, complete, output = '') {
     if (!item?.id || disabled) return
+    if (item.type === 'commandExecution' && !item.command) {
+      const running = pending.get(JSON.stringify([prefix, item.id, null]))
+      if (running) item = { ...item, command: running.args.command, cwd: running.args.workdir }
+    }
     const failed = ['failed', 'declined', 'interrupted', 'cancelled'].includes(item.status) || item.success === false
     for (const card of cards(item, target, output)) {
       const callId = JSON.stringify([prefix, item.id, card.args.file_path])
       if (done.has(callId) || (!complete && pending.has(callId))) continue
+      if (!pending.has(callId)) flushProgress()
       const data = { callId, start: !pending.has(callId), name: card.name, args: card.args }
       if (complete) {
         done.add(callId)
@@ -135,6 +179,7 @@ export function activityRecorder(target, append) {
     }
   }
   function finish(diff, status) {
+    flushProgress()
     for (const data of pending.values()) {
       write({ ...data, start: false, result: { output: 'Codex: ' + status + ' (missing tool result)', isError: true } })
     }
@@ -148,5 +193,5 @@ export function activityRecorder(target, append) {
         changes: [{ path: path || 'Codex diff', diff: chunk }] }, true)
     }
   }
-  return { itemEvent, finish }
+  return { itemEvent, stage, takeReply, finish }
 }

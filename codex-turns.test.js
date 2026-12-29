@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runAppTurn, closeTurnConnections, turnSnapshot } from './codex-turns.js'
+import { activityRecorder } from './codex-activity.js'
 import { listApprovalRequests, decideApprovalRequest } from './codex-approvals.js'
 
 function fixture(t, start, extra = {}) {
@@ -345,3 +346,76 @@ for (const events of [true, false]) {
     assert.equal(listener, null)
   })
 }
+
+for (const phased of [true, false]) {
+  test('progress stays between commands and only the final answer enters the assistant stream, phase=' + phased, async t => {
+    const timeline = []
+    const activity = activityRecorder({}, data => timeline.push(data.progress ? data.text :
+      data.result ? data.result.output.split('\n')[0] : data.args.command))
+    const { run } = fixture(t, ({ send, done }) => {
+      function message(id, text, phase) {
+        const item = { type: 'agentMessage', id, ...(phased ? { phase } : {}) }
+        send('item/started', { item })
+        send('item/agentMessage/delta', { itemId: id, delta: text })
+        send('item/completed', { item: { ...item, text } })
+      }
+      function command(id) {
+        const item = { type: 'commandExecution', id, command: id }
+        send('item/started', { item })
+        send('item/completed', { item: { ...item, aggregatedOutput: id + ' output', exitCode: 0 } })
+      }
+      message('m1', 'checking', 'commentary')
+      command('first')
+      message('m2', 'testing', 'commentary')
+      command('second')
+      message('m2', 'testing', 'commentary')
+      message('m3', 'finished', 'final_answer')
+      done()
+    }, { activity })
+    const events = await run()
+    assert.deepEqual(timeline, ['checking', 'first', 'first output', 'testing', 'second', 'second output'])
+    assert.deepEqual([...new Set(events.filter(e => e.item).map(e => e.item.text))], ['finished'])
+    if (phased) assert.equal(events[0].type, 'item.updated')
+  })
+}
+
+test('a failed attachment does not block later steering and a moved message is retired once', async t => {
+  const bad = { id: 'bad', source: { kind: 'user' }, content: [{ type: 'image', attachment: 'bad' }] }
+  const good = { id: 'good', source: { kind: 'user' }, content: [{ type: 'text', text: 'now' }] }
+  const inbox = { nextStep: [bad, good], nextTurn: [] }
+  const recorded = []
+  let finish
+  const session = { append(type, data) {
+    if (type === 'agent/inbox/spliced') {
+      assert.deepEqual(data, { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' })
+      inbox.nextTurn.splice(data.start, data.removedCount)
+    } else recorded.push(data.id)
+  } }
+  const { run, calls } = fixture(t, ({ done }) => { finish = done }, {
+    ctx: { get: () => new Map([['s', { session, inbox }]]) },
+    prepareSteerImages: async () => { throw new Error('attachment unavailable') },
+    idleMs: 1000,
+    onSteer() { inbox.nextTurn.push(inbox.nextStep.pop()); finish() },
+  })
+  await run()
+  assert.equal(calls.filter(c => c.method === 'turn/steer').length, 1)
+  assert.deepEqual(inbox.nextStep, [bad])
+  assert.deepEqual(inbox.nextTurn, [])
+  assert.deepEqual(recorded, ['good'])
+})
+
+test('a terminal snapshot alone recovers interleaved progress, command and answer', async t => {
+  const timeline = []
+  const activity = activityRecorder({}, data => timeline.push(data.text || data.name))
+  const { run } = fixture(t, ({ send }) => {
+    send('turn/completed', { turn: { id: 't', status: 'completed', items: [
+      { type: 'agentMessage', id: 'a', text: 'checking' },
+      { type: 'commandExecution', id: 'cmd', command: 'pwd', exitCode: 0 },
+      { type: 'agentMessage', id: 'b', text: 'done' },
+    ] } })
+  }, { activity })
+  const events = await run()
+  assert.deepEqual(timeline, ['checking', 'bash'])
+  assert.equal(events[0].item.text, 'done')
+  assert.equal(events.at(-1).type, 'turn.completed')
+})
