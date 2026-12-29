@@ -917,41 +917,23 @@ window.__ModuleLoader__.load({
     function quotaIconDeclarations(quota, now = Date.now()) {
       const { primary, secondary } = quotaHalves(quota, now)
       if (primary == null && secondary == null) return ''
-      const clamp = (value) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
-      const primaryEnd = (180 * clamp(primary) / 100).toFixed(2)
-      const secondaryEnd = (180 + 180 * clamp(secondary) / 100).toFixed(2)
-      const ring = 'conic-gradient(from 270deg, '
-        + 'var(--dsw-alias-label-primary) 0deg ' + primaryEnd + 'deg, '
-        + 'var(--dsw-alias-border-l3) ' + primaryEnd + 'deg 180deg, '
-        + 'var(--dsw-alias-label-tertiary) 180deg ' + secondaryEnd + 'deg, '
-        + 'var(--dsw-alias-border-l3) ' + secondaryEnd + 'deg 360deg)'
-      const usedUp = (primary == null || primary <= 0) && (secondary == null || secondary <= 0)
-      if (usedUp) {
-        return 'content: "!"; order: 1; flex: none; width: 40px; height: 40px;'
-          + ' display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;'
-          + ' border: 1.5px solid var(--dsw-alias-border-l3); border-radius: 50%; background: transparent;'
-          + ' color: var(--dsw-alias-label-tertiary); font-size: 22px; font-weight: 500; line-height: 1;'
-      }
-      const primaryLow = primary != null && primary <= 10
-      const secondaryLow = secondary != null && secondary <= 10
-      const dot = (primaryLow
-        ? 'radial-gradient(circle at 12.5% 50%, var(--dsw-alias-state-error-primary, #c44) 0 2.5px, transparent 2.8px), '
-        : '')
-        + (secondaryLow
-          ? 'radial-gradient(circle at 87.5% 50%, var(--dsw-alias-state-error-primary, #c44) 0 2.5px, transparent 2.8px), '
-          : '')
-      const center = 'radial-gradient(circle at 50% 50%, var(--dsw-alias-label-secondary) 0 7.4px, transparent 7.7px), '
+      const ring = 'linear-gradient(var(--dsw-alias-label-caption), var(--dsw-alias-label-caption))'
+      const anyUsedUp = (primary != null && primary <= 0) || (secondary != null && secondary <= 0)
+      const center = 'radial-gradient(circle at 50% 50%, '
+        + (anyUsedUp ? 'var(--dsw-alias-label-tertiary)' : 'var(--dsw-alias-label-secondary)')
+        + ' 0 10.4px, transparent 10.7px), '
+      const centerShape = anyUsedUp
+        ? '<path fill="white" d="M7.4 4.6h1.2l-.15 4.1h-.9z"/><circle cx="8" cy="10.4" r="0.8" fill="white"/>'
+        : '<path fill="white" d="M8 5.4L10.6 8L8 10.6L5.4 8Z"/>'
       const maskSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
-        + '<path fill="white" fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 1 0 8 1Zm0 2a5 5 0 1 1 0 10A5 5 0 1 1 8 3Z"/>'
-        + '<path fill="white" d="M8 5.4L10.6 8L8 10.6L5.4 8Z"/>'
-        + (primaryLow ? '<circle cx="2" cy="8" r="1" fill="white"/>' : '')
-        + (secondaryLow ? '<circle cx="14" cy="8" r="1" fill="white"/>' : '')
+        + '<path fill="white" fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 1 0 8 1Zm0 1a6 6 0 1 1 0 12A6 6 0 1 1 8 2Z"/>'
+        + centerShape
         + '</svg>'
       const mask = 'url("data:image/svg+xml,' + encodeURIComponent(maskSvg) + '")'
-      return 'content: ""; order: 1; flex: none; width: 40px; height: 40px;'
-        + ' background: ' + dot + center + ring + ';'
-        + ' -webkit-mask: ' + mask + ' center / 40px 40px no-repeat;'
-        + ' mask: ' + mask + ' center / 40px 40px no-repeat;'
+      return 'content: ""; order: 1; flex: none; width: 36px; height: 36px;'
+        + ' background: ' + center + ring + ';'
+        + ' -webkit-mask: ' + mask + ' center / 36px 36px no-repeat;'
+        + ' mask: ' + mask + ' center / 36px 36px no-repeat;'
     }
 
     function accountQuotaCss(server, quota) {
@@ -982,7 +964,7 @@ window.__ModuleLoader__.load({
         paddingRight = parseFloat(getComputedStyle(button).paddingRight) || 0
       } catch {}
       const right = rect.right - paddingRight
-      return event.clientX >= right - 40 && event.clientX <= right
+      return event.clientX >= right - 36 && event.clientX <= right
     }
 
     function workspaceViewStorageKey() {
