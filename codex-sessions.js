@@ -8,6 +8,13 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import {
+  approvalBridgeStatus,
+  decideApprovalRequest,
+  ensureApprovalBridge,
+  hasApprovalBridge,
+  listApprovalRequests,
+} from './codex-approvals.js'
 import { sharedThreadStore } from './codex-threads.js'
 import {
   controlCodexThreadGoal,
@@ -163,7 +170,7 @@ function roundReason(round, lastOfTurn) {
  * forward to Codex as a user prompt.
  */
 function turnToRounds(turn) {
-  if (!turn || !TERMINAL_TURN_STATUSES.has(turn.status)) return []
+  if (!isCompletedRemoteTurn(turn)) return []
   const rounds = []
   let current
   const finish = () => {
@@ -204,6 +211,19 @@ function turnToRounds(turn) {
     result.reason = roundReason(result, last)
     return result
   })
+}
+
+/**
+ * A separate app-server reader can describe an in-progress turn as
+ * "interrupted" because its rollout has no completion yet. Only treat an
+ * interrupted turn as finished once it has a completion timestamp; otherwise a
+ * sync during an active goal round would mark that turn as known and skip its
+ * eventual messages.
+ */
+function isCompletedRemoteTurn(turn) {
+  if (!turn || !TERMINAL_TURN_STATUSES.has(turn.status)) return false
+  if (turn.status === 'interrupted' && !(Number(turn.completedAt) > 0)) return false
+  return true
 }
 
 function collectTurnRounds(turn) {
@@ -952,7 +972,7 @@ async function importNewThread(ctx, server, thread, marker, workspace, threads) 
   const rounds = []
   const knownTurnIds = []
   for (const turn of Array.isArray(thread.turns) ? thread.turns : []) {
-    if (!TERMINAL_TURN_STATUSES.has(turn.status)) continue
+    if (!isCompletedRemoteTurn(turn)) continue
     const turnRounds = collectTurnRounds(turn)
     rounds.push(...turnRounds)
     knownTurnIds.push(turn.id)
@@ -1049,7 +1069,7 @@ async function syncMappedSession(ctx, server, mapped, detail, state, threads, re
   for (const turn of Array.isArray(detail.turns) ? detail.turns : []) {
     const turnId = remoteTurnId(turn)
     if (!turnId || known.has(turnId)) continue
-    if (!TERMINAL_TURN_STATUSES.has(turn.status)) continue
+    if (!isCompletedRemoteTurn(turn)) continue
     const rounds = collectTurnRounds(turn)
     if (rounds.length === 0) {
       newlyKnown.push(turnId)
@@ -1342,6 +1362,39 @@ async function runRemoteGoalControl(ctx, rawConfig, sessionId, action, objective
     writeSyncState(latest)
   }
   return goal
+}
+
+/**
+ * Start (or reuse) the persistent remote app-server connection that receives
+ * Codex approval requests for this session. The client polls this while the
+ * remote Goal is active.
+ */
+export async function ensureRemoteApprovalBridge(ctx, rawConfig, sessionId) {
+  const key = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!key) return
+  const state = readSyncState()
+  const entry = state.sessions[key]
+  if (!entry || typeof entry.threadId !== 'string' || !entry.threadId) return
+  if (typeof entry.serverId !== 'string' || !entry.serverId) return
+  if (hasApprovalBridge(key, entry.threadId)) return
+  if (!entry.remoteGoal || entry.remoteGoal.status !== 'active') return
+  const server = findServer(ctx, entry.serverId, rawConfig)
+  if (!server) return
+  const target = await serverTargetFor(ctx, server)
+  ensureApprovalBridge(key, target, entry.threadId)
+}
+
+/** Pending Codex approvals plus the state of the approval connection. */
+export function listRemoteApprovals(sessionId) {
+  return {
+    approvals: listApprovalRequests(sessionId),
+    bridge: approvalBridgeStatus(sessionId),
+  }
+}
+
+/** Forward one approval decision from DSH back to the remote app-server. */
+export function decideRemoteApproval(sessionId, approvalId, decision) {
+  return decideApprovalRequest(sessionId, approvalId, decision)
 }
 
 function managedGoalMatchesState(goal, entry) {

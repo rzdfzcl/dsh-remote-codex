@@ -427,7 +427,7 @@ async function ensurePersistentCodexAppServer(target) {
   throw new Error(output || String(result.stderr || '').trim() || 'Could not start the remote Codex app-server.')
 }
 
-function openCodexAppServerWebSocket(url, timeoutMs) {
+function openCodexAppServerWebSocket(url, timeoutMs, options = {}) {
   if (typeof WebSocket !== 'function') {
     return Promise.reject(new Error('This DSH runtime does not provide a WebSocket client.'))
   }
@@ -460,7 +460,33 @@ function openCodexAppServerWebSocket(url, timeoutMs) {
   ws.addEventListener('message', (event) => {
     let message
     try { message = JSON.parse(String(event.data)) } catch { return }
-    if (!message || message.id === undefined || !pending.has(message.id)) return
+    if (!message) return
+    if (typeof message.method === 'string') {
+      if (message.id === undefined) {
+        try { options.onNotification?.(message) } catch {}
+        return
+      }
+      if (typeof options.onServerRequest !== 'function') return
+      Promise.resolve()
+        .then(() => options.onServerRequest(message))
+        .then((result) => {
+          if (ws.readyState !== 1) return
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: result === undefined ? null : result }))
+        })
+        .catch((error) => {
+          if (ws.readyState !== 1) return
+          ws.send(JSON.stringify({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: Number.isInteger(error?.code) ? error.code : -32603,
+              message: String(error?.message || error),
+            },
+          }))
+        })
+      return
+    }
+    if (message.id === undefined || !pending.has(message.id)) return
     const waiter = pending.get(message.id)
     pending.delete(message.id)
     clearTimeout(waiter.timer)
@@ -469,6 +495,7 @@ function openCodexAppServerWebSocket(url, timeoutMs) {
   })
   ws.addEventListener('close', (event) => {
     rejectPending(new Error(String(event?.reason || 'Codex app-server connection closed.')))
+    try { options.onClose?.(event) } catch {}
   })
   ws.addEventListener('error', () => {
     rejectPending(new Error('Codex app-server WebSocket connection failed.'))
@@ -502,11 +529,13 @@ function openCodexAppServerWebSocket(url, timeoutMs) {
 }
 
 /**
- * Talk to the remote persistent app-server through an SSH loopback tunnel.
- * Every call owns its tunnel and WebSocket; the remote app-server keeps
- * running between calls.
+ * Open a long-lived app-server connection through an SSH loopback tunnel.
+ * Unlike withCodexAppServerWebSocket, the caller owns the returned handle and
+ * must close it. Server requests (for example command approvals) are delivered
+ * to options.onServerRequest and their resolved value is sent back as the
+ * JSON-RPC result.
  */
-async function withCodexAppServerWebSocket(target, work, options = {}) {
+export async function openCodexAppServerConnection(target, options = {}) {
   const { port } = await ensurePersistentCodexAppServer(target)
   const localPort = await findFreeLocalPort()
   const auth = await createSshAuth(target)
@@ -520,27 +549,68 @@ async function withCodexAppServerWebSocket(target, work, options = {}) {
     stderr = (stderr + chunk.toString('utf8')).slice(-2000)
   })
   let client
+  let cleanupPromise
+  let closeNotified = false
+  const cleanup = () => {
+    if (!cleanupPromise) {
+      cleanupPromise = (async () => {
+        try { if (client) client.close() } catch {}
+        try { tunnel.kill() } catch {}
+        try { await auth.cleanup() } catch {}
+      })()
+    }
+    return cleanupPromise
+  }
+  const notifyClosed = (event) => {
+    if (closeNotified) return
+    closeNotified = true
+    void cleanup()
+    try { options.onClose?.(event) } catch {}
+  }
   try {
     await waitForLocalPort(localPort, Number(options.tunnelTimeoutMs) > 0 ? Number(options.tunnelTimeoutMs) : 20000)
     client = await openCodexAppServerWebSocket(
       `ws://127.0.0.1:${localPort}`,
       Number(options.connectTimeoutMs) > 0 ? Number(options.connectTimeoutMs) : 10000,
+      {
+        onServerRequest: options.onServerRequest,
+        onNotification: options.onNotification,
+        onClose: (event) => notifyClosed(event),
+      },
     )
     await client.request('initialize', {
-      clientInfo: { name: 'dsh-remote-codex', version: '1.0.0' },
+      clientInfo: { name: options.clientName || 'dsh-remote-codex', version: '1.0.0' },
       capabilities: { experimentalApi: true },
     })
     client.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'initialized' }))
-    return await work(client.request)
+    return {
+      request: client.request,
+      ws: client.ws,
+      close: async () => {
+        notifyClosed({})
+        await cleanup()
+      },
+    }
   } catch (error) {
     if (error && !error.code && stderr.trim()) {
       error.message = `${error.message} (${stderr.trim().slice(-400)})`
     }
+    await cleanup()
     throw error
+  }
+}
+
+/**
+ * Talk to the remote persistent app-server through an SSH loopback tunnel.
+ * Every call owns its tunnel and WebSocket; the remote app-server keeps
+ * running between calls.
+ */
+async function withCodexAppServerWebSocket(target, work, options = {}) {
+  const connection = await openCodexAppServerConnection(target, options)
+  try {
+    return await work(connection.request)
   } finally {
-    try { if (client) client.close() } catch {}
-    try { tunnel.kill() } catch {}
-    await auth.cleanup()
+    await connection.close()
   }
 }
 

@@ -15,7 +15,14 @@ import {
 } from './server-config.js'
 import { resolveDefaultRemoteTarget } from './remote-context.js'
 import { getCodexModelCatalog } from './remote-models.js'
-import { controlRemoteGoal, readRemoteGoalForSession, syncCodexSessions } from './codex-sessions.js'
+import {
+  controlRemoteGoal,
+  decideRemoteApproval,
+  ensureRemoteApprovalBridge,
+  listRemoteApprovals,
+  readRemoteGoalForSession,
+  syncCodexSessions,
+} from './codex-sessions.js'
 import {
   addLocalProject,
   checkLocalProject,
@@ -169,6 +176,44 @@ async function handleApi(ctx, state, url, method, bodyText) {
       }
       return jsonResponse(405, { ok: false, error: 'method not allowed' })
     }
+    if (pathname === '/dsh-remote-codex/session-approvals') {
+      if (method === 'GET') {
+        const sessionId = String(parsed.searchParams.get('sessionId') || '').trim()
+        if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
+        let ensureError = ''
+        try {
+          await ensureRemoteApprovalBridge(ctx, state.rawConfig, sessionId)
+        } catch (error) {
+          ensureError = String(error?.message || error)
+        }
+        const snapshot = listRemoteApprovals(sessionId)
+        if (ensureError && !snapshot.bridge.error) {
+          snapshot.bridge = {
+            ...snapshot.bridge,
+            error: ensureError,
+            errorCode: 'APPROVAL_BRIDGE_FAILED',
+          }
+        }
+        return jsonResponse(200, {
+          ok: true,
+          approvals: snapshot.approvals,
+          bridge: snapshot.bridge,
+        })
+      }
+      if (method === 'POST') {
+        const body = parseBody(bodyText)
+        if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+        const approvalId = typeof body.approvalId === 'string' ? body.approvalId.trim() : ''
+        const decision = typeof body.decision === 'string' ? body.decision.trim() : ''
+        if (!sessionId || !approvalId || !decision) {
+          return jsonResponse(400, { ok: false, error: 'sessionId, approvalId and decision are required' })
+        }
+        decideRemoteApproval(sessionId, approvalId, decision)
+        return jsonResponse(200, { ok: true })
+      }
+      return jsonResponse(405, { ok: false, error: 'method not allowed' })
+    }
     if (pathname === '/dsh-remote-codex/test') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
       const body = parseBody(bodyText)
@@ -261,6 +306,7 @@ export function registerServerApi(ctx, rawConfig) {
     '/dsh-remote-codex/sync',
     '/dsh-remote-codex/sessions/sync',
     '/dsh-remote-codex/session-goal',
+    '/dsh-remote-codex/session-approvals',
     '/dsh-remote-codex/test',
     '/dsh-remote-codex/local-project/check',
     '/dsh-remote-codex/local-project',

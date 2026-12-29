@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({
     const SYNC_PATH = '/dsh-remote-codex/sync'
     const SESSIONS_SYNC_PATH = '/dsh-remote-codex/sessions/sync'
     const SESSION_GOAL_PATH = '/dsh-remote-codex/session-goal'
+    const SESSION_APPROVALS_PATH = '/dsh-remote-codex/session-approvals'
     const TEST_PATH = '/dsh-remote-codex/test'
     const LOCAL_PROJECT_CHECK_PATH = '/dsh-remote-codex/local-project/check'
     const LOCAL_PROJECT_PATH = '/dsh-remote-codex/local-project'
@@ -79,7 +80,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       title: 'Codex 服务器',
-      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，项目的源文件夹会作为该工作区的目录，在 DSH 中编辑工作区的名称或源文件夹会写回远程 Codex 项目，侧栏工作区树显示 服务器 → Codex 项目 → 会话。服务器菜单的“刷新项目工作区”刷新项目工作区；项目工作区的右键菜单提供“刷新会话”，导入 Codex 项目目录下的交互式会话并同步远程新增的可见消息；在 DSH 中继续对话会回写到同一个 Codex 线程。服务器行不显示原生 + 按钮，添加本地项目请用服务器菜单的“添加本地项目…”。点击 Codex 图标打开服务器菜单。远程 Codex 的 Goal 以 DSH 原生目标组件显示，可在 DSH 中继续、暂停、编辑或清除；它由远程 Codex app-server 执行，DSH 不创建本地 Goal。',
+      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，项目的源文件夹会作为该工作区的目录，在 DSH 中编辑工作区的名称或源文件夹会写回远程 Codex 项目，侧栏工作区树显示 服务器 → Codex 项目 → 会话。服务器菜单的“刷新项目工作区”刷新项目工作区；项目工作区的右键菜单提供“刷新会话”，导入 Codex 项目目录下的交互式会话并同步远程新增的可见消息；在 DSH 中继续对话会回写到同一个 Codex 线程。服务器行不显示原生 + 按钮，添加本地项目请用服务器菜单的“添加本地项目…”。点击 Codex 图标打开服务器菜单。远程 Codex 的 Goal 以 DSH 原生目标组件显示，可在 DSH 中继续、暂停、编辑或清除；它由远程 Codex app-server 执行，DSH 不创建本地 Goal。命令、文件修改和权限审批会显示在 DSH 中并回传给远程 app-server。',
       loading: '正在读取服务器…',
       loadFailed: '读取失败：{msg}',
       empty: '还没有 Codex 服务器。点击“添加服务器”开始。',
@@ -133,6 +134,26 @@ window.__ModuleLoader__.load({
       'remoteGoal.error.threadBusy': '远程 Codex 线程正被另一个 Codex 进程占用，请关闭占用该线程的应用或会话后重试。',
       'remoteGoal.error.noMapping': '此会话尚未映射到远程 Codex 线程。',
       'remoteGoal.error.failed': '远程目标操作失败。',
+      'approval.title.command': '远程 Codex 请求执行命令',
+      'approval.title.fileChange': '远程 Codex 请求修改文件',
+      'approval.title.permissions': '远程 Codex 请求权限',
+      'approval.command': '命令',
+      'approval.cwd': '工作目录',
+      'approval.details': '详情',
+      'approval.permissions': '请求的权限',
+      'approval.decision.accept': '批准本次',
+      'approval.decision.acceptForSession': '本会话内批准',
+      'approval.decision.acceptWithExecpolicyAmendment': '批准并记住此命令',
+      'approval.decision.applyNetworkPolicyAmendment': '应用此网络规则',
+      'approval.decision.decline': '拒绝',
+      'approval.decision.cancel': '拒绝并停止回合',
+      'approval.connecting': '正在连接远程 Codex 审批通道…',
+      'approval.bridgeBusy': '远程 Codex 线程正被另一个进程占用，无法接收审批请求。请关闭占用该线程的桌面应用后重试。',
+      'approval.bridgeFailed': '远程 Codex 审批通道连接失败：{msg}',
+      'approval.error.notFound': '审批请求已失效，请等待状态刷新。',
+      'approval.error.invalid': '该审批选项不可用。',
+      'approval.error.failed': '审批操作失败：{msg}',
+      'approval.detailsUnavailable': '未能获取文件修改详情，但可以继续批准或拒绝。',
       'toast.refreshing': '正在刷新项目工作区…',
       'toast.refreshed': '已刷新：{count} 个工作区',
       'toast.refreshingSessions': '正在刷新 Codex 会话…',
@@ -184,7 +205,7 @@ window.__ModuleLoader__.load({
 
     const en = {
       title: 'Codex servers',
-      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, its source folders become that workspace\'s directories, and editing the workspace name or source folders in DSH is written back to the remote Codex project. The sidebar workspace tree shows server → Codex project → sessions. The server menu\'s Refresh project workspaces action refreshes project workspaces; the project workspace context menu offers Refresh sessions, which imports interactive conversations from the Codex project folders and appends new remote visible messages to the matching DSH sessions. Continuing a conversation in DSH writes to the same Codex thread. Server rows no longer show the native + button; add a local project from the server menu\'s Add local project… action. Click the Codex glyph to open the server menu. Remote Codex goals use DSH\'s native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH never creates a local Goal for them.',
+      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, its source folders become that workspace\'s directories, and editing the workspace name or source folders in DSH is written back to the remote Codex project. The sidebar workspace tree shows server → Codex project → sessions. The server menu\'s Refresh project workspaces action refreshes project workspaces; the project workspace context menu offers Refresh sessions, which imports interactive conversations from the Codex project folders and appends new remote visible messages to the matching DSH sessions. Continuing a conversation in DSH writes to the same Codex thread. Server rows no longer show the native + button; add a local project from the server menu\'s Add local project… action. Click the Codex glyph to open the server menu. Remote Codex goals use DSH\'s native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH never creates a local Goal for them. Command, file-change and permission approvals are shown in DSH and answered back to the remote app-server.',
       loading: 'Loading servers…',
       loadFailed: 'Failed to load: {msg}',
       empty: 'No Codex servers yet. Choose Add server to begin.',
@@ -238,6 +259,26 @@ window.__ModuleLoader__.load({
       'remoteGoal.error.threadBusy': 'The remote Codex thread is in use by another Codex process. Close the app or conversation holding it and try again.',
       'remoteGoal.error.noMapping': 'This session is not mapped to a remote Codex thread.',
       'remoteGoal.error.failed': 'Remote goal operation failed.',
+      'approval.title.command': 'Remote Codex requests command approval',
+      'approval.title.fileChange': 'Remote Codex requests file changes',
+      'approval.title.permissions': 'Remote Codex requests permissions',
+      'approval.command': 'Command',
+      'approval.cwd': 'Working directory',
+      'approval.details': 'Details',
+      'approval.permissions': 'Requested permissions',
+      'approval.decision.accept': 'Approve once',
+      'approval.decision.acceptForSession': 'Approve for this session',
+      'approval.decision.acceptWithExecpolicyAmendment': 'Approve and remember',
+      'approval.decision.applyNetworkPolicyAmendment': 'Apply network rule',
+      'approval.decision.decline': 'Deny',
+      'approval.decision.cancel': 'Deny and stop turn',
+      'approval.connecting': 'Connecting to the remote Codex approval channel…',
+      'approval.bridgeBusy': 'The remote Codex thread is held by another process, so approvals cannot be received. Close the desktop app holding this thread and try again.',
+      'approval.bridgeFailed': 'Remote Codex approval channel failed: {msg}',
+      'approval.error.notFound': 'The approval request is no longer pending. Wait for the state to refresh.',
+      'approval.error.invalid': 'That approval decision is not available.',
+      'approval.error.failed': 'Approval action failed: {msg}',
+      'approval.detailsUnavailable': 'File change details could not be loaded. You can still approve or deny.',
       'toast.refreshing': 'Refreshing project workspaces…',
       'toast.refreshed': 'Refreshed: {count} workspaces',
       'toast.refreshingSessions': 'Refreshing Codex sessions…',
@@ -313,6 +354,49 @@ window.__ModuleLoader__.load({
       err: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
       passwordRow: { display: 'flex', flexDirection: 'column', gap: 4 },
       passwordLine: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
+    }
+
+    const A = {
+      card: {
+        boxSizing: 'border-box',
+        width: 'calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset))',
+        maxWidth: 'calc(var(--dsh-composer-card-max-width) - 4 * var(--dsh-composer-dock-inset))',
+        margin: '0 auto 8px',
+        padding: '10px 12px',
+        border: '1px solid var(--dsw-alias-border-l1)',
+        borderRadius: 10,
+        background: 'var(--dsw-alias-bg-layer-1)',
+        boxShadow: 'var(--dsw-elevation-panel)',
+        color: 'var(--dsw-alias-label-primary)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        fontSize: 13,
+        lineHeight: '20px',
+      },
+      title: { fontSize: 13, fontWeight: 600 },
+      secondaryText: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+      meta: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', wordBreak: 'break-all' },
+      pre: {
+        margin: 0,
+        padding: '6px 8px',
+        borderRadius: 7,
+        background: 'var(--dsw-alias-bg-base)',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        fontSize: 11,
+        lineHeight: '16px',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+        maxHeight: 160,
+        overflow: 'auto',
+      },
+      actions: { display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end', marginTop: 2 },
+      button: { ...S.button, padding: '5px 11px' },
+      secondary: { ...S.secondary, padding: '5px 11px' },
+      danger: { ...S.danger, padding: '5px 11px' },
+      error: { ...S.err, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+      stack: { display: 'flex', flexDirection: 'column', gap: 8 },
     }
 
     const D = {
@@ -1412,7 +1496,13 @@ window.__ModuleLoader__.load({
       const sessionId = props && (props.sessionId || (props.session && props.session.id)) || ''
       const goalT = props && typeof props.t === 'function' ? props.t : runtimeT
       const [goal, setGoal] = React.useState(null)
+      const [approvals, setApprovals] = React.useState([])
+      const [approvalBridge, setApprovalBridge] = React.useState(null)
+      const [approvalBusy, setApprovalBusy] = React.useState('')
+      const [approvalError, setApprovalError] = React.useState('')
       const refreshTimer = React.useRef(null)
+      const approvalBusyRef = React.useRef(false)
+      const activeGoal = Boolean(goal && goal.status === 'active')
 
       React.useEffect(() => {
         if (!sessionId) {
@@ -1442,6 +1532,35 @@ window.__ModuleLoader__.load({
           refreshTimer.current = null
         }
       }, [sessionId])
+
+      React.useEffect(() => {
+        if (!sessionId || !activeGoal) {
+          setApprovals([])
+          setApprovalBridge(null)
+          setApprovalError('')
+          return undefined
+        }
+        let alive = true
+        let loading = false
+        const load = () => {
+          if (loading) return
+          loading = true
+          api('GET', SESSION_APPROVALS_PATH + '?sessionId=' + encodeURIComponent(sessionId))
+            .then((data) => {
+              if (!alive) return
+              setApprovals(data && Array.isArray(data.approvals) ? data.approvals : [])
+              setApprovalBridge(data && data.bridge ? data.bridge : null)
+            })
+            .catch(() => {})
+            .finally(() => { loading = false })
+        }
+        load()
+        const timer = setInterval(load, 1500)
+        return () => {
+          alive = false
+          clearInterval(timer)
+        }
+      }, [sessionId, activeGoal])
 
       const runAction = React.useCallback(async (action, payload) => {
         if (refreshTimer.current) {
@@ -1491,10 +1610,107 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
 
+      const decideApproval = React.useCallback((approvalId, decision) => {
+        if (!sessionId || !approvalId || approvalBusyRef.current) return
+        approvalBusyRef.current = true
+        setApprovalBusy(approvalId)
+        setApprovalError('')
+        api('POST', SESSION_APPROVALS_PATH, { sessionId, approvalId, decision })
+          .then((data) => {
+            if (data && data.ok === false) {
+              const error = new Error(data.error || '')
+              if (data.code) error.code = data.code
+              throw error
+            }
+            setApprovals((current) => current.filter((item) => item.id !== approvalId))
+          })
+          .catch((error) => {
+            const code = error && typeof error.code === 'string' ? error.code : ''
+            let message
+            if (code === 'APPROVAL_NOT_FOUND') message = runtimeT('approval.error.notFound')
+            else if (code === 'APPROVAL_INVALID_DECISION') message = runtimeT('approval.error.invalid')
+            else message = runtimeT('approval.error.failed', { msg: String(error?.message || '') })
+            setApprovalError(message)
+          })
+          .finally(() => {
+            approvalBusyRef.current = false
+            setApprovalBusy('')
+          })
+      }, [sessionId])
+
       if (!sessionId || !goal || !GoalBar) return null
       const snapshot = remoteGoalSnapshot(goal, sessionId)
       if (!snapshot) return null
-      return h(GoalBar, {
+      const decisionLabel = (decision) => {
+        const key = 'approval.decision.' + decision
+        const label = runtimeT(key)
+        return label === key ? decision : label
+      }
+      const decisionStyle = (decision) => {
+        if (decision === 'cancel') return A.danger
+        if (decision === 'decline') return A.secondary
+        return A.button
+      }
+      const renderApproval = (approval) => {
+        const kind = approval && approval.kind
+        const title = kind === 'fileChange'
+          ? runtimeT('approval.title.fileChange')
+          : kind === 'permissions'
+            ? runtimeT('approval.title.permissions')
+            : runtimeT('approval.title.command')
+        const children = [h('div', { key: 'title', style: A.title }, title)]
+        if (approval.reason) children.push(h('div', { key: 'reason', style: A.secondaryText }, approval.reason))
+        if (kind === 'command') {
+          if (approval.cwd) children.push(h('div', { key: 'cwd', style: A.meta }, runtimeT('approval.cwd') + ': ' + approval.cwd))
+          if (approval.command) {
+            children.push(h('div', { key: 'command', style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              h('div', { style: A.meta }, runtimeT('approval.command')),
+              h('pre', { style: A.pre }, approval.command)))
+          }
+        }
+        if (kind === 'fileChange') {
+          if (approval.details) {
+            children.push(h('div', { key: 'details', style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              h('div', { style: A.meta }, runtimeT('approval.details')),
+              h('pre', { style: A.pre }, JSON.stringify(approval.details, null, 2))))
+          } else {
+            children.push(h('div', { key: 'detailsMissing', style: A.meta }, runtimeT('approval.detailsUnavailable')))
+          }
+        }
+        if (kind === 'permissions') {
+          if (approval.cwd) children.push(h('div', { key: 'cwd', style: A.meta }, runtimeT('approval.cwd') + ': ' + approval.cwd))
+          if (approval.permissions) {
+            children.push(h('div', { key: 'permissions', style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              h('div', { style: A.meta }, runtimeT('approval.permissions')),
+              h('pre', { style: A.pre }, JSON.stringify(approval.permissions, null, 2))))
+          }
+        }
+        const decisions = Array.isArray(approval.decisions) ? approval.decisions : []
+        children.push(h('div', { key: 'actions', style: A.actions },
+          ...decisions.map((decision) => h('button', {
+            key: decision,
+            type: 'button',
+            disabled: approvalBusy !== '',
+            style: { ...decisionStyle(decision), opacity: approvalBusy !== '' ? 0.55 : 1 },
+            onClick: () => decideApproval(approval.id, decision),
+          }, decisionLabel(decision)))))
+        return h('div', { key: approval.id, style: A.card }, ...children)
+      }
+      const renderBridgeStatus = () => {
+        if (!activeGoal || !approvalBridge) return null
+        if (approvalBridge.error) {
+          const message = approvalBridge.errorCode === 'CODEX_THREAD_BUSY'
+            ? runtimeT('approval.bridgeBusy')
+            : runtimeT('approval.bridgeFailed', { msg: String(approvalBridge.error) })
+          return h('div', { style: A.card }, h('div', { style: A.error }, message))
+        }
+        if (approvalBridge.connecting) {
+          return h('div', { style: A.card }, h('div', { style: A.secondaryText }, runtimeT('approval.connecting')))
+        }
+        return null
+      }
+
+      const goalElement = h(GoalBar, {
         goal: snapshot,
         ...(snapshot.phase === 'active' ? { activation: 'armed' } : {}),
         onEdit: (objective) => runAction('edit', { objective }),
@@ -1503,6 +1719,20 @@ window.__ModuleLoader__.load({
         onClear: () => runAction('clear'),
         t: goalT,
       })
+      const approvalNodes = []
+      if (approvalError) {
+        approvalNodes.push(h('div', {
+          key: 'approval-error',
+          style: { ...A.card, borderColor: 'var(--dsw-alias-state-error-primary)' },
+        }, h('div', { style: A.error }, approvalError)))
+      }
+      for (const approval of approvals) approvalNodes.push(renderApproval(approval))
+      if (approvalNodes.length === 0) {
+        const status = renderBridgeStatus()
+        if (status) approvalNodes.push(status)
+      }
+      if (approvalNodes.length === 0) return goalElement
+      return h(React.Fragment, null, ...approvalNodes, goalElement)
     }
 
     function apply(ctx) {

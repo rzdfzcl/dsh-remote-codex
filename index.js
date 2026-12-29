@@ -19,6 +19,7 @@ import {
   syncDshPermissions,
 } from './dsh-sync.js'
 import { registerServerApi } from './server-api.js'
+import { closeAllApprovalBridges } from './codex-approvals.js'
 import {
   migrateLegacyServers,
   readServers,
@@ -58,6 +59,7 @@ export async function apply(ctx, config) {
 
   registerServerApi(ctx, config)
   registerCodexWorkspaceWriteBack(ctx, config)
+  ctx.effect(() => () => closeAllApprovalBridges(), 'dsh-remote-codex: approval bridges')
 
   let restoreTimer
   const scheduleDefaultRestore = () => {

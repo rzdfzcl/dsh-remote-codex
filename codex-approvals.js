@@ -1,0 +1,409 @@
+// @local/dsh-remote-codex/codex-approvals
+// Keep a persistent app-server connection for one remote Codex thread so Codex
+// approval requests can be answered from DSH. The connection must stay open:
+// it is the client the app-server talks to while a Goal turn waits on a human
+// decision.
+
+import { openCodexAppServerConnection } from './remote-projects.js'
+
+const RETRY_DELAY_MS = 5000
+const bridges = new Map()
+let approvalSequence = 0
+
+function nextApprovalId() {
+  approvalSequence += 1
+  return `codex-approval-${Date.now()}-${approvalSequence}`
+}
+
+function approvalError(code, message) {
+  const error = new Error(message)
+  error.code = code
+  return error
+}
+
+function classifyBridgeError(error) {
+  const message = String(error?.message || error || '')
+  if (/already has an active writer/i.test(message) || /thread-store conflict/i.test(message)) {
+    return {
+      code: 'CODEX_THREAD_BUSY',
+      message: 'The remote Codex thread is held by another Codex process (active writer). Close the desktop Codex app or any other process holding this thread.',
+    }
+  }
+  return {
+    code: 'APPROVAL_BRIDGE_FAILED',
+    message: message || 'The remote approval bridge could not connect.',
+  }
+}
+
+function truncateText(value, maxLength) {
+  const text = typeof value === 'string' ? value : ''
+  return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text
+}
+
+function truncateDeep(value, maxString, depth = 0) {
+  if (typeof value === 'string') {
+    return value.length > maxString ? `${value.slice(0, maxString)}…` : value
+  }
+  if (Array.isArray(value)) {
+    if (depth >= 4) return ['…']
+    return value.slice(0, 50).map((item) => truncateDeep(item, maxString, depth + 1))
+  }
+  if (value && typeof value === 'object') {
+    if (depth >= 4) return { truncated: true }
+    const result = {}
+    for (const [key, item] of Object.entries(value).slice(0, 80)) {
+      result[key] = truncateDeep(item, maxString, depth + 1)
+    }
+    return result
+  }
+  return value
+}
+
+function commandDecisions(params) {
+  const available = Array.isArray(params?.availableDecisions) ? params.availableDecisions : []
+  const source = available.length > 0 ? available : ['accept', 'decline', 'cancel']
+  const decisions = new Map()
+  for (const decision of source) {
+    if (typeof decision === 'string') {
+      if (decision) decisions.set(decision, decision)
+      continue
+    }
+    if (decision && typeof decision === 'object') {
+      const key = Object.keys(decision)[0]
+      if (key) decisions.set(key, decision)
+    }
+  }
+  if (decisions.size === 0) {
+    decisions.set('accept', 'accept')
+    decisions.set('cancel', 'cancel')
+  }
+  return decisions
+}
+
+function fileChangeDecisions() {
+  return new Map([
+    ['accept', 'accept'],
+    ['acceptForSession', 'acceptForSession'],
+    ['decline', 'decline'],
+    ['cancel', 'cancel'],
+  ])
+}
+
+function permissionDecisions() {
+  return new Map([
+    ['accept', 'accept'],
+    ['decline', 'decline'],
+  ])
+}
+
+function serializableApproval(record) {
+  const params = record.params || {}
+  const base = {
+    id: record.id,
+    kind: record.kind,
+    method: record.method,
+    threadId: typeof params.threadId === 'string' ? params.threadId : '',
+    turnId: typeof params.turnId === 'string' ? params.turnId : '',
+    itemId: typeof params.itemId === 'string' ? params.itemId : '',
+    approvalId: typeof params.approvalId === 'string' ? params.approvalId : '',
+    reason: truncateText(params.reason, 2000),
+    decisions: [...record.decisions.keys()],
+    createdAt: record.createdAt,
+  }
+  if (record.kind === 'command') {
+    return {
+      ...base,
+      approvalKind: typeof params.kind === 'string' ? params.kind : 'command',
+      command: truncateText(params.command, 12000),
+      cwd: typeof params.cwd === 'string' ? params.cwd : '',
+    }
+  }
+  if (record.kind === 'fileChange') {
+    return {
+      ...base,
+      details: record.details || null,
+    }
+  }
+  if (record.kind === 'permissions') {
+    return {
+      ...base,
+      cwd: typeof params.cwd === 'string' ? params.cwd : '',
+      permissions: params.permissions || null,
+    }
+  }
+  return base
+}
+
+function rejectPending(bridge, error) {
+  for (const record of bridge.pending.values()) {
+    try { record.reject(error) } catch {}
+  }
+  bridge.pending.clear()
+}
+
+function scheduleRetry(bridge) {
+  if (bridge.disposed || bridge.retryTimer) return
+  bridge.retryTimer = setTimeout(() => {
+    bridge.retryTimer = null
+    startBridgeConnection(bridge)
+  }, RETRY_DELAY_MS)
+  bridge.retryTimer.unref?.()
+}
+
+function markBridgeDisconnected(bridge, generation, message) {
+  if (bridge.disposed || bridge.generation !== generation) return
+  const connection = bridge.connection
+  bridge.connection = null
+  bridge.connected = false
+  bridge.connecting = false
+  if (message) {
+    const classified = classifyBridgeError(new Error(message))
+    bridge.error = classified.message
+    bridge.errorCode = classified.code
+  }
+  rejectPending(bridge, new Error(message || 'The remote approval connection closed.'))
+  if (connection) {
+    try { void connection.close() } catch {}
+  }
+  scheduleRetry(bridge)
+}
+
+function startBridgeConnection(bridge) {
+  if (bridge.disposed || bridge.connecting) return
+  if (bridge.retryTimer) {
+    clearTimeout(bridge.retryTimer)
+    bridge.retryTimer = null
+  }
+  bridge.connecting = true
+  bridge.error = ''
+  bridge.errorCode = ''
+  const generation = ++bridge.generation
+  void (async () => {
+    let connection
+    try {
+      connection = await openCodexAppServerConnection(bridge.target, {
+        clientName: 'dsh-remote-codex-approvals',
+        onServerRequest: (message) => handleServerRequest(bridge, generation, message),
+        onNotification: () => {},
+        onClose: () => markBridgeDisconnected(bridge, generation, 'The remote approval connection closed.'),
+      })
+      if (bridge.disposed || bridge.generation !== generation) {
+        await connection.close()
+        return
+      }
+      bridge.connection = connection
+      await connection.request('thread/resume', { threadId: bridge.threadId })
+      if (bridge.disposed || bridge.generation !== generation) {
+        await connection.close()
+        return
+      }
+      bridge.connected = true
+      bridge.connecting = false
+      bridge.error = ''
+      bridge.errorCode = ''
+      if (bridge.retryTimer) {
+        clearTimeout(bridge.retryTimer)
+        bridge.retryTimer = null
+      }
+    } catch (error) {
+      if (connection) {
+        try { await connection.close() } catch {}
+      }
+      if (bridge.disposed || bridge.generation !== generation) return
+      const classified = classifyBridgeError(error)
+      bridge.connection = null
+      bridge.connected = false
+      bridge.connecting = false
+      bridge.error = classified.message
+      bridge.errorCode = classified.code
+      rejectPending(bridge, new Error(classified.message))
+      scheduleRetry(bridge)
+    }
+  })()
+}
+
+function createPendingApproval(bridge, options) {
+  return new Promise((resolve, reject) => {
+    const id = nextApprovalId()
+    bridge.pending.set(id, {
+      id,
+      kind: options.kind,
+      method: options.method,
+      params: options.params || {},
+      decisions: options.decisions,
+      details: options.details || null,
+      createdAt: Date.now(),
+      resolve,
+      reject,
+    })
+  })
+}
+
+async function findApprovalItem(bridge, threadId, itemId) {
+  if (!bridge.connection || typeof bridge.connection.request !== 'function') return null
+  try {
+    const result = await bridge.connection.request('thread/read', { threadId, includeTurns: true })
+    const turns = Array.isArray(result?.thread?.turns) ? result.thread.turns : []
+    for (const turn of turns) {
+      const items = Array.isArray(turn?.items) ? turn.items : []
+      for (const item of items) {
+        if (item && typeof item.id === 'string' && item.id === itemId) return truncateDeep(item, 6000)
+      }
+    }
+  } catch {}
+  return null
+}
+
+async function handleServerRequest(bridge, generation, message) {
+  if (bridge.disposed || bridge.generation !== generation) {
+    throw approvalError('APPROVAL_BRIDGE_CLOSED', 'The approval bridge is closing.')
+  }
+  const method = typeof message.method === 'string' ? message.method : ''
+  const params = message.params && typeof message.params === 'object' ? message.params : {}
+
+  if (method === 'item/commandExecution/requestApproval') {
+    return createPendingApproval(bridge, {
+      kind: 'command',
+      method,
+      params,
+      decisions: commandDecisions(params),
+    })
+  }
+
+  if (method === 'item/fileChange/requestApproval') {
+    const threadId = typeof params.threadId === 'string' && params.threadId ? params.threadId : bridge.threadId
+    const details = await findApprovalItem(bridge, threadId, typeof params.itemId === 'string' ? params.itemId : '')
+    return createPendingApproval(bridge, {
+      kind: 'fileChange',
+      method,
+      params,
+      decisions: fileChangeDecisions(),
+      details,
+    })
+  }
+
+  if (method === 'item/permissions/requestApproval') {
+    return createPendingApproval(bridge, {
+      kind: 'permissions',
+      method,
+      params,
+      decisions: permissionDecisions(),
+    })
+  }
+
+  throw approvalError('APPROVAL_UNSUPPORTED', `Unsupported Codex server request: ${method}`)
+}
+
+function disposeBridge(bridge, key) {
+  if (!bridge || bridge.disposed) return
+  bridge.disposed = true
+  if (bridge.retryTimer) {
+    clearTimeout(bridge.retryTimer)
+    bridge.retryTimer = null
+  }
+  rejectPending(bridge, new Error('The approval bridge was closed.'))
+  const connection = bridge.connection
+  bridge.connection = null
+  bridge.connected = false
+  bridge.connecting = false
+  if (connection) {
+    try { void connection.close() } catch {}
+  }
+  if (bridges.get(key) === bridge) bridges.delete(key)
+}
+
+/**
+ * Ensure one persistent approval connection exists for a DSH Session.
+ * The bridge retries failed connections itself, so repeated polls do not open
+ * duplicate tunnels.
+ * @param {string} sessionId - DSH Session id
+ * @param {object} target - remote SSH target (including the resolved password)
+ * @param {string} threadId - remote Codex thread id
+ */
+export function ensureApprovalBridge(sessionId, target, threadId) {
+  const key = typeof sessionId === 'string' ? sessionId : ''
+  const id = typeof threadId === 'string' ? threadId.trim() : ''
+  if (!key || !id || !target) return
+  const existing = bridges.get(key)
+  if (existing && !existing.disposed && existing.threadId === id) return
+  if (existing) disposeBridge(existing, key)
+  const bridge = {
+    sessionId: key,
+    target,
+    threadId: id,
+    connection: null,
+    generation: 0,
+    connecting: false,
+    connected: false,
+    disposed: false,
+    error: '',
+    errorCode: '',
+    pending: new Map(),
+    retryTimer: null,
+  }
+  bridges.set(key, bridge)
+  startBridgeConnection(bridge)
+}
+
+/**
+ * Whether this session already owns an approval bridge for the thread. Used to
+ * avoid resolving the server password again on every UI poll.
+ */
+export function hasApprovalBridge(sessionId, threadId) {
+  const bridge = bridges.get(sessionId)
+  return Boolean(bridge && !bridge.disposed && bridge.threadId === threadId)
+}
+
+export function listApprovalRequests(sessionId) {
+  const bridge = bridges.get(sessionId)
+  if (!bridge) return []
+  return [...bridge.pending.values()].map(serializableApproval)
+}
+
+export function approvalBridgeStatus(sessionId) {
+  const bridge = bridges.get(sessionId)
+  if (!bridge) return { connected: false, connecting: false, error: '', errorCode: '', threadId: '' }
+  return {
+    connected: bridge.connected,
+    connecting: bridge.connecting,
+    error: bridge.error,
+    errorCode: bridge.errorCode,
+    threadId: bridge.threadId,
+  }
+}
+
+/**
+ * Resolve one pending approval with a decision id from its advertised
+ * decisions. The result shape matches the app-server's request:
+ * command/file-change use {decision}, permissions use {permissions, scope}.
+ * @returns {boolean} true when the approval was found and resolved
+ */
+export function decideApprovalRequest(sessionId, approvalId, decisionId) {
+  const bridge = bridges.get(sessionId)
+  if (!bridge) throw approvalError('APPROVAL_NOT_FOUND', 'No approval bridge is active for this session.')
+  const record = bridge.pending.get(approvalId)
+  if (!record) throw approvalError('APPROVAL_NOT_FOUND', 'The approval request is no longer pending.')
+  if (!record.decisions.has(decisionId)) {
+    throw approvalError('APPROVAL_INVALID_DECISION', `The decision "${decisionId}" is not available for this request.`)
+  }
+  let result
+  if (record.kind === 'permissions') {
+    if (decisionId === 'accept') {
+      result = { permissions: record.params.permissions || {}, scope: 'turn' }
+    } else {
+      result = { permissions: {} }
+    }
+  } else {
+    result = { decision: record.decisions.get(decisionId) }
+  }
+  bridge.pending.delete(approvalId)
+  record.resolve(result)
+  return true
+}
+
+/** Close every persistent approval connection (plugin unload/restart). */
+export function closeAllApprovalBridges() {
+  for (const [key, bridge] of [...bridges.entries()]) {
+    disposeBridge(bridge, key)
+  }
+}
