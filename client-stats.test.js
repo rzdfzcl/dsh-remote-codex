@@ -6,10 +6,18 @@ function loadStats() {
   const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
   const start = source.indexOf('    const remoteProjections =')
   const end = source.indexOf('    function RemoteTurnControls', start)
-  const React = { useState: () => [true], useRef: () => ({}), useEffect() {} }
-  return Function('React', 'document', 'h', 'runtimeT', 'createPortal', 'useAnchoredPosition',
+  const React = {
+    // The old test fixture always rendered the open dialog; keep that shape
+    // while the component now owns its own popover positioning.
+    useState: () => [true],
+    useRef: initial => ({ current: initial }),
+    useEffect() {},
+    useId: () => 'dsh-quota-test',
+  }
+  const window = { innerWidth: 1000, addEventListener() {}, removeEventListener() {} }
+  return Function('React', 'window', 'document', 'h', 'runtimeT', 'createPortal',
     'useDismissOnOutsidePointer', source.slice(start, end) + '\nreturn { showRemoteProjections, QuotaPill }')(
-    React, {}, (tag, props, ...children) => ({ tag, props, children }), key => key, panel => panel, () => ({}), () => {})
+    React, window, {}, (tag, props, ...children) => ({ tag, props, children }), key => key, panel => panel, () => {})
 }
 
 test('remote projections keep host sequence and restore newer host values across shared views', () => {
@@ -49,4 +57,9 @@ test('quota pill ignores expired windows, preserves zero and opens a separate di
   quota.windows[0].reset = null
   assert.equal(QuotaPill({ quota }).children[0].children.at(-1), 'stats.quota 0%')
   assert.match(JSON.stringify(QuotaPill({})), /stats.unavailable/)
+})
+
+test('quota pill does not depend on the removed useAnchoredPosition export', () => {
+  const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /useAnchoredPosition/)
 })

@@ -15,7 +15,13 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const { createPortal } = require('react-dom')
-    const { useAnchoredPosition, useDismissOnOutsidePointer } = require('@deepseek-ai/dsh-client-ui-primitives')
+    let useDismissOnOutsidePointer = () => {}
+    try {
+      const primitive = require('@deepseek-ai/dsh-client-ui-primitives')
+      if (typeof primitive?.useDismissOnOutsidePointer === 'function') {
+        useDismissOnOutsidePointer = primitive.useDismissOnOutsidePointer
+      }
+    } catch {}
 
     let GoalBar = null
     try {
@@ -1652,7 +1658,36 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = React.useState(false)
       const anchorRef = React.useRef(null)
       const panelRef = React.useRef(null)
-      const position = useAnchoredPosition({ open, anchorRef, panelRef, side: 'top', gap: 8, margin: 12 })
+      const anchorName = '--dsh-quota-' + (React.useId ? React.useId() : Math.random().toString(36).slice(2)).replace(/[^\w-]/g, '')
+      const [position, setPosition] = React.useState(false)
+      React.useEffect(() => {
+        if (!open) {
+          setPosition(false)
+          return
+        }
+        function place() {
+          const anchor = anchorRef.current
+          const panel = panelRef.current
+          if (!anchor) return
+          const rect = anchor.getBoundingClientRect()
+          const width = Math.min(264, window.innerWidth - 24)
+          const height = panel ? panel.getBoundingClientRect().height : 0
+          const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
+          const top = Math.max(12, rect.top - height - 8)
+          setPosition({ left, top })
+        }
+        window.addEventListener('resize', place)
+        window.addEventListener('scroll', place, true)
+        const frame = typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(place)
+          : setTimeout(place, 0)
+        return () => {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+          else clearTimeout(frame)
+          window.removeEventListener('resize', place)
+          window.removeEventListener('scroll', place, true)
+        }
+      }, [open])
       useDismissOnOutsidePointer(anchorRef, open, setOpen, panelRef)
       React.useEffect(() => {
         if (!open) return
@@ -1685,6 +1720,7 @@ window.__ModuleLoader__.load({
             lineHeight: '20px', padding: '1px 8px', border: 0, borderRadius: 'var(--dsw-radius-sm)',
             background: open ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent', cursor: 'pointer',
             color: lowest != null && lowest <= 10 ? warning : 'var(--dsw-alias-label-tertiary)',
+            anchorName,
           },
         }, h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
           strokeWidth: 1.5, strokeLinecap: 'round', 'aria-hidden': true },
@@ -1697,7 +1733,8 @@ window.__ModuleLoader__.load({
             width: 'min(264px, 100vw - 24px)', borderRadius: 'var(--dsw-radius-lg)',
             background: 'var(--dsw-specific-menu)', boxShadow: 'var(--dsw-elevation-prominent)',
             color: 'var(--dsw-alias-label-secondary)', fontSize: 12, lineHeight: '20px',
-            fontVariantNumeric: 'tabular-nums', ...position || { visibility: 'hidden', top: 0, left: 0 },
+            fontVariantNumeric: 'tabular-nums', positionAnchor: anchorName,
+            ...position ? { left: position.left, top: position.top } : { positionArea: 'top span-right', visibility: 'hidden', top: 0, left: 0 },
           },
         },
         h('strong', null, t('quota')),
