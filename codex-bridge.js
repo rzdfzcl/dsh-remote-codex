@@ -6,7 +6,8 @@
 // Only the user/assistant text is exchanged through DSH's timeline.
 
 import { resolveRemoteTarget, discoverCodexCommand, resolveSessionCwd } from './remote-context.js'
-import { questionText } from './remote-projects.js'
+import { mappedRemoteThread } from './codex-sessions.js'
+import { openThreadConnection, operateLiveTurn, questionText } from './remote-projects.js'
 import { sharedThreadStore } from './codex-threads.js'
 import { runSshLines, cmdQuote, posixQuote } from './remote-ssh.js'
 import { getCodexModelCatalog, getActiveModelCatalog, findCatalogModel, FALLBACK_MODEL } from './remote-models.js'
@@ -15,6 +16,28 @@ import { uploadRemoteImages, removeRemoteImages } from './codex-images.js'
 
 export const REMOTE_CODEX_PROVIDER = 'remote-codex'
 export const REMOTE_CODEX_MODEL = FALLBACK_MODEL
+
+// Only a missing endpoint or an idle thread may fall through to codex exec.
+export async function steerComposerText(target, threadId, text, signal, connect = openThreadConnection) {
+  signal?.throwIfAborted()
+  let connection
+  try {
+    connection = await connect(target, threadId, { existingOnly: true })
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (error.code === 'THREAD_UNAVAILABLE') return false
+    throw error
+  }
+  try {
+    const { turnId } = await operateLiveTurn(connection.request, threadId, { action: 'status' })
+    signal?.throwIfAborted()
+    if (!turnId) return false
+    await operateLiveTurn(connection.request, threadId, { action: 'steer', turnId, text }, signal)
+    return true
+  } finally {
+    await connection.close()
+  }
+}
 
 function llmError(message, code) {
   const error = new Error(message)
@@ -277,6 +300,16 @@ export class RemoteCodexAdapter {
     const promptImages = collectPromptImages(options.messages, Boolean(threadId))
     if (promptImages.length > 0 && !modelInputModalities(selectedEntry).includes('image')) {
       throw llmError(`Remote Codex model "${options.model}" does not declare image input.`, 'UNSUPPORTED_CONTENT')
+    }
+    const mapping = threadId && !promptImages.length && mappedRemoteThread(sessionId)
+    if (mapping && mapping.threadId === threadId && mapping.serverId === target.serverId &&
+        await steerComposerText(target, threadId, prompt, options.signal)) {
+      const text = '已将指令发送到正在运行的远程轮次。'
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
     }
     let remoteImages
     try {

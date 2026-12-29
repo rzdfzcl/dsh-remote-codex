@@ -687,7 +687,7 @@ export async function openThreadConnection(target, threadId, options = {}) {
   return openCodexAppServerConnection(target, options)
 }
 
-export async function operateLiveTurn(request, threadId, { action, turnId, text }) {
+export async function operateLiveTurn(request, threadId, { action, turnId, text }, signal) {
   const { thread } = await request('thread/read', { threadId, includeTurns: true })
   if (thread.id !== threadId) throw new Error('Unexpected remote thread.')
   let turn = thread.turns?.at(-1)
@@ -700,6 +700,7 @@ export async function operateLiveTurn(request, threadId, { action, turnId, text 
   if (action === 'status') return { turnId: current, status: thread.status?.type, flags: thread.status?.activeFlags || [] }
   if (!current || current !== turnId) throw goalControlError('TURN_CHANGED', 'Remote turn changed. Refresh its status.')
   if (action === 'steer' && typeof text === 'string' && text.trim()) {
+    signal?.throwIfAborted()
     await request('turn/steer', { threadId, expectedTurnId: current, input: [{ type: 'text', text }] })
   } else if (action === 'interrupt') {
     await request('turn/interrupt', { threadId, turnId: current })

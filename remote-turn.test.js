@@ -1,3 +1,4 @@
+import { steerComposerText } from './codex-bridge.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { operateLiveTurn } from './remote-projects.js'
@@ -10,7 +11,7 @@ function fixture(status = 'active', turns = [{ id: 't1', status: 'inProgress' }]
     if (method === 'thread/turns/list') return { data: [{ id: 't2', status: 'inProgress' }] }
     return {}
   }
-  return { calls, run: options => operateLiveTurn(request, 'a', options) }
+  return { calls, request, run: options => operateLiveTurn(request, 'a', options) }
 }
 
 test('steer sends input once to the observed turn', async () => {
@@ -44,4 +45,41 @@ test('status is read only', async () => {
   const { calls, run } = fixture()
   assert.equal((await run({ action: 'status' })).turnId, 't1')
   assert.equal(calls.length, 1)
+})
+
+test('composer steers once when active and leaves idle threads to exec', async () => {
+  for (const status of ['active', 'idle']) {
+    const { calls, request } = fixture(status)
+    let closed = false
+    const connect = async (_, id, options) => {
+      assert.equal(id, 'a')
+      assert.equal(options.existingOnly, true)
+      return { request, close() { closed = true } }
+    }
+    const sent = await steerComposerText({}, 'a', 'continue', undefined, connect)
+    assert.equal(sent, status === 'active')
+    assert.equal(closed, true)
+    assert.deepEqual(calls.map(([method]) => method), sent
+      ? ['thread/read', 'thread/read', 'turn/steer'] : ['thread/read'])
+  }
+})
+
+test('composer never retries a changed, cancelled or unacknowledged turn', async () => {
+  for (const mode of ['changed', 'cancelled', 'lost']) {
+    const { request, calls } = fixture()
+    const controller = new AbortController()
+    const connect = async () => ({
+      async request(method, params) {
+        const result = await request(method, params)
+        if (calls.length === 2 && mode === 'changed') result.thread.turns[0].id = 'new'
+        if (calls.length === 2 && mode === 'cancelled') controller.abort()
+        if (method === 'turn/steer') throw Object.assign(new Error('lost'), { code: 'THREAD_UNAVAILABLE' })
+        return result
+      },
+      close() {},
+    })
+    await assert.rejects(steerComposerText({}, 'a', 'continue', controller.signal, connect),
+      mode === 'changed' ? { code: 'TURN_CHANGED' } : mode === 'cancelled' ? { name: 'AbortError' } : /lost/)
+    assert.equal(calls.filter(([m]) => m === 'turn/steer').length, mode === 'lost' ? 1 : 0)
+  }
 })

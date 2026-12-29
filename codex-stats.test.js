@@ -25,6 +25,8 @@ test('duplicate usage and quota-only updates do not inflate steps, tokens or con
   assert.equal(s.steps, 1)
   assert.equal(s.turns, 1)
   assert.equal(s.elapsed, 3000)
+  assert.equal(s.input, 2000)
+  assert.equal(s.cached, 1500)
   assert.equal(s.cache, 75)
   assert.deepEqual(s.context, { last: 300, limit: 1000 })
   assert.deepEqual(s.quota.windows, [{ index: 0, minutes: 300, remaining: 10, reset: 123000 }])

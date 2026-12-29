@@ -14,6 +14,8 @@ window.__ModuleLoader__.load({
 
     const React = require('react')
     const h = React.createElement
+    const { createPortal } = require('react-dom')
+    const { useAnchoredPosition, useDismissOnOutsidePointer } = require('@deepseek-ai/dsh-client-ui-primitives')
 
     let GoalBar = null
     try {
@@ -79,12 +81,9 @@ window.__ModuleLoader__.load({
     }
 
     const zh = {
-      'stats.turns': '轮',
-      'stats.steps': '步',
-      'stats.avg': '平均',
-      'stats.cache': '缓存命中',
-      'stats.context': '上下文已用',
       'stats.quota': '剩余额度',
+      'stats.updated': '更新于',
+      'stats.unavailable': '暂无额度数据',
       'stats.primary': '主',
       'stats.secondary': '次',
       'stats.reset': '重置',
@@ -135,10 +134,7 @@ window.__ModuleLoader__.load({
       'menu.downloadLocalProject': '从服务器同步到本地',
       'menu.gitSync': 'Git 同步',
       'turn.active': '远程运行中',
-      'turn.steer': '追加指令',
       'turn.interrupt': '停止本轮',
-      'turn.placeholder': '给正在运行的轮次追加指令',
-      'turn.sent': '指令已接收',
       'turn.stopping': '已请求停止',
       'turn.changed': '本轮已结束或切换，操作未执行。',
       'turn.unavailable': '无法连接到运行该线程的进程。',
@@ -169,7 +165,6 @@ window.__ModuleLoader__.load({
       'approval.decision.applyNetworkPolicyAmendment': '应用此网络规则',
       'approval.decision.decline': '拒绝',
       'approval.decision.cancel': '拒绝并停止回合',
-      'approval.connecting': '正在连接远程 Codex 审批通道…',
       'approval.bridgeBusy': '远程 Codex 线程正被另一个进程占用，无法接收审批请求。请关闭占用该线程的桌面应用后重试。',
       'approval.bridgeFailed': '远程 Codex 审批通道连接失败：{msg}',
       'approval.error.notFound': '审批请求已失效，请等待状态刷新。',
@@ -226,12 +221,9 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
-      'stats.turns': 'turns',
-      'stats.steps': 'steps',
-      'stats.avg': 'Avg',
-      'stats.cache': 'Cache hit',
-      'stats.context': 'Context used',
       'stats.quota': 'Quota left',
+      'stats.updated': 'Updated',
+      'stats.unavailable': 'Quota unavailable',
       'stats.primary': 'Primary',
       'stats.secondary': 'Secondary',
       'stats.reset': 'Resets',
@@ -282,10 +274,7 @@ window.__ModuleLoader__.load({
       'menu.downloadLocalProject': 'Sync server changes to local',
       'menu.gitSync': 'Git sync',
       'turn.active': 'Running remotely',
-      'turn.steer': 'Send instruction',
       'turn.interrupt': 'Stop this turn',
-      'turn.placeholder': 'Add an instruction to the running turn',
-      'turn.sent': 'Instruction accepted',
       'turn.stopping': 'Stop requested',
       'turn.changed': 'The turn ended or changed. Action skipped.',
       'turn.unavailable': 'Cannot reach the process running this thread.',
@@ -316,7 +305,6 @@ window.__ModuleLoader__.load({
       'approval.decision.applyNetworkPolicyAmendment': 'Apply network rule',
       'approval.decision.decline': 'Deny',
       'approval.decision.cancel': 'Deny and stop turn',
-      'approval.connecting': 'Connecting to the remote Codex approval channel…',
       'approval.bridgeBusy': 'The remote Codex thread is held by another process, so approvals cannot be received. Close the desktop app holding this thread and try again.',
       'approval.bridgeFailed': 'Remote Codex approval channel failed: {msg}',
       'approval.error.notFound': 'The approval request is no longer pending. Wait for the state to refresh.',
@@ -1579,56 +1567,155 @@ window.__ModuleLoader__.load({
           window.removeEventListener(SESSIONS_SYNCED_EVENT, refresh)
         }
       }, [sessionId, revision])
-      if (!snapshot?.remote || snapshot.sessionId !== sessionId) return null
-      const s = snapshot.stats || {}
-      const t = key => runtimeT('stats.' + key)
-      const parts = []
-      const details = []
-      if (s.turns) parts.push(s.turns + ' ' + t('turns') + ' ' + s.steps + ' ' + t('steps'))
-      if (s.speed != null) parts.push(t('avg') + ' ' + s.speed + ' tok/s')
-      if (s.tokens != null) {
-        const count = s.tokens >= 1e6 ? (s.tokens / 1e6).toFixed(2) + 'M'
-          : s.tokens >= 1000 ? (s.tokens / 1000).toFixed(1) + 'k' : s.tokens
-        parts.push(count + ' tok')
-        details.push(s.tokens.toLocaleString() + ' tok · ' + new Date(s.time).toLocaleString())
+      const current = snapshot?.remote && snapshot.sessionId === sessionId ? snapshot : null
+      const stats = current?.stats
+      React.useEffect(() => {
+        if (!stats || stats.tokens == null) return
+        const sessions = runtimeCtx.get('sessions')
+        const store = sessions?.manager?.projectionStore?.(sessionId)
+        return showRemoteProjections(store, stats)
+      }, [sessionId, stats])
+      return current ? h(QuotaPill, { key: sessionId, quota: stats?.quota, failed: current.failed }) : null
+    }
+
+    // DSH's native pills read session projections. Preserve the host watermark so
+    // a newer frame can still land, and restore the latest host row on unmount.
+    const remoteProjections = new WeakMap()
+    function showRemoteProjections(store, s) {
+      if (!store?.rows?.get || !store.changed || !store.subscribeAny) return
+      const values = {}
+      if (s.steps) values.sessionStats = {
+        turns: s.turns, steps: s.steps, llmMs: 0, toolMs: 0, ttftSteps: 0, ttftMs: 0,
+        decodeMs: s.output > 0 ? s.elapsed || 0 : 0, decodeTokens: s.output || 0,
       }
-      if (s.cache != null) parts.push(t('cache') + ' ' + s.cache + '%')
+      if (Number.isFinite(s.input) && Number.isFinite(s.output)) {
+        const cached = Math.min(s.input, Math.max(0, s.cached || 0))
+        values.tokenUsage = {
+          uncachedInputTokens: s.input - cached, cacheReadTokens: cached,
+          cacheWriteTokens: 0, outputTokens: s.output,
+        }
+      }
       if (s.context) {
-        const { last, limit } = s.context
-        parts.push(t('context') + ' ' + Math.round(last / limit * 100) + '%')
-        details.push(t('context') + ' ' + last.toLocaleString() + ' / ' + limit.toLocaleString())
+        values.contextPressure = { pressureTokens: s.context.last, contextWindow: s.context.limit }
+        // The local prompt breakdown does not describe the remote context.
+        values.contextBreakdown = undefined
       }
-      const windows = s.quota?.windows || []
+      // Multiple views of one session must share a single overlay.
+      const previous = remoteProjections.get(store)
+      if (previous) {
+        previous.users++
+        previous.values = values
+        previous.sync()
+        return previous.release
+      }
+      const entry = { users: 1, values, sync, release }
+      remoteProjections.set(store, entry)
+      const saved = new Map()
+      function sync() {
+        for (const key of new Set([...saved.keys(), ...Object.keys(entry.values)])) {
+          const value = entry.values[key]
+          const host = store.rows.get(key)
+          const prior = saved.get(key)
+          const ours = prior && host === prior.overlay
+          if (!Object.hasOwn(entry.values, key)) {
+            if (ours) restore(key, prior.host)
+            saved.delete(key)
+            continue
+          }
+          if (ours && host.value === value) continue
+          const overlay = { kind: 'cached', ...host, value }
+          saved.set(key, { host: ours ? prior.host : host, overlay })
+          store.rows.set(key, overlay)
+          store.changed(key)
+        }
+      }
+      sync()
+      const unsubscribe = store.subscribeAny(sync)
+      return release
+      function restore(key, host) {
+        if (host) store.rows.set(key, host)
+        else store.rows.delete(key)
+        store.changed(key)
+      }
+      function release() {
+        if (--entry.users) return
+        remoteProjections.delete(store)
+        unsubscribe()
+        for (const [key, { host, overlay }] of saved) {
+          if (store.rows.get(key) === overlay) restore(key, host)
+        }
+      }
+    }
+
+    function QuotaPill({ quota, failed }) {
+      const t = key => runtimeT('stats.' + key)
+      const [open, setOpen] = React.useState(false)
+      const anchorRef = React.useRef(null)
+      const panelRef = React.useRef(null)
+      const position = useAnchoredPosition({ open, anchorRef, panelRef, side: 'top', gap: 8, margin: 12 })
+      useDismissOnOutsidePointer(anchorRef, open, setOpen, panelRef)
+      React.useEffect(() => {
+        if (!open) return
+        function close(event) {
+          if (event.key !== 'Escape') return
+          setOpen(false)
+          anchorRef.current?.focus()
+        }
+        document.addEventListener('keydown', close)
+        return () => document.removeEventListener('keydown', close)
+      }, [open])
       const now = Date.now()
-      const quota = windows.map(({ minutes, index, remaining, reset }) => {
-        const label = !minutes ? t(index ? 'secondary' : 'primary') :
-          minutes % 1440 === 0 ? minutes / 1440 + 'd' : minutes % 60 === 0 ? minutes / 60 + 'h' : minutes + 'm'
-        if (reset) details.push(label + ' ' + t('reset') + ' ' + new Date(reset).toLocaleString())
-        return label + ' ' + (reset && reset <= now ? '—' : remaining + '%')
-      })
-      if (windows.length) details.push(t('quota') + ' · ' + new Date(s.quota.time).toLocaleString())
-      const stale = snapshot.failed || s.stale || (windows.length && now - s.quota.time > 120000)
-      const low = windows.some(w => w.remaining <= 10 && (!w.reset || w.reset > now))
-      return h('span', {
-        'data-codex-stats': s.tokens != null ? 'usage' : 'waiting',
-        'data-codex-context': s.context ? 'true' : undefined,
-        title: details.join('\n'),
-        style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', textAlign: 'center',
-          lineHeight: '18px', fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' },
-      },
-      h('style', null, `
-        [data-composer-dock]:has([data-codex-stats="usage"]) :is([data-composer-stat="activity"],[data-composer-stat="usage"]),
-        [data-composer-dock]:has([data-codex-context]) > :is(span,div):has(button svg[viewBox="0 0 14 14"] circle[stroke-dasharray]) { display:none }
-      `),
-      parts.length ? parts.join(' · ') + ' · ' : '',
-      h('span', { style: { whiteSpace: 'nowrap', color: low ? 'var(--dsw-alias-state-error-primary, #c44)' : undefined } },
-        t('quota') + ' ' + (quota.join(' / ') || '—')),
-      stale ? ' · ' + t('stale') : '')
+      const windows = (quota?.windows || []).map(({ minutes, index, remaining, reset }) => ({
+        label: !minutes ? t(index ? 'secondary' : 'primary') :
+          minutes % 1440 === 0 ? minutes / 1440 + 'd' : minutes % 60 === 0 ? minutes / 60 + 'h' : minutes + 'm',
+        reset, remaining: reset && reset <= now ? null : remaining,
+      }))
+      const available = windows.filter(w => w.remaining != null)
+      const lowest = available.length ? Math.min(...available.map(w => w.remaining)) : null
+      const stale = failed || (quota && now - quota.time > 120000) || available.length < windows.length
+      const warning = 'var(--dsw-alias-state-error-primary, #c44)'
+      return h(React.Fragment, null,
+        h('button', {
+          ref: anchorRef, type: 'button', 'data-composer-stat': 'quota',
+          'aria-haspopup': 'dialog', 'aria-expanded': open,
+          onClick: () => setOpen(!open),
+          style: {
+            display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap',
+            font: 'inherit', fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+            lineHeight: '20px', padding: '1px 8px', border: 0, borderRadius: 'var(--dsw-radius-sm)',
+            background: open ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent', cursor: 'pointer',
+            color: lowest != null && lowest <= 10 ? warning : 'var(--dsw-alias-label-tertiary)',
+          },
+        }, h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.5, strokeLinecap: 'round', 'aria-hidden': true },
+          h('path', { d: 'M2 12a6.5 6.5 0 1 1 12 0M8 10l3-4' })),
+        t('quota') + ' ' + (lowest == null ? '—' : lowest + '%') + (stale ? ' *' : '')),
+        open && createPortal(h('div', {
+          ref: panelRef, role: 'dialog', 'aria-label': t('quota'),
+          style: {
+            position: 'fixed', zIndex: 1100, boxSizing: 'border-box', padding: 12,
+            width: 'min(264px, 100vw - 24px)', borderRadius: 'var(--dsw-radius-lg)',
+            background: 'var(--dsw-specific-menu)', boxShadow: 'var(--dsw-elevation-prominent)',
+            color: 'var(--dsw-alias-label-secondary)', fontSize: 12, lineHeight: '20px',
+            fontVariantNumeric: 'tabular-nums', ...position || { visibility: 'hidden', top: 0, left: 0 },
+          },
+        },
+        h('strong', null, t('quota')),
+        !windows.length && h('div', null, t('unavailable')),
+        windows.map(({ label, reset, remaining }, i) => h('div', { key: i, style: { marginTop: 10 } },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between' } },
+            label, h('strong', null, remaining == null ? '—' : remaining + '%')),
+          h('div', { style: { background: 'var(--dsw-alias-interactive-bg-hover)', borderRadius: 4, margin: '4px 0' } },
+            h('div', { style: { height: 4, width: (remaining || 0) + '%', borderRadius: 4,
+              background: remaining <= 10 ? warning : 'var(--dsw-static-blue-450, #528bff)' } })),
+          reset && h('div', null, t('reset') + ' ' + new Date(reset).toLocaleString()))),
+        quota?.time && h('div', { style: { marginTop: 10, color: 'var(--dsw-alias-label-tertiary)' } },
+          t('updated') + ' ' + new Date(quota.time).toLocaleString()),
+        stale && h('div', null, '* ' + t('stale'))), document.body))
     }
 
     function RemoteTurnControls({ sessionId, threadId, activeGoal }) {
       const [turn, setTurn] = React.useState(null)
-      const [text, setText] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const pending = React.useRef(false)
       const revision = React.useRef(0)
@@ -1665,27 +1752,19 @@ window.__ModuleLoader__.load({
           window.removeEventListener('focus', refresh)
         }
       }, [sessionId, threadId, activeGoal, busy])
-      React.useEffect(() => { setText('') }, [turn?.turnId])
       if (!turn?.turnId) return null
-      async function run(action) {
+      async function interrupt() {
         if (pending.current) return
         pending.current = true
         revision.current++
         setBusy(true)
         try {
           const data = await api('POST', '/dsh-remote-codex/session-turn', {
-            sessionId, threadId, action, turnId: turn?.turnId,
-            ...(action === 'steer' ? { text } : {}),
+            sessionId, threadId, action: 'interrupt', turnId: turn.turnId,
           })
           if (!data.ok) throw new Error(data.error || 'Remote turn request failed.')
-          if (action === 'steer') {
-            setText('')
-            showRemoteCodexToast(runtimeT('turn.sent'), 'success')
-          }
-          if (action === 'interrupt') {
-            setTurn(null)
-            showRemoteCodexToast(runtimeT('turn.stopping'), 'info')
-          }
+          setTurn(null)
+          showRemoteCodexToast(runtimeT('turn.stopping'), 'info')
         } catch (error) {
           setTurn(null)
           showRemoteCodexToast(error.code === 'TURN_CHANGED' ? runtimeT('turn.changed')
@@ -1695,20 +1774,13 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }
-      const button = (action, style, disabled) => h('button', {
-        type: 'button', style, disabled: busy || disabled, onClick: () => run(action),
-      }, runtimeT('turn.' + action))
       const status = turn.flags?.includes('waitingOnUserInput') ? 'input'
         : turn.flags?.includes('waitingOnApproval') ? 'approval' : 'active'
-      return h('div', { style: A.card },
-        h('textarea', {
-          style: S.input, rows: 2, value: text, disabled: busy,
-          placeholder: runtimeT('turn.placeholder'), onChange: e => setText(e.target.value),
-        }),
-        h('div', { style: { ...A.actions, alignItems: 'center' } },
-          h('span', { style: A.secondaryText }, runtimeT('turn.' + status)),
-          button('steer', A.button, !text.trim()),
-          button('interrupt', A.danger)))
+      return h('div', { style: { ...A.actions, alignItems: 'center' } },
+        h('span', { style: A.secondaryText }, runtimeT('turn.' + status)),
+        h('button', {
+          type: 'button', style: A.danger, disabled: busy, onClick: interrupt,
+        }, runtimeT('turn.interrupt')))
     }
 
     function RemoteQuestions({ approval, busy, decide }) {
@@ -1966,9 +2038,6 @@ window.__ModuleLoader__.load({
             ? runtimeT('approval.bridgeBusy')
             : runtimeT('approval.bridgeFailed', { msg: String(approvalBridge.error) })
           return h('div', { style: A.card }, h('div', { style: A.error }, message))
-        }
-        if (approvalBridge.connecting) {
-          return h('div', { style: A.card }, h('div', { style: A.secondaryText }, runtimeT('approval.connecting')))
         }
         return null
       }

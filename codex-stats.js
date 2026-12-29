@@ -52,6 +52,8 @@ export function reduceStats(state, line) {
     if (total.total_tokens > (state.tokens ?? 0)) state.steps++
     state.tokens = total.total_tokens
     state.output = total.output_tokens
+    state.input = total.input_tokens
+    state.cached = total.cached_input_tokens
     state.cache = total.input_tokens > 0 && Number.isFinite(total.cached_input_tokens)
       ? Math.min(100, Math.round(100 * total.cached_input_tokens / total.input_tokens)) : null
     const last = p.info.last_token_usage?.total_tokens
@@ -142,7 +144,7 @@ export async function sessionStats(target, id) {
   const quota = (account.quota?.time ?? 0) > (s.quota?.time ?? 0) ? account.quota : s.quota
   const elapsed = s.elapsed + (s.started ? Math.max(0, s.time - s.started) : 0)
   return {
-    ...s, quota, stale: !entry.checked || Date.now() - entry.checked > 15000,
+    ...s, quota, elapsed, stale: !entry.checked || Date.now() - entry.checked > 15000,
     speed: elapsed > 0 && s.output > 0 ? Math.round(s.output * 10000 / elapsed) / 10 : null,
   }
 }
