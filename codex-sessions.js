@@ -10,11 +10,13 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
   approvalBridgeStatus,
+  observedThreadRequest,
   decideApprovalRequest,
   ensureApprovalBridge,
   touchApprovalBridge,
   listApprovalRequests,
 } from './codex-approvals.js'
+import { turnRequest, turnSnapshot } from './codex-turns.js'
 import { sharedThreadStore } from './codex-threads.js'
 import {
   controlCodexThreadGoal,
@@ -23,6 +25,7 @@ import {
   isInteractiveCodexThread,
   listCodexThreads,
   normalizeThreadCwd,
+  normalizeThreadDetail,
   readCodexThreads,
 } from './remote-projects.js'
 import {
@@ -593,6 +596,11 @@ function trimKnownIds(ids) {
   return unique.length > MAX_KNOWN_TURN_IDS ? unique.slice(unique.length - MAX_KNOWN_TURN_IDS) : unique
 }
 
+function recordKnownTurns(entry, ids) {
+  entry.knownRemoteTurnIds = trimKnownIds(ids)
+  if (entry.pendingTurnId && entry.knownRemoteTurnIds.includes(entry.pendingTurnId)) delete entry.pendingTurnId
+}
+
 function stateForSession(sessions, sessionId, threadId) {
   const existing = sessions[sessionId]
   if (existing && existing.threadId === threadId) {
@@ -1098,7 +1106,7 @@ async function syncMappedSession(ctx, server, mapped, detail, state, threads, re
       newlyKnown.push(turnId)
       continue
     }
-    if (isDshEcho(rounds, turn, summary)) {
+    if ((turnId !== previous.pendingTurnId || turn.status !== 'completed') && isDshEcho(rounds, turn, summary)) {
       newlyKnown.push(turnId)
       continue
     }
@@ -1109,7 +1117,7 @@ async function syncMappedSession(ctx, server, mapped, detail, state, threads, re
   const cleanup = planLocalGoalCleanup(summary.goal, previous)
   const remoteGoalChanged = applyRemoteGoal(previous, remoteGoal, goalKnown)
   if (importRounds.length === 0 && cleanup.specs.length === 0) {
-    previous.knownRemoteTurnIds = trimKnownIds([...known, ...newlyKnown])
+    recordKnownTurns(previous, [...known, ...newlyKnown])
     previous.remoteUpdatedAt = Number(detail.updatedAt) || previous.remoteUpdatedAt || 0
     previous.serverId = server.id
     previous.remoteCwd = detail.cwd || previous.remoteCwd || ''
@@ -1123,7 +1131,7 @@ async function syncMappedSession(ctx, server, mapped, detail, state, threads, re
   }
 
   if (summary.live && summary.openTurn) {
-    previous.knownRemoteTurnIds = trimKnownIds([...known, ...newlyKnown])
+    recordKnownTurns(previous, [...known, ...newlyKnown])
     previous.remoteUpdatedAt = Number(detail.updatedAt) || previous.remoteUpdatedAt || 0
     previous.serverId = server.id
     previous.remoteCwd = detail.cwd || previous.remoteCwd || ''
@@ -1142,14 +1150,14 @@ async function syncMappedSession(ctx, server, mapped, detail, state, threads, re
       cleanup.specs,
     )
     if (!result.appended) {
-      previous.knownRemoteTurnIds = trimKnownIds([...known, ...newlyKnown])
+      recordKnownTurns(previous, [...known, ...newlyKnown])
       previous.serverId = server.id
       previous.remoteCwd = detail.cwd || previous.remoteCwd || ''
       previous.syncedAt = Date.now()
       state.sessions[sessionId] = previous
       return { kind: 'deferred' }
     }
-    previous.knownRemoteTurnIds = trimKnownIds([...known, ...newlyKnown, ...importTurnIds])
+    recordKnownTurns(previous, [...known, ...newlyKnown, ...importTurnIds])
     previous.remoteUpdatedAt = Number(detail.updatedAt) || previous.remoteUpdatedAt || 0
     previous.serverId = server.id
     previous.remoteCwd = detail.cwd || previous.remoteCwd || ''
@@ -1326,6 +1334,22 @@ export function readRemoteGoalForSession(sessionId, entry = mappedRemoteThread(s
   return { ...entry.remoteGoal, threadId: entry.threadId, serverId: entry.serverId, syncedAt: entry.syncedAt || 0 }
 }
 
+// Serialize cursor writes with imports and Goal edits to avoid stale file snapshots.
+export function rememberRemoteTurn(sessionId, target, threadId, turnId, pending = false) {
+  const run = () => {
+    const state = readSyncState()
+    const entry = stateForSession(state.sessions, sessionId, threadId)
+    entry.serverId = target.serverId
+    entry.remoteCwd = target.remotePath
+    if (pending) entry.pendingTurnId = turnId
+    else if (turnId) recordKnownTurns(entry, [...entry.knownRemoteTurnIds, turnId])
+    state.sessions[sessionId] = entry
+    writeSyncState(state)
+  }
+  syncChain = syncChain.then(run, run)
+  return syncChain
+}
+
 export function mappedRemoteThread(sessionId) {
   if (typeof sessionId !== 'string' || !sessionId) return undefined
   const entry = readSyncState().sessions[sessionId]
@@ -1335,6 +1359,8 @@ export function mappedRemoteThread(sessionId) {
 export async function controlRemoteTurn(ctx, rawConfig, body) {
   const entry = mappedRemoteThread(body.sessionId)
   if (!entry || entry.threadId !== body.threadId) throw new Error('Remote thread mapping changed.')
+  const request = observedThreadRequest(body.sessionId, entry.threadId)
+  if (request) return operateLiveTurn(request, entry.threadId, body)
   const server = findServer(ctx, entry.serverId, rawConfig)
   if (!server) throw new Error('Remote server unavailable.')
   const target = await serverTargetFor(ctx, server)
@@ -1412,19 +1438,34 @@ export async function ensureRemoteApprovalBridge(ctx, rawConfig, sessionId) {
   const entry = state.sessions[key]
   if (!entry || typeof entry.threadId !== 'string' || !entry.threadId) return
   if (typeof entry.serverId !== 'string' || !entry.serverId) return
-  const existingOnly = entry.remoteGoal?.status !== 'active'
+  const existingOnly = entry.remoteGoal?.status !== 'active' && !entry.pendingTurnId
   if (touchApprovalBridge(key, entry.threadId, existingOnly)) return
   const server = findServer(ctx, entry.serverId, rawConfig)
   if (!server) return
   const target = await serverTargetFor(ctx, server)
-  ensureApprovalBridge(key, target, entry.threadId, existingOnly)
+  ensureApprovalBridge(key, target, entry.threadId, existingOnly, openThreadConnection, thread => {
+    const run = async () => {
+      if (thread?.id !== entry.threadId || turnRequest(key)) return
+      const state = readSyncState()
+      const current = state.sessions[key]
+      if (current?.threadId !== thread.id || current.serverId !== server.id) return
+      const known = new Set(current.knownRemoteTurnIds)
+      if (!thread.turns?.some(turn => isCompletedRemoteTurn(turn) && turn.id && !known.has(turn.id))) return
+      const result = await syncMappedSession(ctx, server, { sessionId: key, threadId: thread.id },
+        normalizeThreadDetail(thread), state, sharedThreadStore(), undefined, false)
+      if (result.kind === 'failed') throw new Error(result.error)
+      writeSyncState(state)
+    }
+    syncChain = syncChain.then(run, run)
+    return syncChain
+  })
 }
 
 /** Pending Codex approvals plus the state of the approval connection. */
 export function listRemoteApprovals(sessionId) {
   return {
     approvals: listApprovalRequests(sessionId),
-    bridge: approvalBridgeStatus(sessionId),
+    bridge: { ...approvalBridgeStatus(sessionId), turn: turnSnapshot(sessionId) },
   }
 }
 

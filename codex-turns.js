@@ -1,15 +1,19 @@
-import { openCodexAppServerConnection } from './remote-projects.js'
+import { setTimeout as delay } from 'node:timers/promises'
+import { hydrateThread, openCodexAppServerConnection } from './remote-projects.js'
 import { attachTurnApprovals } from './codex-approvals.js'
 
 const servers = new Map()
 const snapshots = new Map()
 const active = new Map()
+let generation = 0
 
 export const turnSnapshot = sessionId => snapshots.get(sessionId)
 export const turnRequest = sessionId => active.get(sessionId)?.request
 
 export function closeTurnConnections() {
+  generation++
   for (const server of servers.values()) {
+    server.unloading = true
     server.disconnect()
     void server.ready.then(connection => connection.close(), () => {})
   }
@@ -63,7 +67,7 @@ function recordActivity(state, item) {
   if (!label) return
   const entry = {
     id: item.id, label: String(label).slice(0, 1000), status: item.status,
-    output: item.aggregatedOutput?.slice(-4000),
+    output: item.aggregatedOutput?.slice(-4000) ?? state.items.find(i => i.id === item.id)?.output,
   }
   state.items = [...state.items.filter(i => i.id !== item.id), entry].slice(-25)
 }
@@ -77,13 +81,14 @@ function timeout(value, fallback) {
 // a lost acknowledgement is ambiguous and must not cause another turn/start.
 export async function* runAppTurn({
   target, sessionId, threadId, prompt, images = [], model, effort, permissions = {},
-  signal, onThread, onComplete, connect = openCodexAppServerConnection,
+  signal, onThread, onStarted, onComplete, connect = openCodexAppServerConnection,
   idleMs = timeout(process.env.DSH_REMOTE_CODEX_IDLE_MS, 1800000),
   totalMs = timeout(process.env.DSH_REMOTE_CODEX_TOTAL_MS, 0),
 }) {
   signal?.throwIfAborted()
   if (!sessionId || process.env.DSH_REMOTE_CODEX_TRANSPORT === 'exec') return false
   if (active.has(sessionId)) throw new Error('Remote session is already busy.')
+  const epoch = generation
   const route = {}
   active.set(sessionId, route)
   let server = getServer(target, connect)
@@ -105,13 +110,17 @@ export async function* runAppTurn({
     if (idleMs) idle = setTimeout(() => stop(new Error('Remote Codex idle timeout.')), idleMs)
   }
   const bind = request => {
+    if (server.closed) throw new Error('Remote Codex connection closed.')
     if (server.routes.has(threadId)) throw new Error('Remote thread is already busy.')
     route.request = request
     route.approvals = attachTurnApprovals(sessionId, threadId, request)
     server.routes.set(threadId, route)
   }
   const unbind = () => {
-    if (server.routes.get(threadId) === route) server.routes.delete(threadId)
+    if (server.routes.get(threadId) === route) {
+      server.routes.delete(threadId)
+      if (!server.closed) void route.request('thread/unsubscribe', { threadId }).catch(() => {})
+    }
     route.approvals?.close()
     route.approvals = null
     route.request = null
@@ -125,21 +134,31 @@ export async function* runAppTurn({
       return false
     }
     signal?.throwIfAborted()
+    if (server.closed) throw new Error('Remote Codex connection closed.')
     if (threadId && server.routes.has(threadId)) throw new Error('Remote thread is already busy.')
     const config = {
       cwd: target.remotePath || undefined, model: model || undefined,
       sandbox: permissions.sandbox, approvalPolicy: permissions.approval,
     }
-    const { thread } = await connection.request(threadId ? 'thread/resume' : 'thread/start',
-      threadId ? { ...config, threadId } : config)
+    let thread
+    try {
+      const result = await connection.request(threadId ? 'thread/resume' : 'thread/start',
+        threadId ? { ...config, threadId } : config)
+      thread = result.thread
+    } catch (error) {
+      if (error.rpcCode === -32601) return false
+      throw error
+    }
     if (!thread?.id || (threadId && thread.id !== threadId)) throw new Error('Unexpected remote thread.')
     if (thread.status?.type === 'active' || thread.turns?.at(-1)?.status === 'inProgress') {
+      if (!server.routes.has(thread.id)) void connection.request('thread/unsubscribe', { threadId: thread.id }).catch(() => {})
       throw new Error('Remote thread is already busy.')
     }
     threadId = thread.id
     bind(connection.request)
     await onThread(threadId)
     signal?.throwIfAborted()
+    if (server.closed) throw new Error('Remote Codex connection closed before turn submission.')
     state = { threadId, status: 'running', items: [], diff: '' }
     snapshots.set(sessionId, state)
     signal?.addEventListener('abort', abort)
@@ -148,7 +167,11 @@ export async function* runAppTurn({
     const { turn } = await connection.request('turn/start', { threadId, input, effort: effort || undefined })
     if (!turn?.id) throw new Error('Missing remote turn id.')
     state.turnId = route.id = turn.id
-    if (turn.status && turn.status !== 'inProgress') route.push({ method: 'turn/completed', params: { turn } })
+    onStarted?.(threadId, route.id)
+    if (turn.status && turn.status !== 'inProgress') {
+      for (const item of turn.items || []) route.push({ method: 'item/completed', params: { turnId: turn.id, item } })
+      route.push({ method: 'turn/completed', params: { turn } })
+    }
     resetIdle()
     while (true) {
       if (stopped) {
@@ -160,24 +183,39 @@ export async function* runAppTurn({
       if (stopped) continue
       const event = queue.shift()
       if (event.disconnected) {
+        if (server.unloading) throw new Error('Remote Codex plugin stopped.')
         unbind()
-        server = getServer(target, connect)
-        const next = await server.ready
+        let next
+        for (const wait of [0, 1000, 3000]) {
+          if (wait) await delay(wait)
+          if (epoch !== generation) throw new Error('Remote Codex plugin stopped.')
+          server = getServer(target, connect)
+          try {
+            next = await server.ready
+            break
+          } catch (error) {
+            if (wait === 3000) throw error
+          }
+        }
         bind(next.request)
         // Resume the subscription, never replay the prompt. Reconcile missed items
         // against the snapshot before consuming post-resume notifications.
         const result = await next.request('thread/resume', { threadId })
-        const current = result.thread?.turns?.find(t => t.id === route.id)
+        const resumed = await hydrateThread(next.request, threadId, result)
+        const current = resumed.turns?.find(t => t.id === route.id)
         if (!current) throw new Error('Remote turn unavailable after reconnect. Refresh sessions.')
-        const replay = current.items.map(item => ({ method: 'item/completed', params: { turnId: route.id, item } }))
+        const replay = (current.items || []).map(item => ({ method: 'item/completed', params: { turnId: route.id, item } }))
         if (current.status !== 'inProgress') replay.push({ method: 'turn/completed', params: { turn: current } })
         queue.unshift(...replay)
         continue
       }
       const { method, params: p } = event
-      if ((p.turnId || p.turn?.id) !== route.id) continue
+      if ((p.turnId || p.turn?.id) !== route.id || (p.turn?.id && p.turn.id !== route.id)) continue
       resetIdle()
-      if (method === 'turn/diff/updated') state.diff = String(p.diff || '').slice(0, 100000)
+      if (method === 'turn/diff/updated') {
+        const diff = String(p.diff || '')
+        state.diff = diff.length > 100000 ? diff.slice(0, 100000) + '\n…' : diff
+      }
       if (method === 'thread/tokenUsage/updated') {
         const last = p.tokenUsage?.last
         if (last) usage = { input_tokens: last.inputTokens, output_tokens: last.outputTokens, cached_input_tokens: last.cachedInputTokens }
@@ -195,7 +233,7 @@ export async function* runAppTurn({
       if (method === 'item/completed' && ['agentMessage', 'reasoning'].includes(p.item.type)) {
         const { id, type, summary } = p.item
         const text = type === 'reasoning' ? summary?.join('\n') : p.item.text
-        if (text && text !== texts.get(id)) {
+        if (text && !texts.get(id)?.startsWith(text)) {
           texts.set(id, text)
           yield { type: 'item.completed', item: { id, type: type === 'reasoning' ? type : 'agent_message', text } }
         }

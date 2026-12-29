@@ -499,7 +499,7 @@ function openCodexAppServerWebSocket(url, timeoutMs, options = {}) {
     const waiter = pending.get(message.id)
     pending.delete(message.id)
     clearTimeout(waiter.timer)
-    if (message.error) waiter.reject(new Error(String(message.error.message || 'Codex app-server error')))
+    if (message.error) waiter.reject(Object.assign(new Error(String(message.error.message || 'Codex app-server error')), { rpcCode: message.error.code }))
     else waiter.resolve(message.result)
   })
   ws.addEventListener('close', (event) => {
@@ -936,7 +936,7 @@ function visibleThreadItems(items) {
   return visible
 }
 
-function normalizeThreadDetail(thread) {
+export function normalizeThreadDetail(thread) {
   const summary = normalizeThreadSummary(thread)
   if (!summary) return undefined
   return {
@@ -1010,6 +1010,32 @@ export async function listCodexThreads(target, options = {}) {
   }, { timeoutMs: Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : THREAD_SYNC_TIMEOUT_MS })
 }
 
+export async function hydrateThread(request, threadId, result) {
+  if (result?.thread?.id !== threadId) throw new Error('Unexpected remote thread.')
+  // Recent servers return metadata only even with includeTurns.
+  if (result?.thread && !result.thread.turns?.length) {
+    const turns = []
+    const seen = new Set()
+    let cursor
+    do {
+      seen.add(cursor)
+      let page
+      try {
+        page = await request('thread/turns/list', {
+          threadId, sortDirection: 'asc', itemsView: 'full', limit: 100, cursor,
+        })
+      } catch (error) {
+        if (!cursor && /unknown method|method not found|unsupported method/i.test(error.message)) break
+        throw error
+      }
+      turns.push(...page.data)
+      cursor = page.nextCursor
+    } while (cursor && !seen.has(cursor))
+    result.thread.turns = turns
+  }
+  return result.thread
+}
+
 /**
  * Read one or more remote Codex threads in a single app-server process. The
  * result contains the thread metadata plus its visible user/assistant items.
@@ -1036,27 +1062,7 @@ export async function readCodexThreads(target, threadIds, options = {}) {
     for (const threadId of ids) {
       try {
         const result = await request('thread/read', { threadId, includeTurns: true })
-        // Recent servers return metadata only even with includeTurns.
-        if (result?.thread && !result.thread.turns?.length) {
-          const turns = []
-          const seen = new Set()
-          let cursor
-          do {
-            seen.add(cursor)
-            let page
-            try {
-              page = await request('thread/turns/list', {
-                threadId, sortDirection: 'asc', itemsView: 'full', limit: 100, cursor,
-              })
-            } catch (error) {
-              if (!cursor && /unknown method|method not found|unsupported method/i.test(error.message)) break
-              throw error
-            }
-            turns.push(...page.data)
-            cursor = page.nextCursor
-          } while (cursor && !seen.has(cursor))
-          result.thread.turns = turns
-        }
+        await hydrateThread(request, threadId, result)
         const detail = normalizeThreadDetail(result && result.thread)
         if (detail) threads.push(detail)
         else errors.push({ threadId, error: 'Codex returned no thread data.' })

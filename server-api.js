@@ -15,7 +15,7 @@ import {
 } from './server-config.js'
 import { serverQuota, sessionStats } from './codex-stats.js'
 import { sharedThreadStore } from './codex-threads.js'
-import { resolveRemoteTarget, resolveDefaultRemoteTarget } from './remote-context.js'
+import { resolveSessionCwd, isRemoteWorkspaceCwd, resolveRemoteTarget, resolveDefaultRemoteTarget } from './remote-context.js'
 import { getCodexModelCatalog } from './remote-models.js'
 import {
   controlRemoteGoal,
@@ -191,7 +191,8 @@ async function handleApi(ctx, state, url, method, bodyText) {
         if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
         const entry = mappedRemoteThread(sessionId)
         return jsonResponse(200, {
-          ok: true, threadId: entry?.threadId, goal: entry ? readRemoteGoalForSession(sessionId, entry) || null : null,
+          ok: true, remote: Boolean(entry || isRemoteWorkspaceCwd(resolveSessionCwd(ctx, sessionId))),
+          threadId: entry?.threadId, goal: entry ? readRemoteGoalForSession(sessionId, entry) || null : null,
         })
       }
       if (method === 'POST') {

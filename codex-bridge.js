@@ -3,10 +3,12 @@
 // that owns the current remote workspace. DSH sends the ordinary agent-loop
 // request; this adapter ignores DSH's system prompt and tool schemas and lets
 // Codex use its own remote Codex configuration, tools, MCP servers and model.
-// Only the user/assistant text is exchanged through DSH's timeline.
+// Tool activity is displayed separately so DSH never executes remote tools twice.
 
 import { resolveRemoteTarget, discoverCodexCommand, resolveSessionCwd } from './remote-context.js'
-import { mappedRemoteThread } from './codex-sessions.js'
+import { observedThreadRequest } from './codex-approvals.js'
+import { runAppTurn } from './codex-turns.js'
+import { mappedRemoteThread, rememberRemoteTurn } from './codex-sessions.js'
 import { openThreadConnection, operateLiveTurn, questionText } from './remote-projects.js'
 import { sharedThreadStore } from './codex-threads.js'
 import { runSshLines, cmdQuote, posixQuote } from './remote-ssh.js'
@@ -279,8 +281,6 @@ export class RemoteCodexAdapter {
     if (!target) {
       throw llmError('Remote Codex needs a remote workspace or a configured SSH host.', 'MODEL_UNSUPPORTED')
     }
-    const command = await discoverCodexCommand(ctx, target)
-    target.command = command
 
     const threadId = sessionId ? this.threads.get(sessionId) : undefined
     const prompt = buildCodexPrompt(options.messages, Boolean(threadId))
@@ -302,8 +302,10 @@ export class RemoteCodexAdapter {
       throw llmError(`Remote Codex model "${options.model}" does not declare image input.`, 'UNSUPPORTED_CONTENT')
     }
     const mapping = threadId && !promptImages.length && mappedRemoteThread(sessionId)
+    const observed = mapping && observedThreadRequest(sessionId, threadId)
     if (mapping && mapping.threadId === threadId && mapping.serverId === target.serverId &&
-        await steerComposerText(target, threadId, prompt, options.signal)) {
+        await steerComposerText(target, threadId, prompt, options.signal, observed
+          ? async () => ({ request: observed, close() {} }) : undefined)) {
       const text = '已将指令发送到正在运行的远程轮次。'
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }
@@ -328,12 +330,6 @@ export class RemoteCodexAdapter {
         }
         for (const imagePath of remoteImages.paths) extraArgs.push('--image', imagePath)
       }
-      const script = buildCodexRemoteScript(target, command, {
-        json: true,
-        threadId,
-        extraArgs,
-      })
-
       const lineState = { exitCode: null, stderr: '', aborted: false, timedOut: false }
       const itemStates = new Map()
       let text = ''
@@ -348,18 +344,41 @@ export class RemoteCodexAdapter {
       let failureCode = 'UNKNOWN'
       let lastErrorEvent = ''
 
-      try {
+      const threads = this.threads
+      async function* events() {
+        const handled = yield* runAppTurn({
+          target, sessionId, threadId, prompt, signal: options.signal,
+          images: remoteImages?.paths, model: selectedModel, effort: selectedEffort, permissions,
+          onThread(id) {
+            threads.set(sessionId, id)
+            return rememberRemoteTurn(sessionId, target, id)
+          },
+          onStarted(id, turnId) {
+            // Failure to checkpoint must not detach a submitted turn.
+            void rememberRemoteTurn(sessionId, target, id, turnId, true).catch(() => {})
+          },
+          onComplete(id, turnId) {
+            if (text) return rememberRemoteTurn(sessionId, target, id, turnId)
+          },
+        })
+        if (handled) {
+          lineState.exitCode = 0
+          return
+        }
+        options.signal?.throwIfAborted()
+        const command = await discoverCodexCommand(ctx, target)
+        const script = buildCodexRemoteScript(target, command, { json: true, threadId, extraArgs })
         for await (const line of runSshLines(target, script, {
-          signal: options.signal,
-          timeoutMs: target.timeoutMs || 600000,
-          input: prompt,
-          state: lineState,
+          signal: options.signal, timeoutMs: target.timeoutMs, input: prompt, state: lineState,
         })) {
-          if (options.signal?.aborted) break
-          const trimmed = String(line || '').trim()
-          if (!trimmed.startsWith('{')) continue
           let event
-          try { event = JSON.parse(trimmed) } catch { continue }
+          try { event = JSON.parse(line) } catch { continue }
+          yield event
+        }
+      }
+      try {
+        for await (const event of events()) {
+          if (event?.type === 'turn.interrupted') lineState.aborted = true
           if (!event || typeof event !== 'object') continue
 
           if (event.type === 'thread.started' && typeof event.thread_id === 'string' && event.thread_id) {

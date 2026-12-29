@@ -4,7 +4,7 @@
 // it is the client the app-server talks to while a Goal turn waits on a human
 // decision.
 
-import { openThreadConnection, REQUEST_CLEARED } from './remote-projects.js'
+import { hydrateThread, openThreadConnection, REQUEST_CLEARED } from './remote-projects.js'
 
 const RETRY_DELAY_MS = 5000
 const bridges = new Map()
@@ -194,8 +194,8 @@ export function attachTurnApprovals(sessionId, threadId, request) {
     notify: message => resolveRequest(bridge, 1, message),
     close() {
       disposeBridge(bridge, sessionId)
-      if (previous && !previous.existingOnly) {
-        ensureApprovalBridge(sessionId, previous.target, previous.threadId, false, previous.connect)
+      if (previous && !previous.existingOnly && previous.threadId === threadId && !bridge.unloading) {
+        ensureApprovalBridge(sessionId, previous.target, previous.threadId, false, previous.connect, previous.onThread)
       }
     },
   }
@@ -219,7 +219,18 @@ function startBridgeConnection(bridge) {
         clientName: 'dsh-remote-codex-approvals',
         onServerRequest: (message) => handleServerRequest(bridge, generation, message),
         existingOnly,
-        onNotification: message => resolveRequest(bridge, generation, message),
+        onNotification: message => {
+          resolveRequest(bridge, generation, message)
+          if (bridge.onThread && message.method === 'turn/completed' &&
+              message.params?.threadId === bridge.threadId && bridge.generation === generation && !bridge.disposed) {
+            // Completion notifications may omit items. Read just the observed thread.
+            void connection.request('thread/read', { threadId: bridge.threadId, includeTurns: true })
+              .then(result => hydrateThread(connection.request, bridge.threadId, result))
+              .then(thread => {
+                if (!bridge.disposed && generation === bridge.generation) return bridge.onThread(thread)
+              }).catch(error => { bridge.error = String(error.message || error) })
+          }
+        },
         onClose: () => markBridgeDisconnected(bridge, generation, 'The remote approval connection closed.'),
       })
       if (bridge.disposed || bridge.generation !== generation) {
@@ -227,10 +238,16 @@ function startBridgeConnection(bridge) {
         return
       }
       bridge.connection = connection
-      await connection.request('thread/resume', { threadId: bridge.threadId })
+      const resumed = await connection.request('thread/resume', { threadId: bridge.threadId })
       if (bridge.disposed || bridge.generation !== generation) {
         await connection.close()
         return
+      }
+      if (resumed?.thread && bridge.onThread) {
+        void hydrateThread(connection.request, bridge.threadId, resumed)
+          .then(thread => {
+            if (!bridge.disposed && generation === bridge.generation) return bridge.onThread(thread)
+          }).catch(error => { bridge.error = String(error.message || error) })
       }
       bridge.connected = true
       bridge.connecting = false
@@ -265,6 +282,7 @@ function startBridgeConnection(bridge) {
 
 function createPendingApproval(bridge, options) {
   return new Promise((resolve, reject) => {
+    if (bridge.disposed) return reject(new Error('The approval bridge was closed.'))
     const id = nextApprovalId()
     bridge.pending.set(id, {
       id,
@@ -381,7 +399,7 @@ function disposeBridge(bridge, key) {
  * @param {object} target - remote SSH target (including the resolved password)
  * @param {string} threadId - remote Codex thread id
  */
-export function ensureApprovalBridge(sessionId, target, threadId, existingOnly = false, connect = openThreadConnection) {
+export function ensureApprovalBridge(sessionId, target, threadId, existingOnly = false, connect = openThreadConnection, onThread) {
   const key = typeof sessionId === 'string' ? sessionId : ''
   const id = typeof threadId === 'string' ? threadId.trim() : ''
   if (!key || !id || !target) return
@@ -390,7 +408,7 @@ export function ensureApprovalBridge(sessionId, target, threadId, existingOnly =
   if (existing) disposeBridge(existing, key)
   const bridge = {
     sessionId: key,
-    existingOnly, connect,
+    existingOnly, connect, onThread,
     target,
     threadId: id,
     connection: null,
@@ -434,6 +452,11 @@ export function listApprovalRequests(sessionId) {
   const bridge = bridges.get(sessionId)
   if (!bridge) return []
   return [...bridge.pending.values()].map(serializableApproval)
+}
+
+export function observedThreadRequest(sessionId, threadId) {
+  const bridge = bridges.get(sessionId)
+  if (bridge?.connected && bridge.threadId === threadId) return bridge.connection?.request
 }
 
 export function approvalBridgeStatus(sessionId) {
@@ -493,6 +516,7 @@ export function decideApprovalRequest(sessionId, approvalId, decisionId, answers
 /** Close every persistent approval connection (plugin unload/restart). */
 export function closeAllApprovalBridges() {
   for (const [key, bridge] of [...bridges.entries()]) {
+    bridge.unloading = true
     disposeBridge(bridge, key)
   }
 }

@@ -135,6 +135,11 @@ window.__ModuleLoader__.load({
       'menu.downloadLocalProject': '从服务器同步到本地',
       'menu.gitSync': 'Git 同步',
       'turn.active': '远程运行中',
+      'turn.completed': '远程任务已完成',
+      'turn.failed': '远程任务失败',
+      'turn.interrupted': '远程任务已停止',
+      'turn.activity': '执行记录与文件变更',
+      'turn.waiting': '远程任务需要你的确认',
       'turn.interrupt': '停止本轮',
       'turn.stopping': '已请求停止',
       'turn.changed': '本轮已结束或切换，操作未执行。',
@@ -274,6 +279,11 @@ window.__ModuleLoader__.load({
       'menu.downloadLocalProject': 'Sync server changes to local',
       'menu.gitSync': 'Git sync',
       'turn.active': 'Running remotely',
+      'turn.completed': 'Remote task completed',
+      'turn.failed': 'Remote task failed',
+      'turn.interrupted': 'Remote task stopped',
+      'turn.activity': 'Activity and changes',
+      'turn.waiting': 'Remote task needs your attention',
       'turn.interrupt': 'Stop this turn',
       'turn.stopping': 'Stop requested',
       'turn.changed': 'The turn ended or changed. Action skipped.',
@@ -2003,19 +2013,23 @@ window.__ModuleLoader__.load({
         }
         let alive = true
         setGoal(null)
+        let discovery
         const load = () => {
+          clearTimeout(discovery)
           api('GET', SESSION_GOAL_PATH + '?sessionId=' + encodeURIComponent(sessionId))
             .then((data) => {
               if (!alive) return
+              if (data?.remote && !data.threadId) discovery = setTimeout(load, 1500)
               setMapping(data?.threadId ? { sessionId, threadId: data.threadId } : null)
               setGoal(data?.goal || null)
             })
-            .catch(() => {})
+            .catch(() => { if (alive) discovery = setTimeout(load, 5000) })
         }
         load()
         window.addEventListener(SESSIONS_SYNCED_EVENT, load)
         return () => {
           alive = false
+          clearTimeout(discovery)
           window.removeEventListener(SESSIONS_SYNCED_EVENT, load)
         }
       }, [sessionId])
@@ -2036,12 +2050,22 @@ window.__ModuleLoader__.load({
         }
         let alive = true
         let loading = false
+        let lastStatus, lastApproval
         const load = () => {
           if (loading) return
           loading = true
           api('GET', SESSION_APPROVALS_PATH + '?sessionId=' + encodeURIComponent(sessionId))
             .then((data) => {
               if (!alive) return
+              const turn = data?.bridge?.turn
+              const status = turn?.turnId + '/' + turn?.status
+              if (lastStatus && status !== lastStatus && ['completed', 'failed', 'interrupted'].includes(turn?.status)) {
+                showRemoteCodexToast(runtimeT('turn.' + turn.status), turn.status === 'failed' ? 'error' : 'info')
+              }
+              lastStatus = status
+              const approval = data?.approvals?.[0]?.id
+              if (approval && approval !== lastApproval) showRemoteCodexToast(runtimeT('turn.waiting'), 'info')
+              lastApproval = approval
               setApprovals(data && Array.isArray(data.approvals) ? data.approvals : [])
               setApprovalBridge(data && data.bridge ? data.bridge : null)
             })
@@ -2214,6 +2238,15 @@ window.__ModuleLoader__.load({
         t: goalT,
       })
       const approvalNodes = []
+      const turn = approvalBridge?.turn
+      if (turn?.threadId === mapping.threadId && (turn.items.length || turn.diff)) {
+        approvalNodes.push(h('details', { key: turn.turnId, style: { ...A.card, maxHeight: '32vh', overflow: 'auto' } },
+          h('summary', { style: { cursor: 'pointer' } }, runtimeT('turn.activity') + ' · ' + turn.items.length),
+          ...turn.items.map(item => h('details', { key: item.id },
+            h('summary', null, [item.status, item.label].filter(Boolean).join(' · ')),
+            item.output && h('pre', { style: A.pre }, item.output))),
+          turn.diff && h('pre', { style: A.pre }, turn.diff)))
+      }
       if (approvalError) {
         approvalNodes.push(h('div', {
           key: 'approval-error',
