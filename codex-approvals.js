@@ -180,12 +180,12 @@ function resolveRequest(bridge, generation, { method, params }) {
 }
 
 // Borrow the turn transport. Disposing this session must never close the shared socket.
-export function attachTurnApprovals(sessionId, threadId, request) {
+export function attachTurnApprovals(sessionId, threadId, request, ctx) {
   const previous = bridges.get(sessionId)
   if (previous?.live || previous?.pending.size) throw new Error('Remote session is already busy.')
   if (previous) disposeBridge(previous, sessionId)
   const bridge = {
-    sessionId, threadId, live: true, connected: true, generation: 1,
+    sessionId, threadId, ctx, live: true, connected: true, generation: 1,
     pending: new Map(), connection: { request, close() {} },
   }
   bridges.set(sessionId, bridge)
@@ -280,11 +280,84 @@ function startBridgeConnection(bridge) {
   })()
 }
 
+// Only a live adapter turn owns an open DSH turn. Background Goal observers
+// must not append approval audit events between turns.
+function nativeInteraction(bridge, record) {
+  const { ctx, sessionId } = bridge
+  const agent = ctx?.get?.('agents')?.get(sessionId)
+  if (!agent?.session) return
+  const { kind, params, decisions } = record
+  if (kind === 'userInput') {
+    const service = ctx.get('userQuestions')
+    if (!service?.ask || params.questions.some(q => q.isSecret)) return
+    // Never forward arbitrary protocol fields (e.g. DSH plan-review intents).
+    const questions = params.questions.map(({ id, question, header, options }) => ({
+      id, question, ...(header ? { header } : {}),
+      ...(options?.length ? { options: options.map(({ label, description }) =>
+        description ? { label, description } : { label }) } : {}),
+    }))
+    return async signal => {
+      const response = await service.ask({ agent, questions, signal })
+      const rows = response?.answers
+      if (!Array.isArray(rows) || rows.length !== questions.length) return
+      const entries = []
+      for (const q of params.questions) {
+        const row = rows.find(r => r.id === q.id)
+        if (!Array.isArray(row?.selected) || row.selected.length > 1) return
+        const custom = row.custom?.trim()
+        if (custom && (row.selected.length || (q.options?.length && !q.isOther))) return
+        const value = custom ? row.custom : row.selected[0]
+        if (!custom && !q.options?.some(o => o.label === value)) return
+        entries.push([q.id, value])
+      }
+      return ['answer', Object.fromEntries(entries)]
+    }
+  }
+
+  const approval = ctx.get('approval')
+  if (!approval?.request || !['command', 'permissions'].includes(kind)) return
+  // Session grants and rule changes require the full Codex choice set.
+  if (decisions.get('accept') !== 'accept' || decisions.get('decline') !== 'decline' ||
+      [...decisions.keys()].some(key => !['accept', 'decline', 'cancel'].includes(key))) return
+  const command = kind === 'command'
+  if (command && (typeof params.command !== 'string' || !params.command.trim() ||
+      params.additionalPermissions || params.networkApprovalContext)) return
+  const reason = [
+    command ? 'Codex · ' + JSON.stringify(params.command)
+      : 'Codex · 本轮权限 / Turn permissions · ' + JSON.stringify(params.permissions || {}),
+    params.cwd, params.reason,
+  ].filter(Boolean).join(' — ')
+  return async signal => {
+    const outcome = await approval.request({ agent, toolName: 'codex.' + kind, reason, signal })
+    if (outcome === 'allowed-once') return ['accept']
+    if (outcome === 'rejected') return ['decline']
+    if (outcome === 'cancelled') return [decisions.has('cancel') ? 'cancel' : 'decline']
+  }
+}
+
+async function presentNative(bridge, record) {
+  try {
+    const present = nativeInteraction(bridge, record)
+    if (!present) return
+    const controller = new AbortController()
+    record.native = controller
+    const decision = await present(controller.signal)
+    if (decision && !controller.signal.aborted && bridge.pending.get(record.id) === record) {
+      settleApproval(bridge, record, ...decision)
+    }
+  } catch {
+    // Unsupported hosts, unavailable answerers and invalid answers fall back
+    // to the original interactive card. Never infer consent from a failure.
+  } finally {
+    record.native = null
+  }
+}
+
 function createPendingApproval(bridge, options) {
   return new Promise((resolve, reject) => {
     if (bridge.disposed) return reject(new Error('The approval bridge was closed.'))
     const id = nextApprovalId()
-    bridge.pending.set(id, {
+    const record = {
       id,
       kind: options.kind,
       requestId: options.requestId,
@@ -293,9 +366,17 @@ function createPendingApproval(bridge, options) {
       decisions: options.decisions,
       details: options.details || null,
       createdAt: Date.now(),
-      resolve,
-      reject,
-    })
+      resolve(value) {
+        record.native?.abort()
+        resolve(value)
+      },
+      reject(error) {
+        record.native?.abort()
+        reject(error)
+      },
+    }
+    bridge.pending.set(id, record)
+    void presentNative(bridge, record)
   })
 }
 
@@ -451,7 +532,7 @@ export function touchApprovalBridge(sessionId, threadId, existingOnly = false) {
 export function listApprovalRequests(sessionId) {
   const bridge = bridges.get(sessionId)
   if (!bridge) return []
-  return [...bridge.pending.values()].map(serializableApproval)
+  return [...bridge.pending.values()].filter(record => !record.native).map(serializableApproval)
 }
 
 export function observedThreadRequest(sessionId, threadId) {
@@ -481,7 +562,12 @@ export function decideApprovalRequest(sessionId, approvalId, decisionId, answers
   const bridge = bridges.get(sessionId)
   if (!bridge) throw approvalError('APPROVAL_NOT_FOUND', 'No approval bridge is active for this session.')
   const record = bridge.pending.get(approvalId)
-  if (!record) throw approvalError('APPROVAL_NOT_FOUND', 'The approval request is no longer pending.')
+  if (!record || record.native) throw approvalError('APPROVAL_NOT_FOUND', 'The approval request is no longer pending.')
+  return settleApproval(bridge, record, decisionId, answers)
+}
+
+function settleApproval(bridge, record, decisionId, answers) {
+  const approvalId = record.id
   if (record.kind === 'userInput') {
     const entries = record.params.questions.map(q => {
       const value = answers?.[q.id]

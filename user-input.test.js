@@ -1,7 +1,7 @@
 ﻿import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  ensureApprovalBridge, closeAllApprovalBridges, listApprovalRequests, decideApprovalRequest,
+  attachTurnApprovals, ensureApprovalBridge, closeAllApprovalBridges, listApprovalRequests, decideApprovalRequest,
 } from './codex-approvals.js'
 import { REQUEST_CLEARED, questionText } from './remote-projects.js'
 
@@ -56,4 +56,95 @@ test('CLI and history show questions but omit unrelated tool arguments', () => {
   const args = JSON.stringify({ questions: [{ title: 'Scope?', options: ['All'] }] })
   assert.equal(questionText({ name: 'request_user_input_async', arguments: args }), 'Scope?\n- All')
   assert.equal(questionText({ name: 'exec', arguments: args }), '')
+})
+
+function nativeFixture(t, services) {
+  const agent = { id: 's', session: {} }
+  const ctx = { get: key => key === 'agents' ? { get: id => id === agent.id ? agent : null } : services[key] }
+  const bridge = attachTurnApprovals('s', 'th', async () => ({}), ctx)
+  t.after(() => bridge.close())
+  const request = (method, params, id = 1) => bridge.request({
+    id, method: 'item/' + method, params: { threadId: 'th', turnId: 'turn', ...params },
+  })
+  return { bridge, agent, request, cards: () => listApprovalRequests('s') }
+}
+
+test('native approval routes one-time command and turn permissions, never escalating scope', async t => {
+  const calls = []
+  const replies = ['allowed-once', 'rejected', 'allowed-once', 'cancelled']
+  const { agent, request, cards } = nativeFixture(t, {
+    approval: { async request(req) { calls.push(req); return replies.shift() } },
+  })
+  const command = () => request('commandExecution/requestApproval', { command: 'npm test', cwd: '/repo' })
+  const first = command()
+  assert.deepEqual(cards(), [])
+  assert.deepEqual(await first, { decision: 'accept' })
+  assert.equal(calls[0].agent, agent)
+  assert.match(calls[0].reason, /npm test.*repo/)
+  assert.deepEqual(await command(), { decision: 'decline' })
+  const permissions = { network: { enabled: true } }
+  assert.deepEqual(await request('permissions/requestApproval', { permissions }), { permissions, scope: 'turn' })
+  assert.deepEqual(await command(), { decision: 'cancel' })
+  assert.deepEqual(cards(), [])
+})
+
+test('native answers are matched by question id and protocol-only fields stay out of DSH', async t => {
+  let sent
+  const { request, cards } = nativeFixture(t, {
+    userQuestions: { async ask(req) {
+      sent = req.questions
+      return { answers: [{ id: 'path', selected: [], custom: '/tmp' }, { id: 'scope', selected: ['One'] }] }
+    } },
+  })
+  const reply = await request('tool/requestUserInput', {
+    questions: questions.map(q => ({ ...q, intent: { kind: 'plan-review' } })),
+  })
+  assert.equal(sent[0].intent, undefined)
+  assert.deepEqual(reply, { answers: { scope: { answers: ['One'] }, path: { answers: ['/tmp'] } } })
+  assert.deepEqual(cards(), [])
+})
+
+test('unsupported decisions, secret input, invalid answers and unavailable services keep one fallback', async t => {
+  let calls = 0
+  const { request, cards } = nativeFixture(t, {
+    approval: { async request() { calls++; return 'unavailable' } },
+    userQuestions: { async ask() { calls++; return { answers: [] } } },
+  })
+  for (const extended of [true, false]) {
+    const result = request('commandExecution/requestApproval', {
+      command: 'pwd', ...(extended ? { availableDecisions: ['accept', 'acceptForSession', 'decline'] } : {}),
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(cards().length, 1)
+    decideApprovalRequest('s', cards()[0].id, 'decline')
+    assert.deepEqual(await result, { decision: 'decline' })
+  }
+  for (const isSecret of [true, false]) {
+    const result = request('tool/requestUserInput', { questions: [{ id: 'x', question: 'Value?', isSecret }] })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(cards().length, 1)
+    decideApprovalRequest('s', cards()[0].id, 'answer', { x: 'value' })
+    await result
+  }
+  assert.equal(calls, 2)
+})
+
+test('remote resolution and disconnect abort native prompts and discard late responses', async t => {
+  const waits = []
+  const { request, bridge, cards } = nativeFixture(t, {
+    approval: { request: ({ signal }) => new Promise(resolve => waits.push({ signal, resolve })) },
+  })
+  const ask = id => request('commandExecution/requestApproval', { command: 'pwd' }, id)
+  const first = ask(0)
+  const second = ask(1)
+  bridge.notify({ method: 'serverRequest/resolved', params: { threadId: 'th', requestId: 0 } })
+  assert.equal(await first, REQUEST_CLEARED)
+  assert.equal(waits[0].signal.aborted, true)
+  assert.equal(waits[1].signal.aborted, false)
+  bridge.close()
+  await assert.rejects(second, /closed/)
+  assert.equal(waits[1].signal.aborted, true)
+  for (const w of waits) w.resolve('allowed-once')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(cards(), [])
 })

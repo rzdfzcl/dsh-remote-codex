@@ -3,22 +3,48 @@ import { randomUUID } from 'node:crypto'
 
 // The writer uses a private Session method. Resolve the host's own module
 // instance, never a bundled second copy of dsh-session.
-function hostWriter(session) {
-  for (const base of [process.argv[1], import.meta.url]) {
-    try {
-      const api = createRequire(base)('@deepseek-ai/dsh-session')
-      if (session instanceof api.Session && api.appendPluginRecord) return api.appendPluginRecord
-    } catch {}
+export function hostWriter(session, bases = [process.argv[1], import.meta.url]) {
+  const packages = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']
+  for (const base of bases) {
+    if (!base) continue
+    for (const name of packages) {
+      try {
+        const api = createRequire(base)(name)
+        if (typeof api.Session === 'function' && session instanceof api.Session &&
+            typeof api.appendPluginRecord === 'function') return api.appendPluginRecord
+      } catch {
+        // Older hosts keep Session in dsh-session. The other package may not exist.
+      }
+    }
   }
 }
 
 export function sessionActivity(ctx, sessionId, target) {
+  if (!sessionId) return null
   try {
     const session = ctx.get('agents')?.get(sessionId)?.session ?? ctx.get('sessions')?.get(sessionId)
     const append = session && hostWriter(session)
     if (append) return activityRecorder(target, data => append(session, 'plugin:remote-codex/activity', data))
-  } catch {}
+    ctx.logger?.warn?.('remote-codex: ' + (session ? 'DSH session writer unavailable' : 'live session unavailable'))
+  } catch (error) {
+    console.warn('remote-codex: cannot attach session activity', error.message)
+  }
   return null
+}
+
+// codex exec --json emits snake_case items instead of app-server notifications.
+export function cliActivity(activity, event) {
+  const item = event?.item
+  if (!activity || !item?.id || !['item.started', 'item.updated', 'item.completed'].includes(event.type)) return
+  const complete = event.type === 'item.completed'
+  if (item.type === 'command_execution') {
+    activity.itemEvent({ ...item, type: 'commandExecution',
+      aggregatedOutput: item.aggregated_output, exitCode: item.exit_code }, complete)
+  } else if (item.type === 'file_change') {
+    activity.itemEvent({ ...item, type: 'fileChange' }, complete)
+  } else if (item.type === 'mcp_tool_call' || item.type === 'web_search') {
+    activity.itemEvent({ ...item, type: item.type === 'web_search' ? 'webSearch' : 'mcpToolCall' }, complete)
+  }
 }
 
 function hunks(path, diff) {

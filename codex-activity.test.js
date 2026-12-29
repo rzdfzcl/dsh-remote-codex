@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { activityRecorder } from './codex-activity.js'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { cliActivity, hostWriter, activityRecorder } from './codex-activity.js'
 
 const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
 const code = source.slice(source.indexOf('    function completedArguments'), source.indexOf('    function apply(ctx)'))
@@ -68,4 +71,32 @@ test('interrupted tools settle as errors without recording private MCP arguments
   assert.equal(project(records)[0].isError, true)
   assert.ok(!JSON.stringify(records).includes('secret'))
   assert.ok(!source.includes('turn.activity'))
+})
+
+test('DSH 0.3 resolves the host session-store writer even when dsh-session only exports types', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-session-host-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const base = join(dir, 'host.cjs')
+  for (const name of ['dsh-session', 'dsh-session-store']) {
+    const path = join(dir, 'node_modules', '@deepseek-ai', name)
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'index.js'), name === 'dsh-session' ? 'module.exports = {}'
+      : 'module.exports = {Session: class Session {}, appendPluginRecord() {}}')
+  }
+  const api = createRequire(base)('@deepseek-ai/dsh-session-store')
+  assert.equal(hostWriter(new api.Session(), [base]), api.appendPluginRecord)
+  assert.equal(hostWriter({}, [base]), undefined)
+})
+
+test('CLI command events project to the same native terminal node', () => {
+  const records = []
+  const recorder = activityRecorder({}, data => records.push(data))
+  const item = { type: 'command_execution', id: 'cmd', command: 'pwd' }
+  cliActivity(recorder, { type: 'item.started', item })
+  cliActivity(recorder, { type: 'item.completed', item: { ...item, exit_code: 0, aggregated_output: '/repo' } })
+  recorder.finish('', 'closed')
+  const roots = project(records)
+  assert.equal(roots.length, 1)
+  assert.equal(roots[0].name, 'bash')
+  assert.match(roots[0].content[0].text, /repo/)
 })

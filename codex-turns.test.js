@@ -295,3 +295,53 @@ for (const reject of [false, true]) {
     assert.equal(notify, null)
   })
 }
+
+for (const events of [true, false]) {
+  test('busy Enter steers new text and screenshots once ' + (events ? 'on insert' : 'without session events'), async t => {
+    const text = (id) => ({ id, source: { kind: 'user' }, content: [{ type: 'text', text: id }] })
+    const inbox = { nextStep: [], nextTurn: [text('backlog')] }
+    const sent = []
+    let listener, done
+    const session = {
+      id: 's',
+      append(type, data) {
+        if (type === 'agent/inbox/spliced') {
+          assert.equal(data.target, 'next-turn')
+          assert.equal(data.start, 1)
+          inbox.nextTurn.splice(data.start, data.removedCount)
+        } else sent.push(data.id)
+      },
+    }
+    const ctx = {
+      get: () => new Map([['s', { session, inbox }]]),
+      on(_, fn) { listener = fn; return () => { listener = null } },
+    }
+    const { run, calls } = fixture(t, rpc => {
+      done = rpc.done
+      setImmediate(() => {
+        const screenshot = text('fix')
+        screenshot.content.unshift({ type: 'image', attachment: 'ref' })
+        const inserted = [screenshot, text('now')]
+        inbox.nextTurn.push(...inserted)
+        if (events) listener({ id: 's' }, { type: 'agent/inbox/spliced', data: { target: 'next-turn', inserted } })
+      })
+    }, {
+      ctx, idleMs: 2500,
+      prepareSteerImages: async refs => {
+        assert.deepEqual(refs, ['ref'])
+        return [{ type: 'image', url: 'data:image/png;base64,eA==' }]
+      },
+      onSteer({ input }) {
+        if (input[0].text === 'now') done()
+      },
+    })
+    await run()
+    assert.deepEqual(calls.filter(c => c.method === 'turn/steer').map(c => c.params.input), [
+      [{ type: 'image', url: 'data:image/png;base64,eA==' }, { type: 'text', text: 'fix' }],
+      [{ type: 'text', text: 'now' }],
+    ])
+    assert.deepEqual(inbox.nextTurn, [text('backlog')])
+    assert.deepEqual(sent, ['fix', 'now'])
+    assert.equal(listener, null)
+  })
+}

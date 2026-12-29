@@ -66,7 +66,7 @@ function timeout(value, fallback) {
 // a lost acknowledgement is ambiguous and must not cause another turn/start.
 export async function* runAppTurn({
   target, sessionId, threadId, prompt, images = [], model, effort, permissions = {},
-  signal, activity, ctx, onThread, onStarted, onComplete, connect = openCodexAppServerConnection,
+  signal, activity, ctx, prepareSteerImages, onThread, onStarted, onComplete, connect = openCodexAppServerConnection,
   idleMs = timeout(process.env.DSH_REMOTE_CODEX_IDLE_MS, 1800000),
   totalMs = timeout(process.env.DSH_REMOTE_CODEX_TOTAL_MS, 0),
 }) {
@@ -80,7 +80,12 @@ export async function* runAppTurn({
   const route = {}
   active.set(sessionId, route)
   let server = getServer(target, connect)
-  let detachInbox, inbox
+  const agent = ctx?.get?.('agents')?.get(sessionId)
+  const inbox = agent?.inbox
+  // Do not consume backlog from an earlier turn. Busy Enter defaults to
+  // next-turn in DSH, while explicit steering uses next-step.
+  const backlog = new Set((inbox?.nextTurn || []).map(m => m.id))
+  let detachInbox, inboxTimer, checkInbox, steeringDisabled = false
   let idle, total, state, wake, stopped
   const queue = []
   const texts = new Map()
@@ -120,7 +125,7 @@ export async function* runAppTurn({
     if (server.closed) throw new Error('Remote Codex connection closed.')
     if (server.routes.has(threadId)) throw new Error('Remote thread is already busy.')
     route.request = request
-    route.approvals = attachTurnApprovals(sessionId, threadId, request)
+    route.approvals = attachTurnApprovals(sessionId, threadId, request, ctx)
     server.routes.set(threadId, route)
   }
   const unbind = () => {
@@ -136,6 +141,7 @@ export async function* runAppTurn({
     if (released) return
     released = true
     detachInbox?.()
+    clearInterval(inboxTimer)
     clearTimeout(idle)
     clearTimeout(total)
     signal?.removeEventListener('abort', abort)
@@ -216,15 +222,23 @@ export async function* runAppTurn({
     }
     // DSH normally claims steering input between model calls. A remote
     // turn spans one call, so wake the same serialized notification loop.
-    const agent = ctx?.get?.('agents')?.get(sessionId)
-    if (agent?.inbox && agent.session && ctx.on) {
-      inbox = agent.inbox
-      const checkInbox = () => route.push({ checkInbox: true })
-      detachInbox = ctx.on('session/event', (session, event) => {
-        if (session === agent.session && event.type === 'agent/inbox/spliced' &&
-            event.data.target === 'next-step' && event.data.inserted.length) checkInbox()
+    if (inbox && agent.session) {
+      let scheduled = false
+      checkInbox = () => {
+        if (released || stopped || scheduled || steeringDisabled) return
+        scheduled = true
+        route.push({ checkInbox: true, consumed() { scheduled = false } })
+      }
+      detachInbox = ctx.on?.('session/event', (session, event) => {
+        if ((session === agent.session || session?.id === sessionId) &&
+            event.type === 'agent/inbox/spliced' && event.data.inserted?.length) checkInbox()
       })
-      checkInbox() // Includes input received while awaiting turn/start.
+      // Some DSH hosts isolate session/event listeners by agent scope.
+      inboxTimer = setInterval(() => {
+        if (inbox.nextStep?.length || inbox.nextTurn?.some(m => !backlog.has(m.id))) checkInbox()
+      }, 300)
+      inboxTimer.unref?.()
+      checkInbox()
     }
     resetIdle()
     while (true) {
@@ -238,31 +252,42 @@ export async function* runAppTurn({
       if (stopped) continue
       const event = queue.shift()
       if (event.checkInbox) {
-        const message = inbox?.nextStep[0]
-        if (!message || message.source?.kind !== 'user' ||
-            !message.content?.every(part => part.type === 'text')) continue
-        const text = message.content.map(part => part.text).join('\n')
-        if (!text.trim()) continue
+        event.consumed()
+        if (steeringDisabled) continue
+        const step = inbox.nextStep?.find(m => m.source?.kind === 'user')
+        const message = step || inbox.nextTurn?.find(m => m.source?.kind === 'user' && !backlog.has(m.id))
+        if (!message?.id || !Array.isArray(message.content)) continue
+        const targetQueue = step ? 'next-step' : 'next-turn'
+        const index = () => (step ? inbox.nextStep : inbox.nextTurn).findIndex(m => m.id === message.id)
+        const input = []
         try {
-          await route.request('turn/steer', {
-            threadId, expectedTurnId: route.id, input: [{ type: 'text', text }],
-          })
+          const images = message.content.filter(part => part.type === 'image')
+          if (images.length && (!prepareSteerImages || images.some(p => !p.attachment || p.offloaded))) continue
+          if (message.content.some(p => !['text', 'image'].includes(p.type))) continue
+          const prepared = images.length ? await prepareSteerImages(images.map(p => p.attachment)) : []
+          let i = 0
+          for (const part of message.content) {
+            if (part.type === 'image') input.push(prepared[i++])
+            else if (part.text?.trim()) input.push({ type: 'text', text: part.text })
+          }
+          if (!input.length || stopped || index() < 0) continue
+          await route.request('turn/steer', { threadId, expectedTurnId: route.id, input })
         } catch (error) {
-          // Leave rejected input for the normal DSH step boundary.
-          detachInbox?.()
-          detachInbox = undefined
-          inbox = null
+          // Do not automatically retry an ambiguous acknowledgement.
+          steeringDisabled = true
           ctx.logger?.warn?.('remote-codex: steering failed: ' + error.message)
           continue
         }
-        // Match DSH's claim splice. inbox.remove would mark it canceled.
-        if (inbox.nextStep[0]?.id === message.id) {
+        const start = index()
+        if (start >= 0 && !released) {
           agent.session.append('agent/inbox/spliced', {
-            target: 'next-step', start: 0, removedCount: 1, inserted: [],
+            target: targetQueue, start, removedCount: 1, inserted: [],
           })
           agent.session.append('user/message', message, { surfaceOp: 'append' })
           resetIdle()
-          if (inbox.nextStep.length) route.push({ checkInbox: true })
+          if (inbox.nextStep?.length || inbox.nextTurn?.some(m => !backlog.has(m.id))) {
+            checkInbox()
+          }
         }
         continue
       }

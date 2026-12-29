@@ -7,7 +7,7 @@
 
 import { resolveRemoteTarget, discoverCodexCommand, resolveSessionCwd } from './remote-context.js'
 import { observedThreadRequest } from './codex-approvals.js'
-import { sessionActivity } from './codex-activity.js'
+import { cliActivity, sessionActivity } from './codex-activity.js'
 import { pendingInterrupt, runAppTurn, turnSnapshot } from './codex-turns.js'
 import { mappedRemoteThread, rememberRemoteTurn } from './codex-sessions.js'
 import { openThreadConnection, operateLiveTurn, questionText } from './remote-projects.js'
@@ -351,11 +351,19 @@ export class RemoteCodexAdapter {
       let failureCode = 'UNKNOWN'
       let lastErrorEvent = ''
 
+      const activity = sessionActivity(ctx, sessionId, target)
+      const prepareSteerImages = async references => {
+        if (!modelInputModalities(selectedEntry).includes('image')) throw new Error('Image input unavailable.')
+        const images = await this.prepareCodexImages(options.model, references, options.signal)
+        return images.map(image => ({
+          type: 'image', url: 'data:' + image.mediaType + ';base64,' + Buffer.from(image.data).toString('base64'),
+        }))
+      }
       const threads = this.threads
       async function* events() {
         const handled = yield* runAppTurn({
           target, sessionId, threadId, prompt, signal: options.signal,
-          activity: sessionActivity(ctx, sessionId, target),
+          activity, prepareSteerImages,
           ctx,
           images: remoteImages?.paths, model: selectedModel, effort: selectedEffort, permissions,
           onThread(id) {
@@ -377,12 +385,17 @@ export class RemoteCodexAdapter {
         options.signal?.throwIfAborted()
         const command = await discoverCodexCommand(ctx, target)
         const script = buildCodexRemoteScript(target, command, { json: true, threadId, extraArgs })
-        for await (const line of runSshLines(target, script, {
-          signal: options.signal, timeoutMs: target.timeoutMs, input: prompt, state: lineState,
-        })) {
-          let event
-          try { event = JSON.parse(line) } catch { continue }
-          yield event
+        try {
+          for await (const line of runSshLines(target, script, {
+            signal: options.signal, timeoutMs: target.timeoutMs, input: prompt, state: lineState,
+          })) {
+            let event
+            try { event = JSON.parse(line) } catch { continue }
+            cliActivity(activity, event)
+            yield event
+          }
+        } finally {
+          activity?.finish('', lineState.aborted ? 'interrupted' : 'closed')
         }
       }
       try {
