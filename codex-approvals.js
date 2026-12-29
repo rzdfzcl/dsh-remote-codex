@@ -169,6 +169,38 @@ function markBridgeDisconnected(bridge, generation, message) {
   scheduleRetry(bridge)
 }
 
+function resolveRequest(bridge, generation, { method, params }) {
+  if (bridge.generation !== generation || method !== 'serverRequest/resolved' ||
+      params?.threadId !== bridge.threadId) return
+  for (const [id, record] of bridge.pending) {
+    if (record.requestId === undefined || record.requestId !== params.requestId) continue
+    bridge.pending.delete(id)
+    record.resolve(REQUEST_CLEARED)
+  }
+}
+
+// Borrow the turn transport. Disposing this session must never close the shared socket.
+export function attachTurnApprovals(sessionId, threadId, request) {
+  const previous = bridges.get(sessionId)
+  if (previous?.live || previous?.pending.size) throw new Error('Remote session is already busy.')
+  if (previous) disposeBridge(previous, sessionId)
+  const bridge = {
+    sessionId, threadId, live: true, connected: true, generation: 1,
+    pending: new Map(), connection: { request, close() {} },
+  }
+  bridges.set(sessionId, bridge)
+  return {
+    request: message => handleServerRequest(bridge, 1, message),
+    notify: message => resolveRequest(bridge, 1, message),
+    close() {
+      disposeBridge(bridge, sessionId)
+      if (previous && !previous.existingOnly) {
+        ensureApprovalBridge(sessionId, previous.target, previous.threadId, false, previous.connect)
+      }
+    },
+  }
+}
+
 function startBridgeConnection(bridge) {
   if (bridge.disposed || bridge.connecting) return
   if (bridge.retryTimer) {
@@ -187,15 +219,7 @@ function startBridgeConnection(bridge) {
         clientName: 'dsh-remote-codex-approvals',
         onServerRequest: (message) => handleServerRequest(bridge, generation, message),
         existingOnly,
-        onNotification: ({ method, params }) => {
-          if (bridge.generation !== generation || method !== 'serverRequest/resolved' ||
-              params?.threadId !== bridge.threadId) return
-          for (const [id, record] of bridge.pending) {
-            if (record.requestId === undefined || record.requestId !== params.requestId) continue
-            bridge.pending.delete(id)
-            record.resolve(REQUEST_CLEARED)
-          }
-        },
+        onNotification: message => resolveRequest(bridge, generation, message),
         onClose: () => markBridgeDisconnected(bridge, generation, 'The remote approval connection closed.'),
       })
       if (bridge.disposed || bridge.generation !== generation) {
@@ -299,7 +323,7 @@ async function handleServerRequest(bridge, generation, message) {
 
   if (method === 'item/commandExecution/requestApproval') {
     return createPendingApproval(bridge, {
-      kind: 'command',
+      kind: 'command', requestId: message.id,
       method,
       params,
       decisions: commandDecisions(params),
@@ -310,7 +334,7 @@ async function handleServerRequest(bridge, generation, message) {
     const threadId = typeof params.threadId === 'string' && params.threadId ? params.threadId : bridge.threadId
     const details = await findApprovalItem(bridge, threadId, typeof params.itemId === 'string' ? params.itemId : '')
     return createPendingApproval(bridge, {
-      kind: 'fileChange',
+      kind: 'fileChange', requestId: message.id,
       method,
       params,
       decisions: fileChangeDecisions(),
@@ -320,7 +344,7 @@ async function handleServerRequest(bridge, generation, message) {
 
   if (method === 'item/permissions/requestApproval') {
     return createPendingApproval(bridge, {
-      kind: 'permissions',
+      kind: 'permissions', requestId: message.id,
       method,
       params,
       decisions: permissionDecisions(),
@@ -391,6 +415,7 @@ export function ensureApprovalBridge(sessionId, target, threadId, existingOnly =
 export function touchApprovalBridge(sessionId, threadId, existingOnly = false) {
   const bridge = bridges.get(sessionId)
   if (!bridge || bridge.disposed || bridge.threadId !== threadId) return false
+  if (bridge.live) return true
   // Only observe non-Goal sessions while the dock is open.
   const activated = bridge.existingOnly && !existingOnly
   bridge.existingOnly = existingOnly

@@ -39,6 +39,7 @@
     "remote-ssh.js",
     "remote-models.js",
     "codex-bridge.js",
+    "codex-turns.js",
     "codex-images.js",
     "codex-approvals.js",
     "codex-threads.js",
