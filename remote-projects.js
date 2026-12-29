@@ -278,6 +278,13 @@ async function withCodexAppServer(target, work, options = {}) {
   }
 }
 
+export function readAccountLimits(target) {
+  return withCodexAppServer(target, async request => {
+    const result = await request('account/rateLimits/read', {})
+    return result?.rateLimitsByLimitId?.codex ?? result?.rateLimits
+  }, { timeoutMs: 10000 })
+}
+
 function powerShellLiteral(value) {
   return "'" + String(value).replace(/'/g, "''") + "'"
 }

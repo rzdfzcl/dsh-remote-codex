@@ -79,6 +79,16 @@ window.__ModuleLoader__.load({
     }
 
     const zh = {
+      'stats.turns': '轮',
+      'stats.steps': '步',
+      'stats.avg': '平均',
+      'stats.cache': '缓存命中',
+      'stats.context': '上下文已用',
+      'stats.quota': '剩余额度',
+      'stats.primary': '主',
+      'stats.secondary': '次',
+      'stats.reset': '重置',
+      'stats.stale': '数据未更新',
       title: 'Codex 服务器',
       intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，项目的源文件夹会作为该工作区的目录，在 DSH 中编辑工作区的名称或源文件夹会写回远程 Codex 项目，侧栏工作区树显示 服务器 → Codex 项目 → 会话。服务器菜单的“刷新项目工作区”刷新项目工作区；项目工作区的右键菜单提供“刷新会话”，导入 Codex 项目目录下的交互式会话并同步远程新增的可见消息；在 DSH 中继续对话会回写到同一个 Codex 线程。服务器行不显示原生 + 按钮，添加本地项目请用服务器菜单的“添加本地项目…”。点击 Codex 图标打开服务器菜单。远程 Codex 的 Goal 以 DSH 原生目标组件显示，可在 DSH 中继续、暂停、编辑或清除；它由远程 Codex app-server 执行，DSH 不创建本地 Goal。命令、文件修改和权限审批会显示在 DSH 中并回传给远程 app-server。',
       loading: '正在读取服务器…',
@@ -124,17 +134,14 @@ window.__ModuleLoader__.load({
       'menu.uploadLocalProject': '上传本地文件到服务器',
       'menu.downloadLocalProject': '从服务器同步到本地',
       'menu.gitSync': 'Git 同步',
-      'turn.check': '查看远程轮次',
       'turn.active': '远程运行中',
-      'turn.idle': '远程空闲',
       'turn.steer': '追加指令',
       'turn.interrupt': '停止本轮',
       'turn.placeholder': '给正在运行的轮次追加指令',
       'turn.sent': '指令已接收',
       'turn.stopping': '已请求停止',
-      'turn.changed': '远程轮次已变化，请重新查看。',
+      'turn.changed': '本轮已结束或切换，操作未执行。',
       'turn.unavailable': '无法连接到运行该线程的进程。',
-      'turn.unknown': '暂时无法获取轮次 ID',
       'turn.approval': '等待审批',
       'turn.input': '等待回答',
       'input.submit': '提交回答',
@@ -219,6 +226,16 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
+      'stats.turns': 'turns',
+      'stats.steps': 'steps',
+      'stats.avg': 'Avg',
+      'stats.cache': 'Cache hit',
+      'stats.context': 'Context used',
+      'stats.quota': 'Quota left',
+      'stats.primary': 'Primary',
+      'stats.secondary': 'Secondary',
+      'stats.reset': 'Resets',
+      'stats.stale': 'Stale',
       title: 'Codex servers',
       intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, its source folders become that workspace\'s directories, and editing the workspace name or source folders in DSH is written back to the remote Codex project. The sidebar workspace tree shows server → Codex project → sessions. The server menu\'s Refresh project workspaces action refreshes project workspaces; the project workspace context menu offers Refresh sessions, which imports interactive conversations from the Codex project folders and appends new remote visible messages to the matching DSH sessions. Continuing a conversation in DSH writes to the same Codex thread. Server rows no longer show the native + button; add a local project from the server menu\'s Add local project… action. Click the Codex glyph to open the server menu. Remote Codex goals use DSH\'s native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH never creates a local Goal for them. Command, file-change and permission approvals are shown in DSH and answered back to the remote app-server.',
       loading: 'Loading servers…',
@@ -264,17 +281,14 @@ window.__ModuleLoader__.load({
       'menu.uploadLocalProject': 'Upload local files to server',
       'menu.downloadLocalProject': 'Sync server changes to local',
       'menu.gitSync': 'Git sync',
-      'turn.check': 'Check remote turn',
       'turn.active': 'Running remotely',
-      'turn.idle': 'Idle',
       'turn.steer': 'Send instruction',
       'turn.interrupt': 'Stop this turn',
       'turn.placeholder': 'Add an instruction to the running turn',
       'turn.sent': 'Instruction accepted',
       'turn.stopping': 'Stop requested',
-      'turn.changed': 'The remote turn changed. Check again.',
+      'turn.changed': 'The turn ended or changed. Action skipped.',
       'turn.unavailable': 'Cannot reach the process running this thread.',
-      'turn.unknown': 'Turn ID unavailable',
       'turn.approval': 'Waiting for approval',
       'turn.input': 'Waiting for input',
       'input.submit': 'Submit answers',
@@ -1522,36 +1536,160 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function RemoteTurnControls({ sessionId, threadId }) {
+    function RemoteStats({ sessionId, useChat }) {
+      const revision = useChat(s => s.order.length)
+      const [snapshot, setSnapshot] = React.useState(null)
+      React.useEffect(() => {
+        if (!sessionId) return
+        let timer
+        let first = true
+        let loading = false
+        const controller = new AbortController()
+        const { signal } = controller
+        async function refresh() {
+          if (loading || document.hidden || signal.aborted) return
+          clearTimeout(timer)
+          loading = true
+          let delay = 10000
+          try {
+            const data = await api('GET', '/dsh-remote-codex/session-stats?sessionId=' +
+              encodeURIComponent(sessionId), undefined, signal)
+            if (signal.aborted) return
+            setSnapshot({ sessionId, ...data })
+            if (!data.remote) return
+            // Recheck after submission even if SSH still saw the previous idle turn.
+            delay = first || data.stats?.active ? 3000 : 15000
+            first = false
+          } catch {
+            if (!signal.aborted) setSnapshot(old => old && { ...old, failed: true })
+          } finally {
+            loading = false
+          }
+          if (!signal.aborted) timer = setTimeout(refresh, delay)
+        }
+        refresh()
+        window.addEventListener('focus', refresh)
+        document.addEventListener('visibilitychange', refresh)
+        window.addEventListener(SESSIONS_SYNCED_EVENT, refresh)
+        return () => {
+          clearTimeout(timer)
+          controller.abort()
+          window.removeEventListener('focus', refresh)
+          document.removeEventListener('visibilitychange', refresh)
+          window.removeEventListener(SESSIONS_SYNCED_EVENT, refresh)
+        }
+      }, [sessionId, revision])
+      if (!snapshot?.remote || snapshot.sessionId !== sessionId) return null
+      const s = snapshot.stats || {}
+      const t = key => runtimeT('stats.' + key)
+      const parts = []
+      const details = []
+      if (s.turns) parts.push(s.turns + ' ' + t('turns') + ' ' + s.steps + ' ' + t('steps'))
+      if (s.speed != null) parts.push(t('avg') + ' ' + s.speed + ' tok/s')
+      if (s.tokens != null) {
+        const count = s.tokens >= 1e6 ? (s.tokens / 1e6).toFixed(2) + 'M'
+          : s.tokens >= 1000 ? (s.tokens / 1000).toFixed(1) + 'k' : s.tokens
+        parts.push(count + ' tok')
+        details.push(s.tokens.toLocaleString() + ' tok · ' + new Date(s.time).toLocaleString())
+      }
+      if (s.cache != null) parts.push(t('cache') + ' ' + s.cache + '%')
+      if (s.context) {
+        const { last, limit } = s.context
+        parts.push(t('context') + ' ' + Math.round(last / limit * 100) + '%')
+        details.push(t('context') + ' ' + last.toLocaleString() + ' / ' + limit.toLocaleString())
+      }
+      const windows = s.quota?.windows || []
+      const now = Date.now()
+      const quota = windows.map(({ minutes, index, remaining, reset }) => {
+        const label = !minutes ? t(index ? 'secondary' : 'primary') :
+          minutes % 1440 === 0 ? minutes / 1440 + 'd' : minutes % 60 === 0 ? minutes / 60 + 'h' : minutes + 'm'
+        if (reset) details.push(label + ' ' + t('reset') + ' ' + new Date(reset).toLocaleString())
+        return label + ' ' + (reset && reset <= now ? '—' : remaining + '%')
+      })
+      if (windows.length) details.push(t('quota') + ' · ' + new Date(s.quota.time).toLocaleString())
+      const stale = snapshot.failed || s.stale || (windows.length && now - s.quota.time > 120000)
+      const low = windows.some(w => w.remaining <= 10 && (!w.reset || w.reset > now))
+      return h('span', {
+        'data-codex-stats': s.tokens != null ? 'usage' : 'waiting',
+        'data-codex-context': s.context ? 'true' : undefined,
+        title: details.join('\n'),
+        style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', textAlign: 'center',
+          lineHeight: '18px', fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' },
+      },
+      h('style', null, `
+        [data-composer-dock]:has([data-codex-stats="usage"]) :is([data-composer-stat="activity"],[data-composer-stat="usage"]),
+        [data-composer-dock]:has([data-codex-context]) > :is(span,div):has(button svg[viewBox="0 0 14 14"] circle[stroke-dasharray]) { display:none }
+      `),
+      parts.length ? parts.join(' · ') + ' · ' : '',
+      h('span', { style: { whiteSpace: 'nowrap', color: low ? 'var(--dsw-alias-state-error-primary, #c44)' : undefined } },
+        t('quota') + ' ' + (quota.join(' / ') || '—')),
+      stale ? ' · ' + t('stale') : '')
+    }
+
+    function RemoteTurnControls({ sessionId, threadId, activeGoal }) {
       const [turn, setTurn] = React.useState(null)
       const [text, setText] = React.useState('')
       const [busy, setBusy] = React.useState(false)
-      const [message, setMessage] = React.useState('')
       const pending = React.useRef(false)
+      const revision = React.useRef(0)
+      React.useEffect(() => {
+        let alive = true
+        let loading = false
+        let timer
+        const refresh = async () => {
+          if (loading || pending.current || document.hidden) return
+          clearTimeout(timer)
+          loading = true
+          const version = revision.current
+          let next = null
+          try {
+            const data = await api('POST', '/dsh-remote-codex/session-turn', {
+              sessionId, threadId, action: 'status',
+            })
+            if (data?.ok && data.turnId) next = data
+          } catch {
+            // Imported history is still usable without a live control socket.
+          }
+          loading = false
+          if (!alive) return
+          if (version === revision.current && !pending.current) setTurn(next)
+          if (next || activeGoal || version !== revision.current) timer = setTimeout(refresh, 10000)
+        }
+        refresh()
+        window.addEventListener(SESSIONS_SYNCED_EVENT, refresh)
+        window.addEventListener('focus', refresh)
+        return () => {
+          alive = false
+          clearTimeout(timer)
+          window.removeEventListener(SESSIONS_SYNCED_EVENT, refresh)
+          window.removeEventListener('focus', refresh)
+        }
+      }, [sessionId, threadId, activeGoal, busy])
+      React.useEffect(() => { setText('') }, [turn?.turnId])
+      if (!turn?.turnId) return null
       async function run(action) {
         if (pending.current) return
         pending.current = true
+        revision.current++
         setBusy(true)
-        setMessage('')
         try {
           const data = await api('POST', '/dsh-remote-codex/session-turn', {
             sessionId, threadId, action, turnId: turn?.turnId,
             ...(action === 'steer' ? { text } : {}),
           })
           if (!data.ok) throw new Error(data.error || 'Remote turn request failed.')
-          if (action === 'status') setTurn(data)
           if (action === 'steer') {
             setText('')
-            setMessage(runtimeT('turn.sent'))
+            showRemoteCodexToast(runtimeT('turn.sent'), 'success')
           }
           if (action === 'interrupt') {
             setTurn(null)
-            setMessage(runtimeT('turn.stopping'))
+            showRemoteCodexToast(runtimeT('turn.stopping'), 'info')
           }
         } catch (error) {
           setTurn(null)
-          setMessage(error.code === 'TURN_CHANGED' ? runtimeT('turn.changed')
-            : error.code === 'THREAD_UNAVAILABLE' ? runtimeT('turn.unavailable') : error.message)
+          showRemoteCodexToast(error.code === 'TURN_CHANGED' ? runtimeT('turn.changed')
+            : error.code === 'THREAD_UNAVAILABLE' ? runtimeT('turn.unavailable') : error.message, 'error')
         } finally {
           pending.current = false
           setBusy(false)
@@ -1559,21 +1697,18 @@ window.__ModuleLoader__.load({
       }
       const button = (action, style, disabled) => h('button', {
         type: 'button', style, disabled: busy || disabled, onClick: () => run(action),
-      }, runtimeT('turn.' + (action === 'status' ? 'check' : action)))
-      const status = turn?.turnId ? (turn.flags?.includes('waitingOnUserInput') ? 'input'
-        : turn.flags?.includes('waitingOnApproval') ? 'approval' : 'active')
-        : turn?.status === 'idle' ? 'idle' : 'unknown'
+      }, runtimeT('turn.' + action))
+      const status = turn.flags?.includes('waitingOnUserInput') ? 'input'
+        : turn.flags?.includes('waitingOnApproval') ? 'approval' : 'active'
       return h('div', { style: A.card },
-        turn?.turnId && h('textarea', {
+        h('textarea', {
           style: S.input, rows: 2, value: text, disabled: busy,
           placeholder: runtimeT('turn.placeholder'), onChange: e => setText(e.target.value),
         }),
         h('div', { style: { ...A.actions, alignItems: 'center' } },
-          turn && h('span', { style: A.secondaryText }, runtimeT('turn.' + status)),
-          message && h('span', { role: 'status', style: A.secondaryText }, message),
-          button('status', A.secondary),
-          turn?.turnId && button('steer', A.button, !text.trim()),
-          turn?.turnId && button('interrupt', A.danger)))
+          h('span', { style: A.secondaryText }, runtimeT('turn.' + status)),
+          button('steer', A.button, !text.trim()),
+          button('interrupt', A.danger)))
     }
 
     function RemoteQuestions({ approval, busy, decide }) {
@@ -1764,7 +1899,7 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       if (!sessionId || mapping?.sessionId !== sessionId) return null
-      const controls = h(RemoteTurnControls, { ...mapping, key: sessionId + '/' + mapping.threadId })
+      const controls = h(RemoteTurnControls, { ...mapping, activeGoal, key: sessionId + '/' + mapping.threadId })
       const snapshot = goal && GoalBar && remoteGoalSnapshot(goal, sessionId)
       const decisionLabel = (decision) => {
         const key = 'approval.decision.' + decision
@@ -1877,6 +2012,12 @@ window.__ModuleLoader__.load({
         name: 'settings.section.icon',
         id: 'remote-codex',
       }, SettingsIcon)), 'remote-codex: settings icon')
+      ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+        name: 'conversation.composer.dock',
+        id: 'remote-codex-stats',
+        order: 2,
+        inject: sessionId => ({ sessionId }),
+      }, RemoteStats)), 'remote-codex: session statistics')
       ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
         name: 'conversation.input.dock',
         id: 'remote-codex-goal',

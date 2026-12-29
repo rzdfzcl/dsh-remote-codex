@@ -42,6 +42,7 @@
     "codex-images.js",
     "codex-approvals.js",
     "codex-threads.js",
+    "codex-stats.js",
     "codex-sessions.js",
     "dsh-sync.js",
     "codex-logo.png",

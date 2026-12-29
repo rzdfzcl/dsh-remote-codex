@@ -13,7 +13,9 @@ import {
   syncCodexWorkspaces,
   workspaceRoot,
 } from './server-config.js'
-import { resolveDefaultRemoteTarget } from './remote-context.js'
+import { sessionStats } from './codex-stats.js'
+import { sharedThreadStore } from './codex-threads.js'
+import { resolveRemoteTarget, resolveDefaultRemoteTarget } from './remote-context.js'
 import { getCodexModelCatalog } from './remote-models.js'
 import {
   controlRemoteGoal,
@@ -149,6 +151,18 @@ async function handleApi(ctx, state, url, method, bodyText) {
         ok: Number(sessions.failed) === 0,
         sessions,
       })
+    }
+    if (pathname === '/dsh-remote-codex/session-stats') {
+      if (method !== 'GET') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const sessionId = parsed.searchParams.get('sessionId')?.trim()
+      if (!sessionId) return jsonResponse(400, { ok: false, error: 'sessionId is required' })
+      let target = await resolveRemoteTarget(ctx, { sessionId })
+      const id = sharedThreadStore().get(sessionId)
+      const mapping = id && target ? null : mappedRemoteThread(sessionId)
+      if (!target && mapping) target = await resolveRemoteTarget(ctx, { serverId: mapping.serverId })
+      if (!target) return jsonResponse(200, { remote: false })
+      const threadId = id || mapping?.threadId
+      return jsonResponse(200, { remote: true, stats: await sessionStats(target, threadId) })
     }
     if (pathname === '/dsh-remote-codex/session-turn') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
@@ -318,6 +332,7 @@ export function registerServerApi(ctx, rawConfig) {
     '/dsh-remote-codex/servers',
     '/dsh-remote-codex/sync',
     '/dsh-remote-codex/sessions/sync',
+    '/dsh-remote-codex/session-stats',
     '/dsh-remote-codex/session-turn',
     '/dsh-remote-codex/session-goal',
     '/dsh-remote-codex/session-approvals',

@@ -179,13 +179,14 @@ function startBridgeConnection(bridge) {
   bridge.error = ''
   bridge.errorCode = ''
   const generation = ++bridge.generation
+  const existingOnly = bridge.existingOnly
   void (async () => {
     let connection
     try {
       connection = await bridge.connect(bridge.target, bridge.threadId, {
         clientName: 'dsh-remote-codex-approvals',
         onServerRequest: (message) => handleServerRequest(bridge, generation, message),
-        existingOnly: bridge.existingOnly,
+        existingOnly,
         onNotification: ({ method, params }) => {
           if (bridge.generation !== generation || method !== 'serverRequest/resolved' ||
               params?.threadId !== bridge.threadId) return
@@ -220,6 +221,12 @@ function startBridgeConnection(bridge) {
         try { await connection.close() } catch {}
       }
       if (bridge.disposed || bridge.generation !== generation) return
+      // A Goal may have started while the read-only probe was in flight.
+      if (existingOnly && !bridge.existingOnly && !connection) {
+        bridge.connecting = false
+        startBridgeConnection(bridge)
+        return
+      }
       const classified = classifyBridgeError(error)
       bridge.connection = null
       bridge.connected = false
@@ -385,11 +392,15 @@ export function touchApprovalBridge(sessionId, threadId, existingOnly = false) {
   const bridge = bridges.get(sessionId)
   if (!bridge || bridge.disposed || bridge.threadId !== threadId) return false
   // Only observe non-Goal sessions while the dock is open.
+  const activated = bridge.existingOnly && !existingOnly
   bridge.existingOnly = existingOnly
   clearTimeout(bridge.idleTimer)
   if (existingOnly) {
     bridge.idleTimer = setTimeout(() => disposeBridge(bridge, sessionId), 60000)
     bridge.idleTimer.unref?.()
+  } else if (activated && !bridge.connected && !bridge.connecting) {
+    // Do not carry a failed observer probe into the active Goal's retry window.
+    startBridgeConnection(bridge)
   }
   return true
 }

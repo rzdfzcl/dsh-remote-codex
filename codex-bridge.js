@@ -151,6 +151,8 @@ export function buildCodexRemoteScript(target, command, options = {}) {
   args.push('--skip-git-repo-check')
   if (!threadId) args.push('--color', 'never')
   if (Array.isArray(extraArgs)) args.push(...extraArgs.map(String))
+  // End variadic --image values before the resume ID and stdin prompt.
+  if (args.includes('--image') || args.includes('-i')) args.push('--')
   if (threadId) args.push(String(threadId))
   args.push('-')
 
