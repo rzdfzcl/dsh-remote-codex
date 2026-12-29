@@ -60,28 +60,31 @@ test('server quota splits primary and secondary windows and ignores expired ones
   assert.deepEqual(quotaHalves(null, now), { primary: null, secondary: null })
 })
 
-test('account row shows a single quota ring at its right edge', () => {
+test('account row shows 5-hour and 7-day quota arcs on one ring', () => {
   const { accountQuotaCss } = loadQuotaCss()
   const quota = { windows: [{ index: 0, remaining: 100 }, { index: 1, remaining: 44 }] }
   const css = accountQuotaCss({ id: 'server-1' }, quota)
   assert.match(css, /button\[data-signed-out="false"\]\[aria-haspopup="menu"\]:not\(\[data-collapsed="true"\]\)::after/)
   assert.match(css, /margin-left: auto/)
   assert.match(css, /width: 36px; height: 36px/)
-  assert.match(css, /linear-gradient\(var\(--dsw-alias-label-caption\), var\(--dsw-alias-label-caption\)\)/)
-  assert.doesNotMatch(css, /conic-gradient/)
+  assert.match(css, /conic-gradient\(from 288deg/)
+  assert.match(css, /var\(--dsw-alias-label-caption\) 0deg 144\.00deg/)
+  assert.match(css, /transparent 144deg 147deg/)
+  assert.match(css, /var\(--dsw-alias-label-caption\) 147deg 239\.40deg/)
+  assert.match(css, /var\(--dsw-alias-border-l2\) 239\.40deg 357deg/)
   assert.match(css, /mask: url\("data:image\/svg\+xml/)
   assert.match(css, /center \/ 36px 36px no-repeat/)
   assert.doesNotMatch(css, /state-error-primary/)
   assert.equal(accountQuotaCss(null, quota), '')
 })
 
-test('account icon has no red-dot warning or progress arcs', () => {
+test('account icon shows quota arcs without red-dot warnings', () => {
   const { accountQuotaCss } = loadQuotaCss()
   const partial = accountQuotaCss({ id: 'server-1' }, { windows: [
     { index: 0, remaining: 0 }, { index: 1, remaining: 84 },
   ] })
-  assert.match(partial, /linear-gradient\(var\(--dsw-alias-label-caption\), var\(--dsw-alias-label-caption\)\)/)
-  assert.doesNotMatch(partial, /conic-gradient/)
+  assert.match(partial, /conic-gradient\(from 288deg/)
+  assert.match(partial, /var\(--dsw-alias-label-caption\) 147deg 323\.40deg/)
   assert.doesNotMatch(partial, /state-error-primary/)
   assert.doesNotMatch(partial, /radial-gradient\(circle at 12\.5% 50%/)
   assert.doesNotMatch(partial, /radial-gradient\(circle at 87\.5% 50%/)
@@ -91,6 +94,8 @@ test('account icon has no red-dot warning or progress arcs', () => {
     { index: 0, remaining: 50 }, { index: 1, remaining: 5 },
   ] })
   assert.match(low, /M8%205\.4L10\.6%208L8%2010\.6L5\.4%208Z/)
+  assert.match(low, /var\(--dsw-alias-label-caption\) 0deg 72\.00deg/)
+  assert.match(low, /var\(--dsw-alias-label-caption\) 147deg 157\.50deg/)
   assert.doesNotMatch(low, /state-error-primary/)
   assert.doesNotMatch(low, /M7\.4%204\.6h1\.2/)
 })
@@ -100,8 +105,7 @@ test('account icon shows an exclamation in the center when a window is used up',
   const partial = accountQuotaCss({ id: 'server-1' }, { windows: [
     { index: 0, remaining: 0 }, { index: 1, remaining: 84 },
   ] })
-  assert.match(partial, /linear-gradient\(var\(--dsw-alias-label-caption\), var\(--dsw-alias-label-caption\)\)/)
-  assert.doesNotMatch(partial, /conic-gradient/)
+  assert.match(partial, /conic-gradient\(from 288deg/)
   assert.match(partial, /M7\.4%204\.6h1\.2l-\.15%204\.1h-\.9z/)
   assert.match(partial, /cx%3D%228%22%20cy%3D%2210\.4%22%20r%3D%220\.8%22/)
   assert.doesNotMatch(partial, /M8%205\.4L10\.6/)
@@ -109,8 +113,7 @@ test('account icon shows an exclamation in the center when a window is used up',
   const allZero = accountQuotaCss({ id: 'server-1' }, { windows: [
     { index: 0, remaining: 0 }, { index: 1, remaining: 0 },
   ] })
-  assert.match(allZero, /linear-gradient\(var\(--dsw-alias-label-caption\), var\(--dsw-alias-label-caption\)\)/)
-  assert.doesNotMatch(allZero, /conic-gradient/)
+  assert.match(allZero, /conic-gradient\(from 288deg/)
   assert.match(allZero, /M7\.4%204\.6h1\.2/)
   assert.doesNotMatch(allZero, /content: "!"/)
 })

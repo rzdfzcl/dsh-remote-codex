@@ -917,7 +917,20 @@ window.__ModuleLoader__.load({
     function quotaIconDeclarations(quota, now = Date.now()) {
       const { primary, secondary } = quotaHalves(quota, now)
       if (primary == null && secondary == null) return ''
-      const ring = 'linear-gradient(var(--dsw-alias-label-caption), var(--dsw-alias-label-caption))'
+      const clamp = (value) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
+      const topEnd = 144
+      const gap = 3
+      const bottomStart = topEnd + gap
+      const bottomEnd = 360 - gap
+      const primaryEnd = (topEnd * clamp(primary) / 100).toFixed(2)
+      const secondaryEnd = (bottomStart + (bottomEnd - bottomStart) * clamp(secondary) / 100).toFixed(2)
+      const ring = 'conic-gradient(from 288deg, '
+        + 'var(--dsw-alias-label-caption) 0deg ' + primaryEnd + 'deg, '
+        + 'var(--dsw-alias-border-l2) ' + primaryEnd + 'deg ' + topEnd + 'deg, '
+        + 'transparent ' + topEnd + 'deg ' + bottomStart + 'deg, '
+        + 'var(--dsw-alias-label-caption) ' + bottomStart + 'deg ' + secondaryEnd + 'deg, '
+        + 'var(--dsw-alias-border-l2) ' + secondaryEnd + 'deg ' + bottomEnd + 'deg, '
+        + 'transparent ' + bottomEnd + 'deg 360deg)'
       const anyUsedUp = (primary != null && primary <= 0) || (secondary != null && secondary <= 0)
       const center = 'radial-gradient(circle at 50% 50%, '
         + (anyUsedUp ? 'var(--dsw-alias-label-tertiary)' : 'var(--dsw-alias-label-secondary)')
