@@ -79,14 +79,13 @@ test('account row shows 5-hour and 7-day quota arcs on one ring', () => {
   assert.equal(accountQuotaCss(null, quota), '')
 })
 
-test('account icon shows quota arcs without red-dot warnings', () => {
+test('account icon turns a quota arc red below 10% remaining', () => {
   const { accountQuotaCss } = loadQuotaCss()
   const partial = accountQuotaCss({ id: 'server-1' }, { windows: [
     { index: 0, remaining: 0 }, { index: 1, remaining: 84 },
   ] })
   assert.match(partial, /conic-gradient\(from 288deg/)
   assert.match(partial, /var\(--dsw-alias-label-caption\) 147deg 323\.40deg/)
-  assert.doesNotMatch(partial, /state-error-primary/)
   assert.doesNotMatch(partial, /radial-gradient\(circle at 12\.5% 50%/)
   assert.doesNotMatch(partial, /radial-gradient\(circle at 87\.5% 50%/)
   assert.doesNotMatch(partial, /cx%3D%222%22%20cy%3D%228%22%20r%3D%221%22/)
@@ -96,9 +95,18 @@ test('account icon shows quota arcs without red-dot warnings', () => {
   ] })
   assert.match(low, /M8%205\.4L10\.6%208L8%2010\.6L5\.4%208Z/)
   assert.match(low, /var\(--dsw-alias-label-caption\) 0deg 72\.00deg/)
-  assert.match(low, /var\(--dsw-alias-label-caption\) 147deg 157\.50deg/)
-  assert.doesNotMatch(low, /state-error-primary/)
+  assert.match(low, /var\(--dsw-alias-state-error-primary\) 147deg 157\.50deg/)
   assert.doesNotMatch(low, /M7\.4%204\.6h1\.2/)
+  const boundary = accountQuotaCss({ id: 'server-1' }, { windows: [
+    { index: 0, remaining: 10 }, { index: 1, remaining: 9.9 },
+  ] })
+  assert.match(boundary, /var\(--dsw-alias-label-caption\) 0deg 14\.40deg/)
+  assert.match(boundary, /var\(--dsw-alias-state-error-primary\) 147deg 167\.79deg/)
+  const primaryLow = accountQuotaCss({ id: 'server-1' }, { windows: [
+    { index: 0, remaining: 4 }, { index: 1, remaining: 80 },
+  ] })
+  assert.match(primaryLow, /var\(--dsw-alias-state-error-primary\) 0deg 5\.76deg/)
+  assert.match(primaryLow, /var\(--dsw-alias-label-caption\) 147deg 315\.00deg/)
 })
 
 test('account icon shows an exclamation in the center when a window is used up', () => {

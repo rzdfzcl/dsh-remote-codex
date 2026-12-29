@@ -921,11 +921,14 @@ window.__ModuleLoader__.load({
       const bottomEnd = 360 - gap
       const primaryEnd = (topEnd * clamp(primary) / 100).toFixed(2)
       const secondaryEnd = (bottomStart + (bottomEnd - bottomStart) * clamp(secondary) / 100).toFixed(2)
+      const arcColor = (value) => value != null && value > 0 && value < 10
+        ? 'var(--dsw-alias-state-error-primary)'
+        : 'var(--dsw-alias-label-caption)'
       const ring = 'conic-gradient(from 288deg, '
-        + 'var(--dsw-alias-label-caption) 0deg ' + primaryEnd + 'deg, '
+        + arcColor(primary) + ' 0deg ' + primaryEnd + 'deg, '
         + 'var(--dsw-alias-border-l2) ' + primaryEnd + 'deg ' + topEnd + 'deg, '
         + 'transparent ' + topEnd + 'deg ' + bottomStart + 'deg, '
-        + 'var(--dsw-alias-label-caption) ' + bottomStart + 'deg ' + secondaryEnd + 'deg, '
+        + arcColor(secondary) + ' ' + bottomStart + 'deg ' + secondaryEnd + 'deg, '
         + 'var(--dsw-alias-border-l2) ' + secondaryEnd + 'deg ' + bottomEnd + 'deg, '
         + 'transparent ' + bottomEnd + 'deg 360deg)'
       const anyUsedUp = (primary != null && primary <= 0) || (secondary != null && secondary <= 0)
