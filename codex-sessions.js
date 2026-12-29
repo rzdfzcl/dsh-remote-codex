@@ -18,6 +18,8 @@ import {
 import { sharedThreadStore } from './codex-threads.js'
 import {
   controlCodexThreadGoal,
+  openThreadConnection,
+  operateLiveTurn,
   isInteractiveCodexThread,
   listCodexThreads,
   normalizeThreadCwd,
@@ -501,7 +503,7 @@ function makeSeedEvents(rounds, title, createdAt, model) {
 function appendRoundsToSession(session, rounds, startTurn, model) {
   let turn = startTurn
   for (const round of rounds) {
-    for (const spec of buildTurnSpecs(round, turn, { systemHead: false, model })) {
+    for (const spec of buildTurnSpecs(round, turn, { systemHead: turn === 1, model })) {
       if (spec.surfaceOp) session.append(spec.type, spec.data, { surfaceOp: spec.surfaceOp })
       else session.append(spec.type, spec.data)
     }
@@ -968,7 +970,7 @@ function planLocalGoalCleanup(currentGoal, previous) {
   return { specs, entry: next }
 }
 
-async function importNewThread(ctx, server, thread, marker, workspace, threads) {
+async function importNewThread(ctx, server, thread, marker, workspace, threads, target) {
   const rounds = []
   const knownTurnIds = []
   for (const turn of Array.isArray(thread.turns) ? thread.turns : []) {
@@ -977,12 +979,33 @@ async function importNewThread(ctx, server, thread, marker, workspace, threads) 
     rounds.push(...turnRounds)
     knownTurnIds.push(turn.id)
   }
-  if (rounds.length === 0) return undefined
+  // Seed only the title while the first turn runs. Its messages and ID
+  // remain unconsumed until a later sync sees a completed turn.
+  let pendingPrompt
+  if (!rounds.length) {
+    const last = thread.turns?.at(-1)
+    if (last && isCompletedRemoteTurn(last)) return undefined
+    let connection
+    try {
+      connection = await openThreadConnection(target, thread.id, { existingOnly: true })
+      const status = await operateLiveTurn(connection.request, thread.id, { action: 'status' })
+      if (!status.turnId) return undefined
+      pendingPrompt = last?.items?.find(item => item.type === 'userMessage')
+    } catch {
+      return undefined
+    } finally {
+      await connection?.close()
+    }
+  }
 
-  const title = titleFor(thread, rounds)
+  const title = titleFor(thread, pendingPrompt ? [{ userText: itemText(pendingPrompt) }] : rounds)
   const createdAt = chooseCreatedAt(thread, rounds)
   const model = thread.model || 'codex'
   const events = makeSeedEvents(rounds, title, createdAt, model)
+  if (!events.length) events.push({
+    type: 'session/title', seq: 0, time: createdAt,
+    data: { title: title.text, source: { kind: title.source }, messageSeqs: [] },
+  })
   const sessionId = `session-${randomUUID()}`
   const sessionData = ctx.get?.('sessionData')
   const agents = ctx.get?.('agents')
@@ -1246,6 +1269,7 @@ async function runSessionSync(ctx, server) {
         candidate.marker,
         workspace,
         threads,
+        target,
       )
       if (!imported) {
         result.unchanged += 1
@@ -1297,15 +1321,28 @@ export function syncCodexSessions(ctx, server) {
  * @param {string} sessionId - DSH Session id
  * @returns {object | undefined}
  */
-export function readRemoteGoalForSession(sessionId) {
+export function readRemoteGoalForSession(sessionId, entry = mappedRemoteThread(sessionId)) {
+  if (!entry?.remoteGoal) return undefined
+  return { ...entry.remoteGoal, threadId: entry.threadId, serverId: entry.serverId, syncedAt: entry.syncedAt || 0 }
+}
+
+export function mappedRemoteThread(sessionId) {
   if (typeof sessionId !== 'string' || !sessionId) return undefined
   const entry = readSyncState().sessions[sessionId]
-  if (!entry || !entry.remoteGoal) return undefined
-  return {
-    ...entry.remoteGoal,
-    threadId: entry.threadId || '',
-    serverId: entry.serverId || '',
-    syncedAt: entry.syncedAt || 0,
+  return entry?.serverId && entry.threadId ? entry : undefined
+}
+
+export async function controlRemoteTurn(ctx, rawConfig, body) {
+  const entry = mappedRemoteThread(body.sessionId)
+  if (!entry || entry.threadId !== body.threadId) throw new Error('Remote thread mapping changed.')
+  const server = findServer(ctx, entry.serverId, rawConfig)
+  if (!server) throw new Error('Remote server unavailable.')
+  const target = await serverTargetFor(ctx, server)
+  const connection = await openThreadConnection(target, entry.threadId, { existingOnly: true })
+  try {
+    return await operateLiveTurn(connection.request, entry.threadId, body)
+  } finally {
+    await connection.close()
   }
 }
 
