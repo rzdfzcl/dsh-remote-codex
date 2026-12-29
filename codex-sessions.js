@@ -511,6 +511,58 @@ function appendRoundsToSession(session, rounds, startTurn, model) {
     }
     turn += 1
   }
+  return turn - 1
+}
+
+/**
+ * The live driver keeps its next turn number in memory. Imported turns are
+ * appended to the log directly, so an idle driver must also advance that
+ * baseline; otherwise its next user turn reuses a number already in the log
+ * and the strict session format rejects the stored history.
+ * @param {object} agent - live DSH agent
+ * @returns {object|undefined} idle phase that can be advanced safely
+ */
+function liveIdleAgentPhase(agent) {
+  const phase = agent && typeof agent === 'object' ? agent.phase : undefined
+  if (!phase || typeof phase !== 'object') return undefined
+  if (phase.kind !== 'idle' || !Number.isFinite(phase.lastTurn)) return undefined
+  return phase
+}
+
+/**
+ * Move a live idle driver past the turns just imported into its session log.
+ * @param {object} agent - live DSH agent
+ * @param {number} lastTurn - last imported turn number
+ * @returns {boolean} whether the driver baseline was advanced
+ */
+function advanceLiveAgentTurn(agent, lastTurn) {
+  const phase = liveIdleAgentPhase(agent)
+  if (!phase) return false
+  if (phase.lastTurn < lastTurn) phase.lastTurn = lastTurn
+  return true
+}
+
+/** Whether a write open lost a race with an existing writable session owner. */
+function sessionWriteOwned(error) {
+  return Boolean(error && typeof error === 'object'
+    && (error.name === 'SessionAlreadyOwnedError'
+      || /already owned by an active write handle/i.test(String(error.message || ''))))
+}
+
+/** Turn event specs into the complete rows the persistence seam appends. */
+function eventRowsForSpecs(specs, startSeq, startTime) {
+  const events = []
+  let seq = startSeq
+  let time = startTime
+  for (const spec of specs) {
+    const at = Math.max(time, Number(spec.time) || time)
+    time = at
+    const event = { type: spec.type, seq, time: at, data: spec.data }
+    if (spec.surfaceOp) event.surfaceOp = spec.surfaceOp
+    seq += 1
+    events.push(event)
+  }
+  return events
 }
 
 function projectMarkers(server) {
@@ -1047,28 +1099,94 @@ async function importNewThread(ctx, server, thread, marker, workspace, threads, 
   }
 }
 
-async function appendToExistingSession(ctx, sessionId, summary, rounds, model, goalSpecs = []) {
-  const agents = ctx.get?.('agents')
-  if (!agents || typeof agents.resume !== 'function') {
-    throw new Error('DSH agent service is unavailable.')
+async function appendToStoredSession(ctx, sessionId, rounds, model, goalSpecs) {
+  const persistence = ctx.get?.('sessionPersistence')
+  if (!persistence || typeof persistence.open !== 'function') return undefined
+  let handle
+  try {
+    handle = await persistence.open(sessionId, 'write')
+  } catch (error) {
+    if (sessionWriteOwned(error)) return { appended: false, deferred: true }
+    throw error
   }
-  const live = agents.get?.(sessionId)
+  try {
+    const result = await handle.read()
+    const events = Array.isArray(result?.events) ? result.events : []
+    const summary = summarizeEventMessages(events)
+    if (summary.openTurn) return { appended: false, deferred: true }
+    const specs = []
+    let turn = summary.maxTurn + 1
+    for (const round of rounds) {
+      specs.push(...buildTurnSpecs(round, turn, { model }))
+      turn += 1
+    }
+    for (const spec of goalSpecs) specs.push(spec)
+    if (specs.length === 0) return { appended: true }
+    const last = events[events.length - 1]
+    const startSeq = Number.isInteger(last?.seq) ? last.seq + 1 : 0
+    const startTime = Number.isFinite(last?.time) ? last.time : Date.now()
+    await handle.append(eventRowsForSpecs(specs, startSeq, startTime))
+    await handle.flush()
+    return { appended: true }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+/**
+ * Append imported remote turns without disturbing a live agent's turn
+ * numbering. A live session goes through its Session (the persistence writer
+ * belongs to the live agent), and an idle driver baseline is advanced by the
+ * imported turn count. A cold session is written through the native
+ * persistence handle instead, so no temporary live Agent is published for a
+ * user prompt to race against.
+ */
+export async function appendToExistingSession(ctx, sessionId, summary, rounds, model, goalSpecs = []) {
+  const agents = ctx.get?.('agents')
+  const live = agents?.get?.(sessionId)
   if (live?.session) {
     let boundary
     try { boundary = agents.turnBoundaryOf?.(live.session) } catch {}
     if (boundary && boundary.openTurnStartSeq !== null) return { appended: false, deferred: true }
-    if (rounds.length > 0) appendRoundsToSession(live.session, rounds, summary.maxTurn + 1, model)
+    if (rounds.length > 0) {
+      const phase = liveIdleAgentPhase(live)
+      if (!phase) return { appended: false, deferred: true }
+      const lastTurn = appendRoundsToSession(
+        live.session,
+        rounds,
+        Math.max(Number(summary.maxTurn) || 0, Number(boundary?.lastTurn) || 0) + 1,
+        model,
+      )
+      advanceLiveAgentTurn(live, lastTurn)
+    }
     for (const spec of goalSpecs) live.session.append(spec.type, spec.data)
     try { await ctx.get?.('sessions')?.flush?.(live.session) } catch {}
     return { appended: true }
   }
 
+  const stored = await appendToStoredSession(ctx, sessionId, rounds, model, goalSpecs)
+  if (stored) return stored
+
+  // Compatibility fallback for hosts without the persistence write API.
+  if (!agents || typeof agents.resume !== 'function') {
+    throw new Error('DSH agent service is unavailable.')
+  }
   const handle = await agents.resume({ resumeSessionId: sessionId })
   try {
     let boundary
     try { boundary = agents.turnBoundaryOf?.(handle.agent.session) } catch {}
     if (boundary && boundary.openTurnStartSeq !== null) return { appended: false, deferred: true }
-    if (rounds.length > 0) appendRoundsToSession(handle.agent.session, rounds, summary.maxTurn + 1, model)
+    if (rounds.length > 0) {
+      const phase = liveIdleAgentPhase(handle.agent)
+      if (!phase) return { appended: false, deferred: true }
+      const lastTurn = appendRoundsToSession(
+        handle.agent.session,
+        rounds,
+        Math.max(Number(summary.maxTurn) || 0, Number(boundary?.lastTurn) || 0) + 1,
+        model,
+      )
+      advanceLiveAgentTurn(handle.agent, lastTurn)
+    }
     for (const spec of goalSpecs) handle.agent.session.append(spec.type, spec.data)
     try { await ctx.get?.('sessions')?.flush?.(handle.agent.session) } catch {}
     return { appended: true }
