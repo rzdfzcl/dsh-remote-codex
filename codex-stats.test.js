@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { quotaWindows, reduceStats, statsScript } from './codex-stats.js'
+import { newestQuota, quotaWindows, reduceStats, statsScript } from './codex-stats.js'
 
 const id = '00000000-0000-0000-0000-000000000001'
 const event = (type, payload, n = 1) => JSON.stringify({
@@ -37,6 +37,13 @@ test('account API windows preserve zero, clamp overflow, ignore missing and unre
   assert.deepEqual(quotaWindows({ limitId: 'review', primary: { usedPercent: 0 } }), [])
   assert.deepEqual(quotaWindows({ primary: { usedPercent: null } }), [])
   assert.throws(() => statsScript(false, '../*', 0))
+})
+
+test('newest quota is selected across account and session snapshots', () => {
+  const old = { windows: [{ remaining: 80 }], time: 100 }
+  const fresh = { windows: [{ remaining: 44 }], time: 200 }
+  assert.equal(newestQuota(old, null, fresh, { windows: [] }), fresh)
+  assert.equal(newestQuota(null, { windows: [{ remaining: 1 }] }), undefined)
 })
 
 const win = process.platform === 'win32'

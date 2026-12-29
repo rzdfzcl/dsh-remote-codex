@@ -13,7 +13,7 @@ import {
   syncCodexWorkspaces,
   workspaceRoot,
 } from './server-config.js'
-import { sessionStats } from './codex-stats.js'
+import { serverQuota, sessionStats } from './codex-stats.js'
 import { sharedThreadStore } from './codex-threads.js'
 import { resolveRemoteTarget, resolveDefaultRemoteTarget } from './remote-context.js'
 import { getCodexModelCatalog } from './remote-models.js'
@@ -162,7 +162,20 @@ async function handleApi(ctx, state, url, method, bodyText) {
       if (!target && mapping) target = await resolveRemoteTarget(ctx, { serverId: mapping.serverId })
       if (!target) return jsonResponse(200, { remote: false })
       const threadId = id || mapping?.threadId
-      return jsonResponse(200, { remote: true, stats: await sessionStats(target, threadId) })
+      return jsonResponse(200, {
+        remote: true,
+        serverId: target.serverId || null,
+        stats: await sessionStats(target, threadId),
+      })
+    }
+    if (pathname === '/dsh-remote-codex/server-quota') {
+      if (method !== 'GET') return jsonResponse(405, { ok: false, error: 'method not allowed' })
+      const serverId = parsed.searchParams.get('serverId')?.trim()
+      const target = serverId
+        ? await resolveRemoteTarget(ctx, { serverId })
+        : await resolveDefaultRemoteTarget(ctx)
+      if (!target) return jsonResponse(200, { ok: false, quota: null })
+      return jsonResponse(200, { ok: true, quota: await serverQuota(target) || null })
     }
     if (pathname === '/dsh-remote-codex/session-turn') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
@@ -333,6 +346,7 @@ export function registerServerApi(ctx, rawConfig) {
     '/dsh-remote-codex/sync',
     '/dsh-remote-codex/sessions/sync',
     '/dsh-remote-codex/session-stats',
+    '/dsh-remote-codex/server-quota',
     '/dsh-remote-codex/session-turn',
     '/dsh-remote-codex/session-goal',
     '/dsh-remote-codex/session-approvals',

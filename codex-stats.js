@@ -28,6 +28,15 @@ export function quotaWindows(limits) {
   })
 }
 
+export function newestQuota(...quotas) {
+  let latest
+  for (const quota of quotas) {
+    if (!quota || !Array.isArray(quota.windows) || !Number.isFinite(quota.time)) continue
+    if (!latest || quota.time > latest.time) latest = quota
+  }
+  return latest
+}
+
 // Rollout totals are cumulative. A rate-limit notification can repeat the
 // preceding token_count, even with no new model call.
 export function reduceStats(state, line) {
@@ -123,9 +132,11 @@ async function update(entry, target, id) {
   entry.checked = Date.now()
 }
 
-export async function sessionStats(target, id) {
-  const key = JSON.stringify([target.serverId, target.host, target.port, target.username])
-  const entry = cached(sessions, key + id)
+function accountKey(target) {
+  return JSON.stringify([target.serverId, target.host, target.port, target.username])
+}
+
+function beginAccountRefresh(target, key) {
   const account = cached(accounts, key)
   const now = Date.now()
   if (!account.pending && (!account.checked || now - account.checked >= 60000)) {
@@ -135,13 +146,41 @@ export async function sessionStats(target, id) {
       if (windows.length) account.quota = { windows, time: Date.now() }
     }).catch(() => {}).finally(() => { account.pending = null })
   }
-  if (!id) return { quota: account.quota }
+  return account
+}
+
+// Quota is account-wide, while each rollout records the value at its own time.
+// Use the newest value seen for this server so every Session and the server
+// row show the same remaining quota.
+function latestServerQuota(key, account) {
+  const quotas = [account.quota]
+  for (const [sessionKey, entry] of sessions) {
+    if (sessionKey.startsWith(key)) quotas.push(entry.stats?.quota)
+  }
+  return newestQuota(...quotas)
+}
+
+export async function serverQuota(target) {
+  const key = accountKey(target)
+  const account = beginAccountRefresh(target, key)
+  if (account.pending && !account.quota && !latestServerQuota(key, account)) {
+    await account.pending.catch(() => {})
+  }
+  return latestServerQuota(key, account)
+}
+
+export async function sessionStats(target, id) {
+  const key = accountKey(target)
+  const entry = cached(sessions, key + id)
+  const account = beginAccountRefresh(target, key)
+  const now = Date.now()
+  if (!id) return { quota: latestServerQuota(key, account) }
   if (!entry.checked || now - entry.checked >= 1500) {
     entry.pending ??= update(entry, target, id).finally(() => { entry.pending = null })
     await entry.pending.catch(() => { entry.checked = 0 })
   }
   const s = entry.stats || {}
-  const quota = (account.quota?.time ?? 0) > (s.quota?.time ?? 0) ? account.quota : s.quota
+  const quota = latestServerQuota(key, account)
   const elapsed = s.elapsed + (s.started ? Math.max(0, s.time - s.started) : 0)
   return {
     ...s, quota, elapsed, stale: !entry.checked || Date.now() - entry.checked > 15000,

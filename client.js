@@ -15,13 +15,6 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const { createPortal } = require('react-dom')
-    let useDismissOnOutsidePointer = () => {}
-    try {
-      const primitive = require('@deepseek-ai/dsh-client-ui-primitives')
-      if (typeof primitive?.useDismissOnOutsidePointer === 'function') {
-        useDismissOnOutsidePointer = primitive.useDismissOnOutsidePointer
-      }
-    } catch {}
 
     let GoalBar = null
     try {
@@ -33,6 +26,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'remoteCodex'
     const SERVERS_PATH = '/dsh-remote-codex/servers'
+    const SERVER_QUOTA_PATH = '/dsh-remote-codex/server-quota'
     const SYNC_PATH = '/dsh-remote-codex/sync'
     const SESSIONS_SYNC_PATH = '/dsh-remote-codex/sessions/sync'
     const SESSION_GOAL_PATH = '/dsh-remote-codex/session-goal'
@@ -44,6 +38,8 @@ window.__ModuleLoader__.load({
     const LOCAL_PROJECT_GIT_SYNC_PATH = '/dsh-remote-codex/local-project/git-sync'
     const LOCAL_PROJECT_DIALOG_EVENT = 'remote-codex-local-project-dialog'
     const SESSIONS_SYNCED_EVENT = 'remote-codex-sessions-synced'
+    const QUOTA_UPDATED_EVENT = 'remote-codex-quota-updated'
+    const QUOTA_POPUP_EVENT = 'remote-codex-quota-popup'
 
     const CODEX_LOGO_B64 = 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAEVklEQVR4nNWaf8xXUxzHX/d5emxNIUVPSYuNYqRmTJlGP7DWHkxr/cBmzGZFVmqmjBl/kXk2+ifK5MdarfwYpilTRibz42EYY0lISzGSRtc+9r7t7HZ/nPPcez31/uec773nnvP5/fmcc75Rv/bhHM1oCRwfNURHt9cIZSCmecRNMnDEoeUIMJlGGfg/TKYSmjShs4HdwN/AhKYWiTLCaFSD5HsD+1LPhgHbKs4bpWlrachsbnYWTPzo2RrmjdMPejUgfcPbalcA36l/MfAxcB41olcDxBs+BJYA8/X7OWA58AbwETCq4vxRQmviA3USnyUkc2TDZOAVYAHwcMV5/6M5y4mbxhrg2rpyTEs3JXobsBH4CdgDfAW8BMwq+bYdWKz+40CHQu3rwO2KXkEI1YBFkpnO73+AP4E+7pwZ+eBB4Gr97pIzXydTeig1fj1wRRMa2C7iHwHaRKhpo68TLl3ib5FffSbi39H3I4G7NOYD57tW4D7g8hB/9NXAnZLUGGCLRw5Ypv4vkvRrGeOMyM+lIRenKvQ+6eSTygzYYjuAIQVjRoggw9fAeGktDxaNJuc4s5nRJB9HDzGhdQXvnnCINxM5o4R4wzNqT8x4t9aXvhAGBhRo5ybgAUnMnNQHb6kdm/Gun9qDdTHwOzA9ozhLnO104B7C8IPaizLezfCdxJeBxSktnA98q37k9LuDkRnPzgWeqpOBTrUvKIRuVQIqc7JjgONKxgxL/V6q9lYfwkJ84BpgE3CgxCcSXAD8BfwKTC0Y19/pHy/Cnwb2N5GJrXQY6FnHWOy/Uv2dKiPSOAD85ggj8SnvOilEA3eLeKtZVnmOp8Qc2pxKNUlagwNoCtJA7NQp1v8jVQPlCai3xubN2eU4cqvqK+rWwNxUeDsLONajZjlYQHyCb5x+EPEhDFiSSmobwxeOquOMeiYEXRW+9Wagj/a3Ln6Us+1Xxflo4NqD1L5Lwwwkm4wbnRol/b5TZmbauNBz7UvVWpntYrnm2e0Rqr0YsIkMq5ULLJmlcYeTkN5TmXBmybzJxmiv86xTglqvIm9XHQyYhOcA04A3gatyxm2TSc2UeXypOJ+XxKZojIvZyhkW6S7Rs5PLGPBJGo8BC4HLVEakETvbwOcdRtqkOXv/qWJ9u5MbxqbmaVWuuRfYrGc/F9AV+eSBU4Dv1bcaf2gOA3nZ9jRtFW/AD3uBE9S3Q7BPigbXdS40W1oarOiUB8sd41RiWEV7kg4F7FTjZW1ySvcAeedCVZmIJb1kM5KHlcA5wOgKax2i1XXiqidzE6V6twZKo0Ob/FcrrhXnRaEqp2UblOzsDGheDvEvKggsqrBO1PT9wEpJ2XC/9gQLpJ33AxJdFg6jLS8KVWVigk6iXVzvnER0B5HP/UCCuCITG2q+IIzyaCnKxAkTPY2oSJA+t5Q9yURUZgU+tVBPMRH5mLDvfqAn7ovjo/GvBlHoB1UYSN8H1DFPsKb/BSpm4FoCh0kvAAAAAElFTkSuQmCC'
     const CODEX_LOGO_URL = 'data:image/png;base64,' + CODEX_LOGO_B64
@@ -87,13 +83,12 @@ window.__ModuleLoader__.load({
     }
 
     const zh = {
-      'stats.quota': '剩余额度',
-      'stats.updated': '更新于',
-      'stats.unavailable': '暂无额度数据',
-      'stats.primary': '主',
-      'stats.secondary': '次',
-      'stats.reset': '重置',
-      'stats.stale': '数据未更新',
+      'quota.title': '剩余额度',
+      'quota.primary': '5 小时额度',
+      'quota.secondary': '7 天额度',
+      'quota.reset': '刷新时间',
+      'quota.updated': '更新于',
+      'quota.unavailable': '暂无额度数据',
       title: 'Codex 服务器',
       intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，项目的源文件夹会作为该工作区的目录，在 DSH 中编辑工作区的名称或源文件夹会写回远程 Codex 项目，侧栏工作区树显示 服务器 → Codex 项目 → 会话。服务器菜单的“刷新项目工作区”刷新项目工作区；项目工作区的右键菜单提供“刷新会话”，导入 Codex 项目目录下的交互式会话并同步远程新增的可见消息；在 DSH 中继续对话会回写到同一个 Codex 线程。服务器行不显示原生 + 按钮，添加本地项目请用服务器菜单的“添加本地项目…”。点击 Codex 图标打开服务器菜单。远程 Codex 的 Goal 以 DSH 原生目标组件显示，可在 DSH 中继续、暂停、编辑或清除；它由远程 Codex app-server 执行，DSH 不创建本地 Goal。命令、文件修改和权限审批会显示在 DSH 中并回传给远程 app-server。',
       loading: '正在读取服务器…',
@@ -227,13 +222,12 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
-      'stats.quota': 'Quota left',
-      'stats.updated': 'Updated',
-      'stats.unavailable': 'Quota unavailable',
-      'stats.primary': 'Primary',
-      'stats.secondary': 'Secondary',
-      'stats.reset': 'Resets',
-      'stats.stale': 'Stale',
+      'quota.title': 'Quota left',
+      'quota.primary': '5-hour quota',
+      'quota.secondary': '7-day quota',
+      'quota.reset': 'Refreshes',
+      'quota.updated': 'Updated',
+      'quota.unavailable': 'Quota unavailable',
       title: 'Codex servers',
       intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, its source folders become that workspace\'s directories, and editing the workspace name or source folders in DSH is written back to the remote Codex project. The sidebar workspace tree shows server → Codex project → sessions. The server menu\'s Refresh project workspaces action refreshes project workspaces; the project workspace context menu offers Refresh sessions, which imports interactive conversations from the Codex project folders and appends new remote visible messages to the matching DSH sessions. Continuing a conversation in DSH writes to the same Codex thread. Server rows no longer show the native + button; add a local project from the server menu\'s Add local project… action. Click the Codex glyph to open the server menu. Remote Codex goals use DSH\'s native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH never creates a local Goal for them. Command, file-change and permission approvals are shown in DSH and answered back to the remote app-server.',
       loading: 'Loading servers…',
@@ -913,11 +907,82 @@ window.__ModuleLoader__.load({
         // Keep DSH's native folder/expand icon on the left. The transparent
         // Codex glyph is a trailing badge; on server rows it is the server
         // menu trigger and the native row actions are hidden.
-        return row + ' > span:last-child { order: 2; }\n'
-          + row + '::after { content: ""; flex: none; order: 1; width: 16px; height: 20px;'
+        return row + ' > span:last-child { order: 3; }\n'
+          + row + '::after { content: ""; flex: none; order: 2; width: 16px; height: 20px;'
           + ' background-color: var(--dsw-alias-label-tertiary);'
           + ' -webkit-mask: ' + mask + '; mask: ' + mask + '; }'
       }).join('\n')
+    }
+
+    function quotaIconDeclarations(quota, now = Date.now()) {
+      const { primary, secondary } = quotaHalves(quota, now)
+      if (primary == null && secondary == null) return ''
+      const clamp = (value) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
+      const primaryEnd = (180 * clamp(primary) / 100).toFixed(2)
+      const secondaryEnd = (180 + 180 * clamp(secondary) / 100).toFixed(2)
+      const ring = 'conic-gradient(from 270deg, '
+        + 'var(--dsw-alias-label-primary) 0deg ' + primaryEnd + 'deg, '
+        + 'var(--dsw-alias-border-l3) ' + primaryEnd + 'deg 180deg, '
+        + 'var(--dsw-alias-label-tertiary) 180deg ' + secondaryEnd + 'deg, '
+        + 'var(--dsw-alias-border-l3) ' + secondaryEnd + 'deg 360deg)'
+      const usedUp = (primary == null || primary <= 0) && (secondary == null || secondary <= 0)
+      if (usedUp) {
+        return 'content: "!"; order: 1; flex: none; width: 40px; height: 40px;'
+          + ' display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;'
+          + ' border: 1.5px solid var(--dsw-alias-border-l3); border-radius: 50%; background: transparent;'
+          + ' color: var(--dsw-alias-label-tertiary); font-size: 22px; font-weight: 500; line-height: 1;'
+      }
+      const primaryLow = primary != null && primary <= 10
+      const secondaryLow = secondary != null && secondary <= 10
+      const dot = (primaryLow
+        ? 'radial-gradient(circle at 12.5% 50%, var(--dsw-alias-state-error-primary, #c44) 0 2.5px, transparent 2.8px), '
+        : '')
+        + (secondaryLow
+          ? 'radial-gradient(circle at 87.5% 50%, var(--dsw-alias-state-error-primary, #c44) 0 2.5px, transparent 2.8px), '
+          : '')
+      const center = 'radial-gradient(circle at 50% 50%, var(--dsw-alias-label-secondary) 0 7.4px, transparent 7.7px), '
+      const maskSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+        + '<path fill="white" fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 1 0 8 1Zm0 2a5 5 0 1 1 0 10A5 5 0 1 1 8 3Z"/>'
+        + '<path fill="white" d="M8 5.4L10.6 8L8 10.6L5.4 8Z"/>'
+        + (primaryLow ? '<circle cx="2" cy="8" r="1" fill="white"/>' : '')
+        + (secondaryLow ? '<circle cx="14" cy="8" r="1" fill="white"/>' : '')
+        + '</svg>'
+      const mask = 'url("data:image/svg+xml,' + encodeURIComponent(maskSvg) + '")'
+      return 'content: ""; order: 1; flex: none; width: 40px; height: 40px;'
+        + ' background: ' + dot + center + ring + ';'
+        + ' -webkit-mask: ' + mask + ' center / 40px 40px no-repeat;'
+        + ' mask: ' + mask + ' center / 40px 40px no-repeat;'
+    }
+
+    function accountQuotaCss(server, quota) {
+      if (!server || !quota) return ''
+      const declarations = quotaIconDeclarations(quota, Date.now())
+      if (!declarations) return ''
+      return 'button[data-signed-out="false"][aria-haspopup="menu"]:not([data-collapsed="true"])::after { '
+        + declarations + ' margin-left: auto; }'
+    }
+
+    function accountQuotaButton(target) {
+      if (!target || typeof target.closest !== 'function') return null
+      const button = target.closest('button[data-signed-out="false"][aria-haspopup="menu"]')
+      if (!button || button.getAttribute('data-collapsed') === 'true') return null
+      return button
+    }
+
+    function accountQuotaArea(event, button) {
+      if (!button || typeof button.getBoundingClientRect !== 'function') return false
+      const rect = button.getBoundingClientRect()
+      if (event.clientY < rect.top || event.clientY > rect.bottom) return false
+      try {
+        const pseudo = getComputedStyle(button, '::after')
+        if (pseudo.content === 'none' || pseudo.content === 'normal') return false
+      } catch {}
+      let paddingRight = 0
+      try {
+        paddingRight = parseFloat(getComputedStyle(button).paddingRight) || 0
+      } catch {}
+      const right = rect.right - paddingRight
+      return event.clientX >= right - 40 && event.clientX <= right
     }
 
     function workspaceViewStorageKey() {
@@ -982,8 +1047,11 @@ window.__ModuleLoader__.load({
       const workspaces = useWorkspaces ? useWorkspaces((state) => state.items) : []
       const [root, setRoot] = React.useState(cachedWorkspaceRoot)
       const [servers, setServers] = React.useState(cachedServers)
+      const [quotas, setQuotas] = React.useState({})
       const [toast, setToast] = React.useState(null)
+      const [quotaPopup, setQuotaPopup] = React.useState(null)
       const fetched = React.useRef(false)
+      const popupRef = React.useRef(null)
 
       React.useEffect(() => {
         if (fetched.current) return
@@ -1020,6 +1088,103 @@ window.__ModuleLoader__.load({
           window.removeEventListener('remote-codex-workspaces-changed', onChanged)
         }
       }, [])
+
+      React.useEffect(() => {
+        const ids = (servers || []).map(server => server && server.id).filter(Boolean)
+        if (!ids.length) return
+        let alive = true
+        let loading = false
+        let timer
+        const controller = new AbortController()
+        const refresh = async () => {
+          if (!alive || loading) return
+          loading = true
+          if (timer) clearTimeout(timer)
+          try {
+            const results = await Promise.all(ids.map(async (id) => {
+              try {
+                const data = await api('GET', SERVER_QUOTA_PATH + '?serverId=' + encodeURIComponent(id),
+                  undefined, controller.signal)
+                return [id, data && data.ok ? data.quota : null]
+              } catch {
+                return [id, null]
+              }
+            }))
+            if (!alive) return
+            setQuotas((old) => {
+              const next = { ...old }
+              let changed = false
+              for (const [id, quota] of results) {
+                if (!quota || !Array.isArray(quota.windows)) continue
+                next[id] = quota
+                changed = true
+              }
+              return changed ? next : old
+            })
+          } finally {
+            loading = false
+            if (alive) timer = setTimeout(refresh, 10000)
+          }
+        }
+        const onRefresh = () => { void refresh() }
+        const onQuota = (event) => {
+          const detail = event && event.detail
+          if (!detail || !detail.serverId || !detail.quota || !Array.isArray(detail.quota.windows)) return
+          setQuotas((old) => {
+            if (old[detail.serverId] && old[detail.serverId].time === detail.quota.time) return old
+            return { ...old, [detail.serverId]: detail.quota }
+          })
+        }
+        void refresh()
+        window.addEventListener('focus', onRefresh)
+        window.addEventListener(SESSIONS_SYNCED_EVENT, onRefresh)
+        window.addEventListener(QUOTA_UPDATED_EVENT, onQuota)
+        return () => {
+          alive = false
+          if (timer) clearTimeout(timer)
+          controller.abort()
+          window.removeEventListener('focus', onRefresh)
+          window.removeEventListener(SESSIONS_SYNCED_EVENT, onRefresh)
+          window.removeEventListener(QUOTA_UPDATED_EVENT, onQuota)
+        }
+      }, [servers])
+
+      React.useEffect(() => {
+        const onQuotaPopup = (event) => {
+          const detail = event && event.detail
+          if (!detail || !detail.serverId) return
+          setQuotaPopup((old) => old && old.serverId === detail.serverId
+            ? null
+            : {
+                serverId: detail.serverId,
+                x: Number(detail.x) || 0,
+                y: Number(detail.y) || 0,
+              })
+        }
+        window.addEventListener(QUOTA_POPUP_EVENT, onQuotaPopup)
+        return () => window.removeEventListener(QUOTA_POPUP_EVENT, onQuotaPopup)
+      }, [])
+
+      React.useEffect(() => {
+        if (!quotaPopup) return
+        const close = (event) => {
+          if (event.type === 'keydown') {
+            if (event.key === 'Escape') setQuotaPopup(null)
+            return
+          }
+          const target = event.target
+          if (target && popupRef.current && popupRef.current.contains(target)) return
+          const accountButton = accountQuotaButton(target)
+          if (accountButton && accountQuotaArea(event, accountButton)) return
+          setQuotaPopup(null)
+        }
+        document.addEventListener('pointerdown', close, true)
+        document.addEventListener('keydown', close)
+        return () => {
+          document.removeEventListener('pointerdown', close, true)
+          document.removeEventListener('keydown', close)
+        }
+      }, [quotaPopup])
 
       React.useEffect(() => {
         let timer
@@ -1068,14 +1233,72 @@ window.__ModuleLoader__.load({
       }
       serverWorkspaceOwners = owners
       projectWorkspaceOwners = projectOwners
+      const accountServer = (servers || []).find((server) => server && server.id)
       // Only server workspaces show the Codex glyph; it is the server menu
       // trigger. Project workspaces under a server keep DSH's native look.
-      const css = [codexLogoCss([...owners.keys()]), codexServerActionCss([...owners.keys()])].filter(Boolean).join('\n')
+      const css = [
+        codexLogoCss([...owners.keys()]),
+        accountQuotaCss(accountServer, accountServer ? quotas[accountServer.id] : null),
+        codexServerActionCss([...owners.keys()]),
+      ].filter(Boolean).join('\n')
       const toneColor = toast && toast.tone === 'error'
         ? 'var(--dsw-alias-state-error-primary)'
         : (toast && toast.tone === 'success'
           ? 'var(--dsw-alias-state-success-primary)'
           : 'var(--dsw-alias-brand-primary)')
+      const popupQuota = quotaPopup ? quotas[quotaPopup.serverId] : null
+      const popupHalves = popupQuota ? quotaHalves(popupQuota) : { primary: null, secondary: null }
+      const popupHasData = popupHalves.primary != null || popupHalves.secondary != null
+      const activeWindows = (popupQuota?.windows || [])
+        .filter((window) => !(window.reset && window.reset <= Date.now()))
+      const resetFor = (index) => activeWindows.find((window) => window.index === index)?.reset
+      const popupWidth = 260
+      const viewportWidth = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024
+      const viewportHeight = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 768
+      const popupLeft = Math.max(12, Math.min((quotaPopup?.x || 0) - popupWidth / 2,
+        viewportWidth - popupWidth - 12))
+      const popupTop = Math.max(12, Math.min((quotaPopup?.y || 0) + 10, viewportHeight - 200))
+      const quotaRow = (label, value, reset) => h('div', {
+        key: label,
+        style: { padding: '3px 0' },
+      },
+      h('div', {
+        style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 },
+      },
+      h('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, label),
+      h('strong', {
+        style: { color: 'var(--dsw-alias-label-primary)', fontVariantNumeric: 'tabular-nums' },
+      }, value == null ? '—' : value + '%')),
+      h('div', {
+        style: { marginTop: 2, color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '18px' },
+      }, runtimeT('quota.reset') + ' ' + (reset ? new Date(reset).toLocaleString() : '—')))
+      const quotaPopupNode = quotaPopup ? createPortal(h('div', {
+        key: 'remote-codex-quota-popup',
+        ref: popupRef,
+        role: 'dialog',
+        'aria-label': runtimeT('quota.title'),
+        style: {
+          position: 'fixed', left: popupLeft, top: popupTop, zIndex: 1200,
+          width: 'min(260px, 100vw - 24px)', boxSizing: 'border-box', padding: 14,
+          borderRadius: 'var(--dsw-radius-lg)', background: 'var(--dsw-specific-menu)',
+          boxShadow: 'var(--dsw-elevation-prominent)', color: 'var(--dsw-alias-label-secondary)',
+          fontSize: 13, lineHeight: '22px',
+        },
+      },
+      h('div', {
+        style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 600, marginBottom: 6 },
+      }, runtimeT('quota.title')),
+      !popupHasData && h('div', {
+        style: { color: 'var(--dsw-alias-label-tertiary)' },
+      }, runtimeT('quota.unavailable')),
+      popupHasData && quotaRow(runtimeT('quota.primary'), popupHalves.primary, resetFor(0)),
+      popupHasData && quotaRow(runtimeT('quota.secondary'), popupHalves.secondary, resetFor(1)),
+      popupQuota?.time && h('div', {
+        style: {
+          marginTop: 8, paddingTop: 8, borderTop: '0.5px solid var(--dsw-alias-border-l2)',
+          color: 'var(--dsw-alias-label-tertiary)',
+        },
+      }, runtimeT('quota.updated') + ' ' + new Date(popupQuota.time).toLocaleString())), document.body) : null
       return h(React.Fragment, null,
         css ? h('style', { key: 'codex-workspace-logo-style' }, css) : null,
         toast ? h('div', {
@@ -1099,6 +1322,7 @@ window.__ModuleLoader__.load({
             pointerEvents: 'none',
           },
         }, toast.text) : null,
+        quotaPopupNode,
         props.children)
     }
 
@@ -1551,6 +1775,13 @@ window.__ModuleLoader__.load({
             if (signal.aborted) return
             setSnapshot({ sessionId, ...data })
             if (!data.remote) return
+            if (data.serverId && data.stats?.quota) {
+              try {
+                window.dispatchEvent(new CustomEvent(QUOTA_UPDATED_EVENT, {
+                  detail: { serverId: data.serverId, quota: data.stats.quota },
+                }))
+              } catch {}
+            }
             // Recheck after submission even if SSH still saw the previous idle turn.
             delay = first || data.stats?.active ? 3000 : 15000
             first = false
@@ -1581,7 +1812,7 @@ window.__ModuleLoader__.load({
         const store = sessions?.manager?.projectionStore?.(sessionId)
         return showRemoteProjections(store, stats)
       }, [sessionId, stats])
-      return current ? h(QuotaPill, { key: sessionId, quota: stats?.quota, failed: current.failed }) : null
+      return null
     }
 
     // DSH's native pills read session projections. Preserve the host watermark so
@@ -1653,102 +1884,14 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function QuotaPill({ quota, failed }) {
-      const t = key => runtimeT('stats.' + key)
-      const [open, setOpen] = React.useState(false)
-      const anchorRef = React.useRef(null)
-      const panelRef = React.useRef(null)
-      const anchorName = '--dsh-quota-' + (React.useId ? React.useId() : Math.random().toString(36).slice(2)).replace(/[^\w-]/g, '')
-      const [position, setPosition] = React.useState(false)
-      React.useEffect(() => {
-        if (!open) {
-          setPosition(false)
-          return
-        }
-        function place() {
-          const anchor = anchorRef.current
-          const panel = panelRef.current
-          if (!anchor) return
-          const rect = anchor.getBoundingClientRect()
-          const width = Math.min(264, window.innerWidth - 24)
-          const height = panel ? panel.getBoundingClientRect().height : 0
-          const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
-          const top = Math.max(12, rect.top - height - 8)
-          setPosition({ left, top })
-        }
-        window.addEventListener('resize', place)
-        window.addEventListener('scroll', place, true)
-        const frame = typeof requestAnimationFrame === 'function'
-          ? requestAnimationFrame(place)
-          : setTimeout(place, 0)
-        return () => {
-          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
-          else clearTimeout(frame)
-          window.removeEventListener('resize', place)
-          window.removeEventListener('scroll', place, true)
-        }
-      }, [open])
-      useDismissOnOutsidePointer(anchorRef, open, setOpen, panelRef)
-      React.useEffect(() => {
-        if (!open) return
-        function close(event) {
-          if (event.key !== 'Escape') return
-          setOpen(false)
-          anchorRef.current?.focus()
-        }
-        document.addEventListener('keydown', close)
-        return () => document.removeEventListener('keydown', close)
-      }, [open])
-      const now = Date.now()
-      const windows = (quota?.windows || []).map(({ minutes, index, remaining, reset }) => ({
-        label: !minutes ? t(index ? 'secondary' : 'primary') :
-          minutes % 1440 === 0 ? minutes / 1440 + 'd' : minutes % 60 === 0 ? minutes / 60 + 'h' : minutes + 'm',
-        reset, remaining: reset && reset <= now ? null : remaining,
-      }))
-      const available = windows.filter(w => w.remaining != null)
-      const lowest = available.length ? Math.min(...available.map(w => w.remaining)) : null
-      const stale = failed || (quota && now - quota.time > 120000) || available.length < windows.length
-      const warning = 'var(--dsw-alias-state-error-primary, #c44)'
-      return h(React.Fragment, null,
-        h('button', {
-          ref: anchorRef, type: 'button', 'data-composer-stat': 'quota',
-          'aria-haspopup': 'dialog', 'aria-expanded': open,
-          onClick: () => setOpen(!open),
-          style: {
-            display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap',
-            font: 'inherit', fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-            lineHeight: '20px', padding: '1px 8px', border: 0, borderRadius: 'var(--dsw-radius-sm)',
-            background: open ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent', cursor: 'pointer',
-            color: lowest != null && lowest <= 10 ? warning : 'var(--dsw-alias-label-tertiary)',
-            anchorName,
-          },
-        }, h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
-          strokeWidth: 1.5, strokeLinecap: 'round', 'aria-hidden': true },
-          h('path', { d: 'M2 12a6.5 6.5 0 1 1 12 0M8 10l3-4' })),
-        t('quota') + ' ' + (lowest == null ? '—' : lowest + '%') + (stale ? ' *' : '')),
-        open && createPortal(h('div', {
-          ref: panelRef, role: 'dialog', 'aria-label': t('quota'),
-          style: {
-            position: 'fixed', zIndex: 1100, boxSizing: 'border-box', padding: 12,
-            width: 'min(264px, 100vw - 24px)', borderRadius: 'var(--dsw-radius-lg)',
-            background: 'var(--dsw-specific-menu)', boxShadow: 'var(--dsw-elevation-prominent)',
-            color: 'var(--dsw-alias-label-secondary)', fontSize: 12, lineHeight: '20px',
-            fontVariantNumeric: 'tabular-nums', positionAnchor: anchorName,
-            ...position ? { left: position.left, top: position.top } : { positionArea: 'top span-right', visibility: 'hidden', top: 0, left: 0 },
-          },
-        },
-        h('strong', null, t('quota')),
-        !windows.length && h('div', null, t('unavailable')),
-        windows.map(({ label, reset, remaining }, i) => h('div', { key: i, style: { marginTop: 10 } },
-          h('div', { style: { display: 'flex', justifyContent: 'space-between' } },
-            label, h('strong', null, remaining == null ? '—' : remaining + '%')),
-          h('div', { style: { background: 'var(--dsw-alias-interactive-bg-hover)', borderRadius: 4, margin: '4px 0' } },
-            h('div', { style: { height: 4, width: (remaining || 0) + '%', borderRadius: 4,
-              background: remaining <= 10 ? warning : 'var(--dsw-static-blue-450, #528bff)' } })),
-          reset && h('div', null, t('reset') + ' ' + new Date(reset).toLocaleString()))),
-        quota?.time && h('div', { style: { marginTop: 10, color: 'var(--dsw-alias-label-tertiary)' } },
-          t('updated') + ' ' + new Date(quota.time).toLocaleString()),
-        stale && h('div', null, '* ' + t('stale'))), document.body))
+    function quotaHalves(quota, now = Date.now()) {
+      const windows = (quota?.windows || [])
+        .filter((window) => !(window.reset && window.reset <= now))
+      const remaining = (index) => {
+        const window = windows.find((entry) => entry.index === index)
+        return window && Number.isFinite(window.remaining) ? window.remaining : null
+      }
+      return { primary: remaining(0), secondary: remaining(1) }
     }
 
     function RemoteTurnControls({ sessionId, threadId, activeGoal }) {
@@ -2349,6 +2492,18 @@ window.__ModuleLoader__.load({
         const onMenuEvent = (event) => {
           try {
             if (event.defaultPrevented) return
+            const accountButton = accountQuotaButton(event.target)
+            if (event.type === 'click' && accountButton && accountQuotaArea(event, accountButton)) {
+              const server = (cachedServers || []).find((entry) => entry && entry.id)
+              if (server) {
+                event.preventDefault()
+                event.stopImmediatePropagation()
+                window.dispatchEvent(new CustomEvent(QUOTA_POPUP_EVENT, {
+                  detail: { serverId: server.id, x: event.clientX, y: event.clientY },
+                }))
+              }
+              return
+            }
             const found = serverRowFor(event.target)
             if (!found) return
             if (event.type === 'contextmenu') {
@@ -2357,7 +2512,8 @@ window.__ModuleLoader__.load({
               openMenu(found.server, { x: event.clientX, y: event.clientY })
               return
             }
-            if (event.type !== 'click' || !badgeArea(event, found.row)) return
+            if (event.type !== 'click') return
+            if (!badgeArea(event, found.row)) return
             const rect = found.row.getBoundingClientRect()
             event.preventDefault()
             event.stopImmediatePropagation()
