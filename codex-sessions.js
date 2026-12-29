@@ -10,13 +10,12 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
   approvalBridgeStatus,
-  observedThreadRequest,
   decideApprovalRequest,
   ensureApprovalBridge,
   touchApprovalBridge,
   listApprovalRequests,
 } from './codex-approvals.js'
-import { turnRequest, turnSnapshot } from './codex-turns.js'
+import { turnRequest } from './codex-turns.js'
 import { sharedThreadStore } from './codex-threads.js'
 import {
   controlCodexThreadGoal,
@@ -1356,22 +1355,6 @@ export function mappedRemoteThread(sessionId) {
   return entry?.serverId && entry.threadId ? entry : undefined
 }
 
-export async function controlRemoteTurn(ctx, rawConfig, body) {
-  const entry = mappedRemoteThread(body.sessionId)
-  if (!entry || entry.threadId !== body.threadId) throw new Error('Remote thread mapping changed.')
-  const request = observedThreadRequest(body.sessionId, entry.threadId)
-  if (request) return operateLiveTurn(request, entry.threadId, body)
-  const server = findServer(ctx, entry.serverId, rawConfig)
-  if (!server) throw new Error('Remote server unavailable.')
-  const target = await serverTargetFor(ctx, server)
-  const connection = await openThreadConnection(target, entry.threadId, { existingOnly: true })
-  try {
-    return await operateLiveTurn(connection.request, entry.threadId, body)
-  } finally {
-    await connection.close()
-  }
-}
-
 /**
  * Apply an explicit user Goal action to the remote Codex thread mapped to one
  * imported DSH Session. The remote app-server owns execution; this function
@@ -1465,7 +1448,7 @@ export async function ensureRemoteApprovalBridge(ctx, rawConfig, sessionId) {
 export function listRemoteApprovals(sessionId) {
   return {
     approvals: listApprovalRequests(sessionId),
-    bridge: { ...approvalBridgeStatus(sessionId), turn: turnSnapshot(sessionId) },
+    bridge: approvalBridgeStatus(sessionId),
   }
 }
 

@@ -9,6 +9,7 @@ let generation = 0
 
 export const turnSnapshot = sessionId => snapshots.get(sessionId)
 export const turnRequest = sessionId => active.get(sessionId)?.request
+export const pendingInterrupt = sessionId => active.get(sessionId)?.interrupt
 
 export function closeTurnConnections() {
   generation++
@@ -56,22 +57,6 @@ function getServer(target, connect) {
   return server
 }
 
-function recordActivity(state, item) {
-  const label = {
-    commandExecution: item.command,
-    fileChange: item.changes?.map(change => change.path).join(', '),
-    mcpToolCall: item.server + '/' + item.tool,
-    dynamicToolCall: item.tool,
-    webSearch: item.query,
-  }[item.type]
-  if (!label) return
-  const entry = {
-    id: item.id, label: String(label).slice(0, 1000), status: item.status,
-    output: item.aggregatedOutput?.slice(-4000) ?? state.items.find(i => i.id === item.id)?.output,
-  }
-  state.items = [...state.items.filter(i => i.id !== item.id), entry].slice(-25)
-}
-
 function timeout(value, fallback) {
   const n = Number(value)
   return Number.isInteger(n) && n >= 0 && n <= 2147483647 ? n : fallback
@@ -81,27 +66,49 @@ function timeout(value, fallback) {
 // a lost acknowledgement is ambiguous and must not cause another turn/start.
 export async function* runAppTurn({
   target, sessionId, threadId, prompt, images = [], model, effort, permissions = {},
-  signal, onThread, onStarted, onComplete, connect = openCodexAppServerConnection,
+  signal, activity, ctx, onThread, onStarted, onComplete, connect = openCodexAppServerConnection,
   idleMs = timeout(process.env.DSH_REMOTE_CODEX_IDLE_MS, 1800000),
   totalMs = timeout(process.env.DSH_REMOTE_CODEX_TOTAL_MS, 0),
 }) {
   signal?.throwIfAborted()
   if (!sessionId || process.env.DSH_REMOTE_CODEX_TRANSPORT === 'exec') return false
+  const pending = pendingInterrupt(sessionId)
+  if (pending) await pending
+  signal?.throwIfAborted()
   if (active.has(sessionId)) throw new Error('Remote session is already busy.')
   const epoch = generation
   const route = {}
   active.set(sessionId, route)
   let server = getServer(target, connect)
+  let detachInbox, inbox
   let idle, total, state, wake, stopped
   const queue = []
   const texts = new Map()
-  let usage
+  const outputs = new Map()
+  let turnDiff = ''
+  let usage, confirmStop, released = false
   route.push = event => {
+    if (event.method === 'turn/completed' && event.params.turn?.id === route.id) confirmStop?.()
     queue.push(event)
     wake?.()
   }
-  const stop = error => {
+  const stop = (error, status = signal?.aborted ? 'interrupted' : 'failed') => {
     stopped ||= error
+    if (route.id && route.request && !route.interrupt && state.status === 'running') {
+      // A consumer may stop pulling while suspended at yield. Cancel independently
+      // of the iterator and release the session even if it is never resumed.
+      let timer
+      const confirmed = new Promise(resolve => {
+        confirmStop = resolve
+        timer = setTimeout(resolve, 3000)
+      })
+      route.interrupt = confirmed.then(() => {
+        clearTimeout(timer)
+        state.status = status
+        release()
+      })
+      Promise.resolve(route.request('turn/interrupt', { threadId, turnId: route.id })).then(confirmStop, confirmStop)
+    }
     wake?.()
   }
   const abort = () => stop(signal.reason || new Error('Cancelled'))
@@ -124,6 +131,25 @@ export async function* runAppTurn({
     route.approvals?.close()
     route.approvals = null
     route.request = null
+  }
+  const release = () => {
+    if (released) return
+    released = true
+    detachInbox?.()
+    clearTimeout(idle)
+    clearTimeout(total)
+    signal?.removeEventListener('abort', abort)
+    unbind()
+    active.delete(sessionId)
+    if (state) {
+      activity?.finish(turnDiff, state.status)
+      outputs.clear()
+      turnDiff = ''
+      const timer = setTimeout(() => {
+        if (snapshots.get(sessionId) === state) snapshots.delete(sessionId)
+      }, 600000)
+      timer.unref?.()
+    }
   }
   try {
     let connection
@@ -150,16 +176,32 @@ export async function* runAppTurn({
       throw error
     }
     if (!thread?.id || (threadId && thread.id !== threadId)) throw new Error('Unexpected remote thread.')
-    if (thread.status?.type === 'active' || thread.turns?.at(-1)?.status === 'inProgress') {
+    try {
+      // Interrupt acknowledgement can precede the thread becoming idle.
+      const previous = snapshots.get(sessionId)
+      if (previous?.status === 'interrupted' && previous.threadId === thread.id) {
+        for (const wait of [100, 200, 400, 800]) {
+          const last = thread.turns?.at(-1)
+          if (last?.id !== previous.turnId || (last.status !== 'inProgress' && thread.status?.type !== 'active')) break
+          await delay(wait, undefined, { signal })
+          const result = await connection.request('thread/read', { threadId: thread.id, includeTurns: true })
+          if (result.thread?.id !== thread.id) throw new Error('Unexpected remote thread.')
+          thread = result.thread
+        }
+      }
+      if (thread.status?.type === 'active' || thread.turns?.at(-1)?.status === 'inProgress') {
+        throw new Error('Remote thread is already busy.')
+      }
+    } catch (error) {
       if (!server.routes.has(thread.id)) void connection.request('thread/unsubscribe', { threadId: thread.id }).catch(() => {})
-      throw new Error('Remote thread is already busy.')
+      throw error
     }
     threadId = thread.id
     bind(connection.request)
     await onThread(threadId)
     signal?.throwIfAborted()
     if (server.closed) throw new Error('Remote Codex connection closed before turn submission.')
-    state = { threadId, status: 'running', items: [], diff: '' }
+    state = { threadId, status: 'running' }
     snapshots.set(sessionId, state)
     signal?.addEventListener('abort', abort)
     if (totalMs) total = setTimeout(() => stop(new Error('Remote Codex total timeout.')), totalMs)
@@ -172,16 +214,58 @@ export async function* runAppTurn({
       for (const item of turn.items || []) route.push({ method: 'item/completed', params: { turnId: turn.id, item } })
       route.push({ method: 'turn/completed', params: { turn } })
     }
+    // DSH normally claims steering input between model calls. A remote
+    // turn spans one call, so wake the same serialized notification loop.
+    const agent = ctx?.get?.('agents')?.get(sessionId)
+    if (agent?.inbox && agent.session && ctx.on) {
+      inbox = agent.inbox
+      const checkInbox = () => route.push({ checkInbox: true })
+      detachInbox = ctx.on('session/event', (session, event) => {
+        if (session === agent.session && event.type === 'agent/inbox/spliced' &&
+            event.data.target === 'next-step' && event.data.inserted.length) checkInbox()
+      })
+      checkInbox() // Includes input received while awaiting turn/start.
+    }
     resetIdle()
     while (true) {
       if (stopped) {
-        await route.request('turn/interrupt', { threadId, turnId: route.id })
+        stop(stopped)
+        await route.interrupt
         throw stopped
       }
       if (!queue.length) await new Promise(resolve => { wake = resolve })
       wake = null
       if (stopped) continue
       const event = queue.shift()
+      if (event.checkInbox) {
+        const message = inbox?.nextStep[0]
+        if (!message || message.source?.kind !== 'user' ||
+            !message.content?.every(part => part.type === 'text')) continue
+        const text = message.content.map(part => part.text).join('\n')
+        if (!text.trim()) continue
+        try {
+          await route.request('turn/steer', {
+            threadId, expectedTurnId: route.id, input: [{ type: 'text', text }],
+          })
+        } catch (error) {
+          // Leave rejected input for the normal DSH step boundary.
+          detachInbox?.()
+          detachInbox = undefined
+          inbox = null
+          ctx.logger?.warn?.('remote-codex: steering failed: ' + error.message)
+          continue
+        }
+        // Match DSH's claim splice. inbox.remove would mark it canceled.
+        if (inbox.nextStep[0]?.id === message.id) {
+          agent.session.append('agent/inbox/spliced', {
+            target: 'next-step', start: 0, removedCount: 1, inserted: [],
+          })
+          agent.session.append('user/message', message, { surfaceOp: 'append' })
+          resetIdle()
+          if (inbox.nextStep.length) route.push({ checkInbox: true })
+        }
+        continue
+      }
       if (event.disconnected) {
         if (server.unloading) throw new Error('Remote Codex plugin stopped.')
         unbind()
@@ -212,18 +296,20 @@ export async function* runAppTurn({
       const { method, params: p } = event
       if ((p.turnId || p.turn?.id) !== route.id || (p.turn?.id && p.turn.id !== route.id)) continue
       resetIdle()
-      if (method === 'turn/diff/updated') {
+      if (activity && method === 'turn/diff/updated') {
         const diff = String(p.diff || '')
-        state.diff = diff.length > 100000 ? diff.slice(0, 100000) + '\n…' : diff
+        turnDiff = diff.length > 100000 ? diff.slice(0, 100000) + '\n…' : diff
       }
       if (method === 'thread/tokenUsage/updated') {
         const last = p.tokenUsage?.last
         if (last) usage = { input_tokens: last.inputTokens, output_tokens: last.outputTokens, cached_input_tokens: last.cachedInputTokens }
       }
-      if (method === 'item/started' || method === 'item/completed') recordActivity(state, p.item)
-      if (method === 'item/commandExecution/outputDelta') {
-        const item = state.items.find(i => i.id === p.itemId)
-        if (item) item.output = ((item.output || '') + p.delta).slice(-4000)
+      if (method === 'item/started' || method === 'item/completed') {
+        activity?.itemEvent(p.item, method === 'item/completed' && p.item.status !== 'inProgress', outputs.get(p.item.id))
+        if (method === 'item/completed') outputs.delete(p.item.id)
+      }
+      if (activity && method === 'item/commandExecution/outputDelta') {
+        outputs.set(p.itemId, ((outputs.get(p.itemId) || '') + p.delta).slice(-4000))
       }
       if (method === 'item/agentMessage/delta' || method === 'item/reasoning/summaryTextDelta') {
         const text = (texts.get(p.itemId) || '') + p.delta
@@ -240,6 +326,9 @@ export async function* runAppTurn({
       }
       if (method === 'turn/completed') {
         state.status = p.turn.status
+        for (const item of p.turn.items || []) {
+          if (item.status !== 'inProgress') activity?.itemEvent(item, true, outputs.get(item.id))
+        }
         if (state.status === 'completed') {
           await onComplete(threadId, route.id)
           yield { type: 'turn.completed', usage }
@@ -253,16 +342,10 @@ export async function* runAppTurn({
     if (state) state.status = signal?.aborted ? 'interrupted' : 'failed'
     throw error
   } finally {
-    clearTimeout(idle)
-    clearTimeout(total)
-    signal?.removeEventListener('abort', abort)
-    unbind()
-    active.delete(sessionId)
-    if (state) {
-      const timer = setTimeout(() => {
-        if (snapshots.get(sessionId) === state) snapshots.delete(sessionId)
-      }, 600000)
-      timer.unref?.()
+    if (state?.status === 'running' && route.id) {
+      stop(new Error('Remote turn stream closed.'), 'interrupted')
+      await route.interrupt
     }
+    release()
   }
 }

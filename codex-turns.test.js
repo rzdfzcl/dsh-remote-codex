@@ -15,6 +15,7 @@ function fixture(t, start, extra = {}) {
       close() {},
       async request(method, params) {
         calls.push({ method, params })
+        if (method === 'turn/steer') return extra.onSteer?.(params)
         if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'th', turns: [] } }
         if (method === 'turn/start') {
           await start({ send, done, socket })
@@ -45,7 +46,7 @@ test('early notifications are scoped to the acknowledged turn and item snapshots
   assert.equal(calls[1].params.input[1].path, '/tmp/x')
   assert.deepEqual(events.filter(e => e.item).map(e => e.item.text), ['ok', 'ok!'])
   assert.equal(events.at(-1).type, 'turn.completed')
-  assert.equal(turnSnapshot('s').diff, '+line')
+  assert.deepEqual(turnSnapshot('s'), { threadId: 'th', turnId: 't', status: 'completed' })
 })
 
 test('abort during turn/start interrupts the acknowledged id once', async t => {
@@ -109,6 +110,7 @@ test('two simultaneous threads share a transport and isolate tool output', async
           const send = (method, params) => options.onNotification({ method, params: { threadId, turnId: 't', ...params } })
           send('item/started', { item: { type: 'commandExecution', command: threadId, id: 'cmd' } })
           send('item/commandExecution/outputDelta', { itemId: 'cmd', delta: threadId })
+          send('item/completed', { item: { type: 'commandExecution', id: 'cmd', status: 'completed' } })
           send('turn/completed', { turn: { id: 't', status: 'completed' } })
           return { turn: { id: 't' } }
         }
@@ -117,9 +119,13 @@ test('two simultaneous threads share a transport and isolate tool output', async
   }
   await Promise.all(['a', 'b'].map(threadId => Array.fromAsync(runAppTurn({
     sessionId: threadId, threadId, target: {}, prompt: 'hi', connect, onThread() {}, onComplete() {},
+    activity: {
+      itemEvent(item, complete, output) { if (complete) assert.equal(output, threadId) },
+      finish() {},
+    },
   }))))
   assert.equal(count, 1)
-  for (const id of ['a', 'b']) assert.equal(turnSnapshot(id).items[0].output, id)
+  for (const id of ['a', 'b']) assert.equal(turnSnapshot(id).threadId, id)
 })
 
 test('idle timeout interrupts the remote task', async t => {
@@ -190,3 +196,102 @@ test('remote error and interruption are distinct terminal states', async t => {
     closeTurnConnections()
   }
 })
+
+test('closing a paused stream interrupts the turn before unsubscribing', async t => {
+  t.after(closeTurnConnections)
+  const calls = []
+  const controller = new AbortController()
+  const connect = async (_, socket) => ({
+    close() {},
+    async request(method, params) {
+      calls.push(method)
+      if (method === 'thread/resume' && calls.filter(m => m === 'turn/interrupt').length === 2) {
+        return { thread: { id: 'th', turns: [{ id: 'second', status: 'inProgress' }] } }
+      }
+      if (method.startsWith('thread/')) return { thread: { id: 'th', turns: [] } }
+      if (method === 'turn/start') {
+        const id = params.input[0].text
+        socket.onNotification({ method: 'item/agentMessage/delta', params: {
+          threadId: 'th', turnId: id, itemId: 'msg', delta: id,
+        } })
+        if (id === 'next') socket.onNotification({ method: 'turn/completed', params: {
+          threadId: 'th', turn: { id, status: 'completed' },
+        } })
+        return { turn: { id, status: 'inProgress' } }
+      }
+      if (method === 'turn/interrupt') {
+        socket.onNotification({ method: 'turn/completed', params: {
+          threadId: 'th', turn: { id: params.turnId, status: 'interrupted' },
+        } })
+        return new Promise(() => {}) // lost RPC reply
+      }
+    },
+  })
+  const run = options => runAppTurn({ target: {}, sessionId: 's', connect, onThread() {}, onComplete() {}, ...options })
+  const first = run({ prompt: 'first' })
+  await first.next()
+  await first.return()
+  assert.equal(turnSnapshot('s').status, 'interrupted')
+  const second = run({ prompt: 'second', threadId: 'th', signal: controller.signal })
+  await second.next()
+  controller.abort()
+  const next = run({ prompt: 'next', threadId: 'th' })
+  assert.equal((await next.next()).value.item.text, 'next')
+  await second.return()
+  assert.equal(turnSnapshot('s').status, 'running')
+  assert.equal((await Array.fromAsync(next)).at(-1).type, 'turn.completed')
+  assert.deepEqual(calls, [
+    'thread/start', 'turn/start', 'turn/interrupt', 'thread/unsubscribe',
+    'thread/resume', 'turn/start', 'turn/interrupt', 'thread/unsubscribe',
+    'thread/resume', 'thread/read', 'turn/start', 'thread/unsubscribe',
+  ])
+})
+
+for (const reject of [false, true]) {
+  test('live inbox ' + (reject ? 'preserves rejected input' : 'forwards text once in order'), async t => {
+    const message = id => ({ id, source: { kind: 'user' }, content: [{ type: 'text', text: id }] })
+    const inbox = { nextStep: [message('early')], nextTurn: [message('queued')] }
+    const recorded = []
+    let notify, finish
+    const session = {
+      append(type, data) {
+        if (type === 'agent/inbox/spliced') inbox.nextStep.splice(data.start, data.removedCount)
+        else if (type === 'user/message') recorded.push(data.id)
+        notify(session, { type, data })
+      },
+    }
+    const ctx = {
+      get: () => new Map([['s', { session, inbox }]]),
+      on(name, handler) {
+        assert.equal(name, 'session/event')
+        notify = handler
+        return () => { notify = null }
+      },
+    }
+    const { run, calls } = fixture(t, ({ done }) => { finish = done }, {
+      ctx, idleMs: 1000,
+      onSteer(params) {
+        assert.equal(params.expectedTurnId, 't')
+        assert.equal(params.threadId, 'th')
+        if (reject) {
+          finish()
+          throw new Error('turn closed')
+        }
+        if (params.input[0].text === 'early') {
+          setImmediate(() => {
+            const inserted = [message('one'), message('two'), { ...message('image'), content: [{ type: 'image' }] }]
+            inbox.nextStep.push(...inserted)
+            notify(session, { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted } })
+          })
+        } else if (params.input[0].text === 'two') finish()
+      },
+    })
+    await run()
+    assert.deepEqual(calls.filter(c => c.method === 'turn/steer').map(c => c.params.input[0].text),
+      reject ? ['early'] : ['early', 'one', 'two'])
+    assert.deepEqual(recorded, reject ? [] : ['early', 'one', 'two'])
+    assert.deepEqual(inbox.nextStep.map(m => m.id), reject ? ['early'] : ['image'])
+    assert.deepEqual(inbox.nextTurn, [message('queued')])
+    assert.equal(notify, null)
+  })
+}

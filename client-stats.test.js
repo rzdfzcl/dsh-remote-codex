@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs'
 function loadStats() {
   const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
   const start = source.indexOf('    const remoteProjections =')
-  const end = source.indexOf('    function RemoteTurnControls', start)
+  const end = source.indexOf('    function RemoteQuestions', start)
+  assert.ok(start >= 0 && end > start)
   return Function(source.slice(start, end) + '\nreturn { showRemoteProjections, quotaHalves }')()
 }
 

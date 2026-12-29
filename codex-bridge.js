@@ -3,11 +3,12 @@
 // that owns the current remote workspace. DSH sends the ordinary agent-loop
 // request; this adapter ignores DSH's system prompt and tool schemas and lets
 // Codex use its own remote Codex configuration, tools, MCP servers and model.
-// Tool activity is displayed separately so DSH never executes remote tools twice.
+// Tool activity uses log-only session records so DSH never executes remote tools twice.
 
 import { resolveRemoteTarget, discoverCodexCommand, resolveSessionCwd } from './remote-context.js'
 import { observedThreadRequest } from './codex-approvals.js'
-import { runAppTurn } from './codex-turns.js'
+import { sessionActivity } from './codex-activity.js'
+import { pendingInterrupt, runAppTurn, turnSnapshot } from './codex-turns.js'
 import { mappedRemoteThread, rememberRemoteTurn } from './codex-sessions.js'
 import { openThreadConnection, operateLiveTurn, questionText } from './remote-projects.js'
 import { sharedThreadStore } from './codex-threads.js'
@@ -20,7 +21,7 @@ export const REMOTE_CODEX_PROVIDER = 'remote-codex'
 export const REMOTE_CODEX_MODEL = FALLBACK_MODEL
 
 // Only a missing endpoint or an idle thread may fall through to codex exec.
-export async function steerComposerText(target, threadId, text, signal, connect = openThreadConnection) {
+export async function steerComposerText(target, threadId, text, signal, connect = openThreadConnection, stoppedId) {
   signal?.throwIfAborted()
   let connection
   try {
@@ -33,7 +34,7 @@ export async function steerComposerText(target, threadId, text, signal, connect 
   try {
     const { turnId } = await operateLiveTurn(connection.request, threadId, { action: 'status' })
     signal?.throwIfAborted()
-    if (!turnId) return false
+    if (!turnId || turnId === stoppedId) return false
     await operateLiveTurn(connection.request, threadId, { action: 'steer', turnId, text }, signal)
     return true
   } finally {
@@ -282,7 +283,13 @@ export class RemoteCodexAdapter {
       throw llmError('Remote Codex needs a remote workspace or a configured SSH host.', 'MODEL_UNSUPPORTED')
     }
 
+    const pending = pendingInterrupt(sessionId)
+    if (pending) await pending
+    options.signal?.throwIfAborted()
     const threadId = sessionId ? this.threads.get(sessionId) : undefined
+    const previous = turnSnapshot(sessionId)
+    const stoppedId = previous?.threadId === threadId && previous?.status === 'interrupted'
+      ? previous.turnId : undefined
     const prompt = buildCodexPrompt(options.messages, Boolean(threadId))
     if (!prompt.trim()) throw llmError('Remote Codex received no user message.', 'INVALID_REQUEST')
     const catalog = getActiveModelCatalog()
@@ -305,7 +312,7 @@ export class RemoteCodexAdapter {
     const observed = mapping && observedThreadRequest(sessionId, threadId)
     if (mapping && mapping.threadId === threadId && mapping.serverId === target.serverId &&
         await steerComposerText(target, threadId, prompt, options.signal, observed
-          ? async () => ({ request: observed, close() {} }) : undefined)) {
+          ? async () => ({ request: observed, close() {} }) : undefined, stoppedId)) {
       const text = '已将指令发送到正在运行的远程轮次。'
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }
@@ -348,6 +355,8 @@ export class RemoteCodexAdapter {
       async function* events() {
         const handled = yield* runAppTurn({
           target, sessionId, threadId, prompt, signal: options.signal,
+          activity: sessionActivity(ctx, sessionId, target),
+          ctx,
           images: remoteImages?.paths, model: selectedModel, effort: selectedEffort, permissions,
           onThread(id) {
             threads.set(sessionId, id)

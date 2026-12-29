@@ -173,7 +173,7 @@ function runLocalGit(cwd, args, options = {}) {
   })
 }
 
-async function runRemoteGit(target, options) {
+export async function runRemoteGit(target, options) {
   const result = await runSshCollect(target, remoteGitScript(target, options), {
     timeoutMs: options.timeoutMs || GIT_TIMEOUT_MS,
     maxOutputChars: 24000,

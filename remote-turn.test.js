@@ -83,3 +83,10 @@ test('composer never retries a changed, cancelled or unacknowledged turn', async
     assert.equal(calls.filter(([m]) => m === 'turn/steer').length, mode === 'lost' ? 1 : 0)
   }
 })
+
+test('composer does not steer a stale interrupted turn', async () => {
+  const { calls, request } = fixture()
+  const connect = async () => ({ request, close() {} })
+  assert.equal(await steerComposerText({}, 'a', 'continue', undefined, connect, 't1'), false)
+  assert.deepEqual(calls.map(([method]) => method), ['thread/read'])
+})

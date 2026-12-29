@@ -134,18 +134,7 @@ window.__ModuleLoader__.load({
       'menu.uploadLocalProject': '上传本地文件到服务器',
       'menu.downloadLocalProject': '从服务器同步到本地',
       'menu.gitSync': 'Git 同步',
-      'turn.active': '远程运行中',
-      'turn.completed': '远程任务已完成',
-      'turn.failed': '远程任务失败',
-      'turn.interrupted': '远程任务已停止',
-      'turn.activity': '执行记录与文件变更',
-      'turn.waiting': '远程任务需要你的确认',
-      'turn.interrupt': '停止本轮',
-      'turn.stopping': '已请求停止',
-      'turn.changed': '本轮已结束或切换，操作未执行。',
-      'turn.unavailable': '无法连接到运行该线程的进程。',
-      'turn.approval': '等待审批',
-      'turn.input': '等待回答',
+      'approval.waitingForDecision': '有待处理的审批或问题',
       'input.submit': '提交回答',
       'input.text': '输入回答',
       'remoteGoal.status.active': '远程执行中',
@@ -280,18 +269,7 @@ window.__ModuleLoader__.load({
       'menu.uploadLocalProject': 'Upload local files to server',
       'menu.downloadLocalProject': 'Sync server changes to local',
       'menu.gitSync': 'Git sync',
-      'turn.active': 'Running remotely',
-      'turn.completed': 'Remote task completed',
-      'turn.failed': 'Remote task failed',
-      'turn.interrupted': 'Remote task stopped',
-      'turn.activity': 'Activity and changes',
-      'turn.waiting': 'Remote task needs your attention',
-      'turn.interrupt': 'Stop this turn',
-      'turn.stopping': 'Stop requested',
-      'turn.changed': 'The turn ended or changed. Action skipped.',
-      'turn.unavailable': 'Cannot reach the process running this thread.',
-      'turn.approval': 'Waiting for approval',
-      'turn.input': 'Waiting for input',
+      'approval.waitingForDecision': 'An approval or question needs your attention',
       'input.submit': 'Submit answers',
       'input.text': 'Enter an answer',
       'remoteGoal.status.active': 'Running remotely',
@@ -1908,75 +1886,6 @@ window.__ModuleLoader__.load({
       return { primary: remaining(0), secondary: remaining(1) }
     }
 
-    function RemoteTurnControls({ sessionId, threadId, activeGoal }) {
-      const [turn, setTurn] = React.useState(null)
-      const [busy, setBusy] = React.useState(false)
-      const pending = React.useRef(false)
-      const revision = React.useRef(0)
-      React.useEffect(() => {
-        let alive = true
-        let loading = false
-        let timer
-        const refresh = async () => {
-          if (loading || pending.current || document.hidden) return
-          clearTimeout(timer)
-          loading = true
-          const version = revision.current
-          let next = null
-          try {
-            const data = await api('POST', '/dsh-remote-codex/session-turn', {
-              sessionId, threadId, action: 'status',
-            })
-            if (data?.ok && data.turnId) next = data
-          } catch {
-            // Imported history is still usable without a live control socket.
-          }
-          loading = false
-          if (!alive) return
-          if (version === revision.current && !pending.current) setTurn(next)
-          if (next || activeGoal || version !== revision.current) timer = setTimeout(refresh, 10000)
-        }
-        refresh()
-        window.addEventListener(SESSIONS_SYNCED_EVENT, refresh)
-        window.addEventListener('focus', refresh)
-        return () => {
-          alive = false
-          clearTimeout(timer)
-          window.removeEventListener(SESSIONS_SYNCED_EVENT, refresh)
-          window.removeEventListener('focus', refresh)
-        }
-      }, [sessionId, threadId, activeGoal, busy])
-      if (!turn?.turnId) return null
-      async function interrupt() {
-        if (pending.current) return
-        pending.current = true
-        revision.current++
-        setBusy(true)
-        try {
-          const data = await api('POST', '/dsh-remote-codex/session-turn', {
-            sessionId, threadId, action: 'interrupt', turnId: turn.turnId,
-          })
-          if (!data.ok) throw new Error(data.error || 'Remote turn request failed.')
-          setTurn(null)
-          showRemoteCodexToast(runtimeT('turn.stopping'), 'info')
-        } catch (error) {
-          setTurn(null)
-          showRemoteCodexToast(error.code === 'TURN_CHANGED' ? runtimeT('turn.changed')
-            : error.code === 'THREAD_UNAVAILABLE' ? runtimeT('turn.unavailable') : error.message, 'error')
-        } finally {
-          pending.current = false
-          setBusy(false)
-        }
-      }
-      const status = turn.flags?.includes('waitingOnUserInput') ? 'input'
-        : turn.flags?.includes('waitingOnApproval') ? 'approval' : 'active'
-      return h('div', { style: { ...A.actions, alignItems: 'center' } },
-        h('span', { style: A.secondaryText }, runtimeT('turn.' + status)),
-        h('button', {
-          type: 'button', style: A.danger, disabled: busy, onClick: interrupt,
-        }, runtimeT('turn.interrupt')))
-    }
-
     function RemoteQuestions({ approval, busy, decide }) {
       const [answers, setAnswers] = React.useState(() => Object.create(null))
       const [typing, setTyping] = React.useState({})
@@ -2072,21 +1981,15 @@ window.__ModuleLoader__.load({
         }
         let alive = true
         let loading = false
-        let lastStatus, lastApproval
+        let lastApproval
         const load = () => {
           if (loading) return
           loading = true
           api('GET', SESSION_APPROVALS_PATH + '?sessionId=' + encodeURIComponent(sessionId))
             .then((data) => {
               if (!alive) return
-              const turn = data?.bridge?.turn
-              const status = turn?.turnId + '/' + turn?.status
-              if (lastStatus && status !== lastStatus && ['completed', 'failed', 'interrupted'].includes(turn?.status)) {
-                showRemoteCodexToast(runtimeT('turn.' + turn.status), turn.status === 'failed' ? 'error' : 'info')
-              }
-              lastStatus = status
               const approval = data?.approvals?.[0]?.id
-              if (approval && approval !== lastApproval) showRemoteCodexToast(runtimeT('turn.waiting'), 'info')
+              if (approval && approval !== lastApproval) showRemoteCodexToast(runtimeT('approval.waitingForDecision'), 'info')
               lastApproval = approval
               setApprovals(data && Array.isArray(data.approvals) ? data.approvals : [])
               setApprovalBridge(data && data.bridge ? data.bridge : null)
@@ -2179,7 +2082,6 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       if (!sessionId || mapping?.sessionId !== sessionId) return null
-      const controls = h(RemoteTurnControls, { ...mapping, activeGoal, key: sessionId + '/' + mapping.threadId })
       const snapshot = goal && GoalBar && remoteGoalSnapshot(goal, sessionId)
       const decisionLabel = (decision) => {
         const key = 'approval.decision.' + decision
@@ -2260,15 +2162,6 @@ window.__ModuleLoader__.load({
         t: goalT,
       })
       const approvalNodes = []
-      const turn = approvalBridge?.turn
-      if (turn?.threadId === mapping.threadId && (turn.items.length || turn.diff)) {
-        approvalNodes.push(h('details', { key: turn.turnId, style: { ...A.card, maxHeight: '32vh', overflow: 'auto' } },
-          h('summary', { style: { cursor: 'pointer' } }, runtimeT('turn.activity') + ' · ' + turn.items.length),
-          ...turn.items.map(item => h('details', { key: item.id },
-            h('summary', null, [item.status, item.label].filter(Boolean).join(' · ')),
-            item.output && h('pre', { style: A.pre }, item.output))),
-          turn.diff && h('pre', { style: A.pre }, turn.diff)))
-      }
       if (approvalError) {
         approvalNodes.push(h('div', {
           key: 'approval-error',
@@ -2280,10 +2173,59 @@ window.__ModuleLoader__.load({
         const status = renderBridgeStatus()
         if (status) approvalNodes.push(status)
       }
-      return h(React.Fragment, null, controls, ...approvalNodes, goalElement)
+      return h(React.Fragment, null, ...approvalNodes, goalElement)
+    }
+
+    // DSH's tool renderer reads both raw JSON and a completed field view.
+    function completedArguments(value) {
+      const text = key => typeof value[key] === 'string' ? value[key] : undefined
+      const has = key => Object.hasOwn(value, key)
+      return {
+        isSealed: true, invalid: false, closed: () => true,
+        keys: () => Object.keys(value), has, complete: has, text,
+        value: key => text(key) === undefined ? value[key] : undefined,
+        stringLength: key => text(key)?.length,
+        stringExceeds: (key, limit) => text(key)?.length > limit,
+        textPrefix: (key, limit) => text(key)?.slice(0, limit),
+      }
+    }
+
+    function remoteActivityDefinition() {
+      return {
+        kind: 'remote-codex-activity', target: 'chat',
+        match: {
+          'plugin:remote-codex/activity': event => {
+            const data = event.data
+            if (!event.ignorable || !data?.callId || !data.args || !data.name) return null
+            return { id: data.callId, role: data.start ? 'start' : 'update' }
+          },
+        },
+        start: (_, match) => match.event,
+        update: (_, match) => match.event,
+        buildViewNode(context) {
+          const first = context.start || context.matches[0]
+          const event = context.state || context.matches.at(-1).event
+          const { callId, name, args, result } = event.data
+          const argsRaw = JSON.stringify(args)
+          const location = first.location
+          const base = { callId, name, args: completedArguments(args), time: event.time, subCalls: [] }
+          const root = result ? {
+            ...base, kind: 'tool-result', seq: event.seq, call: { name, argsRaw },
+            callTime: first.event.time, isError: result.isError, meta: result.meta,
+            content: [{ type: 'text', text: result.output }],
+          } : {
+            ...base, phase: 'start', argsRaw, turn: location.turn?.turn, step: location.step?.step,
+          }
+          return { key: context.key, id: context.id, kind: 'tool-call', target: 'chat',
+            anchorSeq: first.event.seq, location, visibility: 'visible', data: { root } }
+        },
+      }
     }
 
     function apply(ctx) {
+      if (ctx.uiConversation?.events?.register) {
+        ctx.uiConversation.events.register(remoteActivityDefinition())
+      }
       ctx.effect(() => ctx.locale.register(NS, dictionaries), 'remote-codex: locale')
       const t = ctx.locale.bind(NS)
       runtimeCtx = ctx
@@ -2568,7 +2510,7 @@ window.__ModuleLoader__.load({
       }, 'remote-codex: server menu trigger')
     }
 
-    const inject = ['slots', 'sessions', 'locale', 'contextMenus']
+    const inject = ['uiConversation', 'slots', 'sessions', 'locale', 'contextMenus']
     exports.name = '@local/dsh-remote-codex'
     exports.inject = inject
     exports.apply = apply

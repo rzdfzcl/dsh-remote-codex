@@ -19,7 +19,6 @@ import { resolveSessionCwd, isRemoteWorkspaceCwd, resolveRemoteTarget, resolveDe
 import { getCodexModelCatalog } from './remote-models.js'
 import {
   controlRemoteGoal,
-  controlRemoteTurn,
   mappedRemoteThread,
   decideRemoteApproval,
   ensureRemoteApprovalBridge,
@@ -176,14 +175,6 @@ async function handleApi(ctx, state, url, method, bodyText) {
         : await resolveDefaultRemoteTarget(ctx)
       if (!target) return jsonResponse(200, { ok: false, quota: null })
       return jsonResponse(200, { ok: true, quota: await serverQuota(target) || null })
-    }
-    if (pathname === '/dsh-remote-codex/session-turn') {
-      if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
-      const body = parseBody(bodyText)
-      if (!body || typeof body.sessionId !== 'string' || !['status', 'steer', 'interrupt'].includes(body.action)) {
-        return jsonResponse(400, { ok: false, error: 'Invalid turn request.' })
-      }
-      return jsonResponse(200, { ok: true, ...await controlRemoteTurn(ctx, state.rawConfig, body) })
     }
     if (pathname === '/dsh-remote-codex/session-goal') {
       if (method === 'GET') {
@@ -348,7 +339,6 @@ export function registerServerApi(ctx, rawConfig) {
     '/dsh-remote-codex/sessions/sync',
     '/dsh-remote-codex/session-stats',
     '/dsh-remote-codex/server-quota',
-    '/dsh-remote-codex/session-turn',
     '/dsh-remote-codex/session-goal',
     '/dsh-remote-codex/session-approvals',
     '/dsh-remote-codex/test',
