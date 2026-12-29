@@ -437,7 +437,7 @@ async function mergeSyncRef(side, branch, env) {
   let result
   try {
     result = await side.run(
-      ['merge', '--no-edit', '--no-gpg-sign', '--allow-unrelated-histories', SYNC_REF],
+      ['merge', '--ff', '--no-edit', '--no-gpg-sign', '--allow-unrelated-histories', SYNC_REF],
       env,
     )
   } catch (error) {
@@ -466,7 +466,7 @@ async function pushWithPullRetry(side, url, branch, env) {
   if (result.code !== 0) throw gitFailure(side, 'git push', result)
 }
 
-async function syncEnd(side, url, branch, message) {
+async function checkBranch(side, branch) {
   const current = await side.run(['symbolic-ref', '--short', '-q', 'HEAD'])
   if (current.code !== 0) throw gitFailure(side, 'git branch check', current)
   if (current.stdout.trim() !== branch) {
@@ -475,45 +475,41 @@ async function syncEnd(side, url, branch, message) {
       { code: 'GIT_BRANCH_MISMATCH' },
     )
   }
+}
+
+async function syncEnd(side, url, branch, message) {
+  await checkBranch(side, branch)
   const env = await fallbackIdentityEnv(side)
   const { committed } = await commitAll(side, message, env)
   await pushWithPullRetry(side, url, branch, env)
   return { committed }
 }
 
-async function pullEnd(side, url, branch) {
+async function finishEnd(side, url, branch) {
   const fetched = await side.run(['fetch', '--no-tags', url, `+refs/heads/${branch}:${SYNC_REF}`])
   if (fetched.code !== 0) throw gitFailure(side, 'git fetch', fetched)
-  const env = await fallbackIdentityEnv(side)
-  await mergeSyncRef(side, branch, env)
+  await checkBranch(side, branch)
+  const merge = await side.run(['merge', '--ff-only', SYNC_REF])
+  if (merge.code !== 0) throw gitFailure(side, 'git merge --ff-only', merge)
+  const ref = await side.run(['rev-parse', '--verify', SYNC_REF])
+  if (ref.code !== 0) throw gitFailure(side, 'git rev-parse', ref)
+  return ref.stdout.trim()
 }
 
 /** Keep `git status` accurate: refresh the tracking refs of matching remotes. */
-async function updateTrackingRefs(side, remotes, branch) {
+async function updateTrackingRefs(side, remotes, branch, sha) {
   if (!Array.isArray(remotes) || remotes.length === 0 || !branch) return
-  let sha = ''
-  try {
-    const head = await side.run(['rev-parse', '--verify', 'HEAD'])
-    if (head.code !== 0) return
-    sha = String(head.stdout || '').trim()
-  } catch {
-    return
-  }
-  if (!sha) return
   for (const name of remotes) {
     if (!name) continue
-    try {
-      await side.run(['update-ref', `refs/remotes/${name}/${branch}`, sha])
-    } catch {
-      // Tracking-ref freshness is cosmetic; the working trees are already synced.
-    }
+    const result = await side.run(['update-ref', `refs/remotes/${name}/${branch}`, sha])
+    if (result.code !== 0) throw gitFailure(side, 'git update-ref', result)
   }
 }
 
 /**
  * Synchronize both working directories through their shared repository:
  * commit the remote side and push it, commit the local side and merge/push it,
- * then fast-forward the remote side to the merged commit. Merge conflicts abort
+ * then fast-forward both sides to the merged commit. Merge conflicts abort
  * and are reported; nothing is force-pushed or deleted.
  */
 export async function syncSharedGitWorkspace({ localDir, target, remotePath }) {
@@ -536,20 +532,51 @@ export async function syncSharedGitWorkspace({ localDir, target, remotePath }) {
       { code: 'GIT_BRANCH_MISMATCH' },
     )
   }
-  const branch = info.localBranch
-  const local = localSide(localDir)
-  const remote = remoteSide(target, remotePath)
-  const remoteResult = await syncEnd(remote, info.remoteUrl, branch, 'dsh-remote-codex: sync remote changes')
-  const localResult = await syncEnd(local, info.localUrl, branch, 'dsh-remote-codex: sync local changes')
-  await pullEnd(remote, info.remoteUrl, branch)
-  await Promise.all([
-    updateTrackingRefs(local, info.localTrackingRemotes, branch),
-    updateTrackingRefs(remote, info.remoteTrackingRemotes, branch),
-  ])
-  return {
-    ok: true,
-    branch,
-    remoteCommitted: remoteResult.committed,
-    localCommitted: localResult.committed,
+  return syncGitSides(localSide(localDir), remoteSide(target, remotePath), info)
+}
+
+async function remainingChanges(side, branch, sha) {
+  const status = await side.run(['status', '--porcelain=v2', '--branch', '--untracked-files=normal', '--ignore-submodules=none'])
+  if (status.code !== 0) throw gitFailure(side, 'git status', status)
+  const lines = status.stdout.split(/\r?\n/)
+  if (!lines.includes(`# branch.head ${branch}`)) {
+    throw Object.assign(new Error(`branch changed in the ${side.label}`), { code: 'GIT_BRANCH_MISMATCH' })
   }
+  const paths = lines.filter(line => line && !line.startsWith('# ')).slice(0, 4)
+  if (paths.length) return `${side.label}: ${paths.join('\n').slice(0, 800)}`
+  if (!lines.includes(`# branch.oid ${sha}`)) return `${side.label}: HEAD differs from the shared branch`
+  return ''
+}
+
+export async function syncGitSides(local, remote, info) {
+  const branch = info.localBranch
+  const result = { ok: true, branch, remoteCommitted: false, localCommitted: false }
+  // A writer may have changed either checkout since git add. Bound retries
+  // so a continuously generated file cannot keep the sync running forever.
+  let pending
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const remoteResult = await syncEnd(remote, info.remoteUrl, branch, 'dsh-remote-codex: sync remote changes')
+    const localResult = await syncEnd(local, info.localUrl, branch, 'dsh-remote-codex: sync local changes')
+    result.remoteCommitted ||= remoteResult.committed
+    result.localCommitted ||= localResult.committed
+    const [localSha, remoteSha] = await Promise.all([
+      finishEnd(local, info.localUrl, branch),
+      finishEnd(remote, info.remoteUrl, branch),
+    ])
+    if (localSha !== remoteSha) {
+      pending = 'shared branch moved during sync'
+      continue
+    }
+    await Promise.all([
+      updateTrackingRefs(local, info.localTrackingRemotes, branch, localSha),
+      updateTrackingRefs(remote, info.remoteTrackingRemotes, branch, remoteSha),
+    ])
+    const changes = await Promise.all([
+      remainingChanges(local, branch, localSha),
+      remainingChanges(remote, branch, remoteSha),
+    ])
+    pending = changes.filter(Boolean).join('\n')
+    if (!pending) return result
+  }
+  throw Object.assign(new Error(`Git sync incomplete: ${pending}`), { code: 'GIT_SYNC_INCOMPLETE' })
 }
