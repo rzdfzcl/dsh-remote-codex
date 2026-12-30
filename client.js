@@ -83,6 +83,105 @@ window.__ModuleLoader__.load({
     }
 
     const zh = {
+      'task.toggle': '隔离任务',
+      'task.managed': '远端托管（仅文本）',
+      'task.offline': '托管服务离线，任务记录已保留',
+      'task.queued': '远端排队中',
+      'task.submitting': '正在提交，等待回执',
+      'task.running': '远端运行中',
+      'task.waiting': '等待审批',
+      'task.approvalExpires': '审批截止时间',
+      'task.setup': '准备环境',
+      'task.testing': '运行测试',
+      'task.environment': '任务环境',
+      'task.check': '本轮测试',
+      'task.passed': '通过',
+      'task.checkFailed': '未通过',
+      'task.credentialUnavailable': '步骤凭据不可用，请检查项目和步骤授权',
+      'task.timeout': '超时',
+      'task.checkStopped': '已中断',
+      'task.inputsChanged': '依赖已变更，需重新准备环境',
+      'task.invalidProfile': '服务端环境配置无效，请检查版本和权限',
+      'task.profileMismatch': '无法复现提交时的环境，请检查配置、锁文件和权限',
+      'task.warm': '复用缓存',
+      'task.cold': '新缓存',
+      'task.network': '网络',
+      'task.exitCode': '退出码',
+      'task.completed': '远端已完成',
+      'task.syncing': '正在补读远端记录',
+      'task.syncRetry': '暂未读到答复，将自动重试',
+      'task.synced': '答复已同步',
+      'task.recent': '近期活动',
+      'task.overview': '项目任务',
+      'task.center': '远程任务',
+      'task.hostedQueue': '工作区托管',
+      'task.managedQueue': '会话托管',
+      'task.chooseProject': '请选择项目',
+      'task.project': '服务器与项目',
+      'task.noProjects': '尚无托管项目。请在远程 Codex 设置中同步项目，并在 DSH 服务端启用对应服务器的任务托管。',
+      'task.activity': '执行记录',
+      'task.olderEvents': '更早的记录',
+      'task.latest': '返回最新',
+      'task.cancelTurn': '取消此轮次',
+      'task.approvalExpired': '审批已过期',
+      'task.cancelRequested': '已请求取消',
+      'task.decision': '审批决定',
+      'task.actionUnknown': '操作结果尚未确认，请检查最新记录后再操作。',
+      'task.noJobs': '此项目还没有托管任务',
+      'task.fetching': '正在读取远端队列…',
+      'task.older': '更早的轮次',
+      'task.newer': '更新的轮次',
+      'task.approvalCount': '{n} 项待审批',
+      'task.current': '当前轮次',
+      'task.close': '关闭',
+      'task.commandExecution': '命令',
+      'task.fileChange': '文件修改',
+      'task.agentMessage': '回复',
+      'task.reasoning': '推理',
+      'task.tokens': '输入 {input} · 输出 {output} tokens',
+      'task.cancelled': '已取消排队',
+      'task.stopping': '已请求取消，等待远端确认',
+      'task.cancel': '取消',
+      'task.accept': '允许一次',
+      'task.decline': '拒绝',
+      'task.hint': '首次发送时从远端 Git HEAD 创建独立分支，不带入未提交的修改。后续消息沿用该分支。',
+      'task.wait': '等待首次发送',
+      'task.queue': '排队中 · 第 {n} 位',
+      'task.preparing': '准备工作树',
+      'task.executing': '处理本轮请求',
+      'task.idle': '工作树已创建',
+      'task.retry': '准备未完成，发送消息重试',
+      'task.done': '本轮已完成',
+      'task.review': '查看变更',
+      'task.delivering': '正在处理变更',
+      'task.workspace': '未提交',
+      'task.staged': '已暂存',
+      'task.unstaged': '未暂存',
+      'task.history': '已提交',
+      'task.total': '相对基线',
+      'task.binary': '二进制文件',
+      'task.restore': '撤销未暂存修改',
+      'task.commit': '提交选中文件',
+      'task.publish': '推送并创建 PR',
+      'task.message': '提交说明',
+      'task.confirm': '确认操作',
+      'task.back': '返回',
+      'task.commitHint': '提交以下文件当前的完整内容，包括未暂存的修改。其余文件保留原状。',
+      'task.restoreHint': '用暂存区版本覆盖以下文件。未暂存的修改将丢失。',
+      'task.publishHint': '向下列 GitHub 仓库推送任务分支的全部提交，并创建或更新 PR。未提交的文件不会上传。',
+      'task.readOnly': '当前为只读审阅。提交操作需要远端 Node.js。',
+      'task.receipt': '已完成',
+      'task.openPR': '打开 PR',
+      'task.deliveryPending': 'PR 已发布，正在重试同步交付记录',
+      'task.hide': '收起',
+      'task.refresh': '刷新',
+      'task.new': '未跟踪文件',
+      'task.clean': '相对基线暂无变更',
+      'task.loading': '正在读取变更…',
+      'task.unknown': '状态待确认',
+      'task.unconfirmed': '远端状态待确认，请先刷新会话',
+      'task.interrupted': '远端已停止',
+      'task.failed': '远端执行失败',
       'quota.title': '剩余额度',
       'quota.primary': '5 小时额度',
       'quota.secondary': '7 天额度',
@@ -144,7 +243,7 @@ window.__ModuleLoader__.load({
       'remoteGoal.status.budgetLimited': '预算受限',
       'remoteGoal.status.complete': '已完成',
       'remoteGoal.status.unknown': '状态未知',
-      'remoteGoal.error.threadBusy': '远程 Codex 线程正被另一个 Codex 进程占用，请关闭占用该线程的应用或会话后重试。',
+      'remoteGoal.error.threadBusy': '其他客户端正在运行此会话。可在那里继续操作，或等它释放线程后重试。',
       'remoteGoal.error.noMapping': '此会话尚未映射到远程 Codex 线程。',
       'remoteGoal.error.failed': '远程目标操作失败。',
       'approval.title.command': '远程 Codex 请求执行命令',
@@ -160,7 +259,7 @@ window.__ModuleLoader__.load({
       'approval.decision.applyNetworkPolicyAmendment': '应用此网络规则',
       'approval.decision.decline': '拒绝',
       'approval.decision.cancel': '拒绝并停止回合',
-      'approval.bridgeBusy': '远程 Codex 线程正被另一个进程占用，无法接收审批请求。请关闭占用该线程的桌面应用后重试。',
+      'approval.bridgeBusy': '此会话由其他客户端运行，请在那里处理审批。',
       'approval.bridgeFailed': '远程 Codex 审批通道连接失败：{msg}',
       'approval.error.notFound': '审批请求已失效，请等待状态刷新。',
       'approval.error.invalid': '该审批选项不可用。',
@@ -218,6 +317,105 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
+      'task.toggle': 'Isolated task',
+      'task.managed': 'Managed remotely (text only)',
+      'task.offline': 'Worker offline. Task record retained.',
+      'task.queued': 'Queued remotely',
+      'task.submitting': 'Awaiting acknowledgement',
+      'task.running': 'Running remotely',
+      'task.waiting': 'Awaiting approval',
+      'task.approvalExpires': 'Approval expires',
+      'task.setup': 'Preparing environment',
+      'task.testing': 'Running tests',
+      'task.environment': 'Task environment',
+      'task.check': 'Turn tests',
+      'task.passed': 'Passed',
+      'task.checkFailed': 'Failed',
+      'task.credentialUnavailable': 'Step credential unavailable. Check project and stage grants.',
+      'task.timeout': 'Timed out',
+      'task.checkStopped': 'Interrupted',
+      'task.inputsChanged': 'Dependencies changed. Prepare the environment again.',
+      'task.invalidProfile': 'Invalid server environment. Check version and permissions.',
+      'task.profileMismatch': 'Cannot reproduce the queued environment. Check the profile, lockfiles and permissions.',
+      'task.warm': 'Reused cache',
+      'task.cold': 'New cache',
+      'task.network': 'Network',
+      'task.exitCode': 'Exit code',
+      'task.completed': 'Completed remotely',
+      'task.syncing': 'Catching up on remote activity',
+      'task.syncRetry': 'Reply unavailable. Retrying automatically.',
+      'task.synced': 'Reply synced',
+      'task.recent': 'Recent activity',
+      'task.overview': 'Project tasks',
+      'task.center': 'Remote tasks',
+      'task.hostedQueue': 'Hosted workspace',
+      'task.managedQueue': 'Managed chat',
+      'task.chooseProject': 'Choose a project',
+      'task.project': 'Server and project',
+      'task.noProjects': 'No managed projects. Sync projects in Remote Codex settings and enable managed tasks for the server in DSH.',
+      'task.activity': 'Activity',
+      'task.olderEvents': 'Earlier events',
+      'task.latest': 'Back to latest',
+      'task.cancelTurn': 'Cancel this turn',
+      'task.approvalExpired': 'Approval expired',
+      'task.cancelRequested': 'Cancellation requested',
+      'task.decision': 'Approval decision',
+      'task.actionUnknown': 'Action unconfirmed. Check the latest activity before retrying.',
+      'task.noJobs': 'No managed tasks for this project',
+      'task.fetching': 'Reading remote queue…',
+      'task.older': 'Older turns',
+      'task.newer': 'Newer turns',
+      'task.approvalCount': '{n} pending approvals',
+      'task.current': 'Current turn',
+      'task.close': 'Close',
+      'task.commandExecution': 'Command',
+      'task.fileChange': 'File change',
+      'task.agentMessage': 'Reply',
+      'task.reasoning': 'Reasoning',
+      'task.tokens': '{input} input · {output} output tokens',
+      'task.cancelled': 'Cancelled before start',
+      'task.stopping': 'Cancellation requested, awaiting confirmation',
+      'task.cancel': 'Cancel',
+      'task.accept': 'Allow once',
+      'task.decline': 'Decline',
+      'task.hint': 'First send creates a branch from remote Git HEAD without uncommitted edits. Follow-ups reuse it.',
+      'task.wait': 'Waiting for first message',
+      'task.queue': 'Queued · #{n}',
+      'task.preparing': 'Preparing worktree',
+      'task.executing': 'Processing request',
+      'task.idle': 'Worktree created',
+      'task.retry': 'Setup incomplete. Send a message to retry.',
+      'task.done': 'Turn completed',
+      'task.review': 'Review changes',
+      'task.delivering': 'Updating changes',
+      'task.workspace': 'Uncommitted',
+      'task.staged': 'Staged',
+      'task.unstaged': 'Unstaged',
+      'task.history': 'Committed',
+      'task.total': 'Since base',
+      'task.binary': 'Binary file',
+      'task.restore': 'Discard unstaged edits',
+      'task.commit': 'Commit selected files',
+      'task.publish': 'Push and create PR',
+      'task.message': 'Commit message',
+      'task.confirm': 'Confirm action',
+      'task.back': 'Back',
+      'task.commitHint': 'Commit the current contents of these files, including unstaged edits. Other files keep their current state.',
+      'task.restoreHint': 'Overwrite this file with its staged version. Unstaged edits will be lost.',
+      'task.publishHint': 'Push all commits on the task branch to this GitHub repository and create or update a PR. Uncommitted edits stay in the worktree.',
+      'task.readOnly': 'Read-only review. Delivery requires Node.js on the server.',
+      'task.receipt': 'Completed',
+      'task.openPR': 'Open PR',
+      'task.deliveryPending': 'PR published. Retrying receipt sync.',
+      'task.hide': 'Collapse',
+      'task.refresh': 'Refresh',
+      'task.new': 'Untracked files',
+      'task.clean': 'No changes from base',
+      'task.loading': 'Loading changes…',
+      'task.unknown': 'Status unconfirmed',
+      'task.unconfirmed': 'Remote status unknown. Refresh sessions first.',
+      'task.interrupted': 'Stopped remotely',
+      'task.failed': 'Remote turn failed',
       'quota.title': 'Quota left',
       'quota.primary': '5-hour quota',
       'quota.secondary': '7-day quota',
@@ -279,7 +477,7 @@ window.__ModuleLoader__.load({
       'remoteGoal.status.budgetLimited': 'Budget limited',
       'remoteGoal.status.complete': 'Complete',
       'remoteGoal.status.unknown': 'Unknown',
-      'remoteGoal.error.threadBusy': 'The remote Codex thread is in use by another Codex process. Close the app or conversation holding it and try again.',
+      'remoteGoal.error.threadBusy': 'Another client is running this thread. Continue there or retry after it releases the thread.',
       'remoteGoal.error.noMapping': 'This session is not mapped to a remote Codex thread.',
       'remoteGoal.error.failed': 'Remote goal operation failed.',
       'approval.title.command': 'Remote Codex requests command approval',
@@ -295,7 +493,7 @@ window.__ModuleLoader__.load({
       'approval.decision.applyNetworkPolicyAmendment': 'Apply network rule',
       'approval.decision.decline': 'Deny',
       'approval.decision.cancel': 'Deny and stop turn',
-      'approval.bridgeBusy': 'The remote Codex thread is held by another process, so approvals cannot be received. Close the desktop app holding this thread and try again.',
+      'approval.bridgeBusy': 'Handle approvals in the client running this thread.',
       'approval.bridgeFailed': 'Remote Codex approval channel failed: {msg}',
       'approval.error.notFound': 'The approval request is no longer pending. Wait for the state to refresh.',
       'approval.error.invalid': 'That approval decision is not available.',
@@ -1749,6 +1947,468 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function TaskChanges({ review, path, task, locked, setSaving, refresh, onReceipt }) {
+      const t = runtimeT
+      const [tab, setTab] = React.useState(review.files?.length ? 'workspace' : 'history')
+      const [selected, setSelected] = React.useState([])
+      const [message, setMessage] = React.useState('')
+      const [preview, setPreview] = React.useState(null)
+      const [pending, setPending] = React.useState(null)
+      const [error, setError] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const row = { display:'flex', alignItems:'center', gap:6, flexWrap:'wrap', marginTop:6 }
+      const pre = text => h('pre', { style:{ fontSize:'inherit', margin:'8px 0', whiteSpace:'pre-wrap', overflowWrap:'anywhere' } }, text)
+      const button = (key,onClick,disabled=false) => h('button', {
+        type:'button', onClick, disabled:busy || disabled,
+        style:{ color:'inherit', background:tab===key ? 'rgba(128,128,128,.22)' : 'transparent',
+          fontSize:'inherit', padding:'3px 7px', borderRadius:6, border:'1px solid currentColor',
+          cursor:busy || disabled ? 'default' : 'pointer', opacity:busy || disabled ? 0.5 : 1 },
+      },t('task.'+key))
+      if (review.loading || review.error) return pre(review.error || t('task.loading'))
+      if (!review.token) return pre([t('task.readOnly'),review.stat,review.untracked,review.diff].filter(Boolean).join('\n\n'))
+      async function perform(operation) {
+        setBusy(true)
+        setSaving(true)
+        setError('')
+        try {
+          const result = await api('POST',path,{ ...operation,token:review.token,confirmed:operation.op!=='preview' })
+          if (operation.op==='preview') setPreview({ path:operation.paths[0], text:result.binary ? t('task.binary') :
+            result.text ?? [result.staged && t('task.staged')+'\n'+result.staged,
+              result.unstaged && t('task.unstaged')+'\n'+result.unstaged].filter(Boolean).join('\n\n') })
+          else {
+            onReceipt(result)
+            await refresh()
+          }
+        } catch (err) {
+          setError(err.message)
+          setPending(null)
+        } finally {
+          setBusy(false)
+          setSaving(false)
+        }
+      }
+      if (pending) return h('div',{ role:'group' },
+        h('strong',null,t('task.'+pending.op)),h('p',null,t('task.'+pending.op+'Hint')),
+        pre([pending.op==='publish' ? review.repo : null,task.branch,review.head,
+          pending.message,...(pending.paths || [])].filter(Boolean).join('\n')),
+        h('div',{ style:row },button('back',()=>setPending(null)),
+          button('confirm',()=>perform(pending),locked)))
+      return h('div',null,
+        h('div',{style:row},...['workspace','history','total'].map(key=>
+          h('span',{ key },button(key,()=>{ setTab(key); setPreview(null) })))),
+        error && h('div',{ role:'alert' },error),
+        tab==='workspace' && h('div',null,
+          review.files.map(file=>h('div',{ key:file.path,style:row },
+            h('input',{ type:'checkbox','aria-label':file.path,checked:selected.includes(file.path),
+              disabled:locked || busy || !file.selectable,
+              onChange:e=>setSelected(e.target.checked ? [...selected,file.path] : selected.filter(name=>name!==file.path)) }),
+            h('code',{style:{whiteSpace:'pre'}},file.status==='??' ? t('task.new') : file.status),
+            h('button',{ type:'button',disabled:busy || !file.selectable,
+              style:{textAlign:'left',color:'inherit',background:'transparent',border:0,fontSize:'inherit',
+                cursor:'pointer',overflowWrap:'anywhere',flex:'1 1 150px'},
+              onClick:()=>perform({ op:'preview',paths:[file.path] }) },file.path),
+            file.binary && h('span',null,t('task.binary')),
+            file.selectable && file.status[0]!=='D' && ['M','D'].includes(file.status[1]) &&
+              button('restore',()=>setPending({ op:'restore',paths:[file.path] }),locked || !!error))),
+          review.files.length>0 && h('div',{style:row},
+            h('input',{value:message,placeholder:t('task.message'),'aria-label':t('task.message'),
+              maxLength:2000,onChange:e=>setMessage(e.target.value),style:{flex:'1 1 140px',minWidth:0}}),
+            button('commit',()=>setPending({ op:'commit',paths:selected,message }),
+              locked || !!error || !selected.length || !message.trim())),
+          preview ? h('div',null,h('div',{style:row},button('back',()=>setPreview(null)),preview.path),pre(preview.text))
+            : pre(review.working || (!review.files.length ? '—' : ''))),
+        tab==='history' && h('div',null,
+          pre(review.committedFiles.map(f=>[f.binary ? t('task.binary') : '+'+f.added+' −'+f.deleted,f.path].join('  ')).join('\n')),
+          review.repo && review.committedFiles.length>0 && h('div',{style:row},review.repo,
+            button('publish',()=>setPending({ op:'publish' }),locked || !!error)),
+          pre(review.history || '—')),
+        tab==='total' && pre([review.stat,review.untracked && t('task.new')+'\n'+review.untracked,review.diff]
+          .filter(Boolean).join('\n\n') || t('task.clean')))
+    }
+
+    function TaskChecks({ progress }) {
+      const t = runtimeT
+      const env = progress?.environment
+      const error = progress?.environmentError
+      if (!env && !error && !progress?.setup && !progress?.test) return null
+      const outcome = result => t('task.' + ({
+        passed:'passed',failed:'checkFailed',cancelled:'checkStopped',interrupted:'checkStopped',
+        timeout:'timeout',inputsChanged:'inputsChanged',credentialUnavailable:'credentialUnavailable',
+      }[result.status] || 'unknown'))
+      const row = (label,result) => result && h('div', null,
+        t(label),' · ',outcome(result),
+        Number.isInteger(result.code) && ' · '+t('task.exitCode')+' '+result.code,
+        Number.isFinite(result.elapsed) && ' · '+(result.elapsed/1000).toFixed(1)+' s',
+        ' · ',new Date(result.at).toLocaleString())
+      return h('div',{style:{ margin:'6px 0',overflowWrap:'anywhere' }},
+        error && h('div',{role:'alert'},t(error==='invalidProfile'?'task.invalidProfile':'task.profileMismatch')),
+        h('details',null,
+          h('summary',{ style:{cursor:'pointer'} },t('task.environment'),env && ' · '+env.version,
+            progress.test ? ' · '+t('task.check')+' '+outcome(progress.test) :
+              progress.setup && ' · '+t('task.setup')+' '+outcome(progress.setup)),
+          env && h('div',null,h('code',null,env.runtime),' · ',t('task.network'),' ',env.network,
+            ' · ',t(env.warm?'task.warm':'task.cold'),' ',h('code',{title:env.key},env.key?.slice(0,12))),
+          row('task.setup',progress.setup),row('task.check',progress.test)))
+    }
+
+    function ProjectActivity({ path,row,refresh }) {
+      const t=runtimeT
+      const url=path+'&overview=1&job='+encodeURIComponent(row.id)+'&task='+encodeURIComponent(row.taskId)
+      const [before,setBefore]=React.useState(0)
+      const [page,setPage]=React.useState(null)
+      const [pending,setPending]=React.useState(null)
+      const [busy,setBusy]=React.useState(false)
+      const [error,setError]=React.useState('')
+      const [warning,setWarning]=React.useState('')
+      const [revision,setRevision]=React.useState(0)
+      const sending=React.useRef(false)
+      React.useEffect(()=>{
+        if (busy) return
+        const controller=new AbortController()
+        const {signal}=controller
+        let timer
+        async function load(){
+          try {
+            const result=await api('GET',url+'&before='+before,undefined,signal)
+            if (signal.aborted || sending.current) return
+            if (result.job?.id!==row.id || result.job.taskId!==row.taskId) throw new Error(t('task.unknown'))
+            setPage({...result,before})
+            setError('')
+            setPending(old=>old?.token && (!result.workerOnline || !result.approvals.some(a=>a.token===old.token))?null:old)
+            if (['completed','cancelled','failed','interrupted'].includes(result.job.phase)) return
+          } catch (err) {
+            if (signal.aborted) return
+            setError(err.message)
+            setPending(null)
+          }
+          timer=setTimeout(load,5000)
+        }
+        load()
+        return ()=>{controller.abort();clearTimeout(timer)}
+      },[url,before,busy,revision])
+      const data=page?.before===before?page:null
+      const job=data?.job
+      const terminal=job && ['completed','failed','cancelled','interrupted'].includes(job.phase)
+      const active=job && !job.cancel && !terminal
+      const canAct=active && !error && !busy && !before
+      const choice=pending?.token && data?.approvals.find(a=>a.token===pending.token)
+      async function confirm(){
+        if (!pending || !canAct || sending.current || (pending.token && !choice)) return
+        sending.current=true
+        setBusy(true)
+        setWarning('')
+        try {
+          await api('POST',url,{...pending,confirmed:true})
+        } catch {
+          setWarning(t('task.actionUnknown'))
+        } finally {
+          sending.current=false
+          setPage(null)
+          setPending(null)
+          setBusy(false)
+          setRevision(n=>n+1)
+          refresh()
+        }
+      }
+      const button=(label,onClick)=>h('button',{key:label,type:'button',style:S.secondary,disabled:busy,onClick},t('task.'+label))
+      const group={display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',margin:'8px 0'}
+      const description=a=>h('div',{style:{overflowWrap:'anywhere'}},
+        h('strong',null,a.method),h('div',null,a.cwd),a.reason && h('p',null,a.reason),
+        a.command && h('pre',{style:{whiteSpace:'pre-wrap',maxHeight:180,overflow:'auto'}},a.command),
+        h('small',null,t('task.approvalExpires')+' '+new Date(a.expiresAt).toLocaleString()))
+      return h('section',{'aria-label':t('task.activity'),'aria-busy':busy},
+        warning && h('p',{role:'alert',style:D.warning},warning),
+        error && h('p',{role:'alert',style:D.error},error),
+        !data && !error && h('p',{style:D.hint},t('task.fetching')),
+        data && h('div',null,
+          h('div',{style:group},h('strong',null,t('task.activity')),
+            h('code',null,job.id.slice(0,8)),
+              h('span',null,t('task.'+(error?'unknown':!terminal && job.cancel?'stopping':job.phase))),
+            button('refresh',()=>setRevision(n=>n+1)),
+            canAct && !pending && button('cancelTurn',()=>setPending({op:'cancel'}))),
+          !data.workerOnline && active && h('p',{style:D.warning},t('task.offline')),
+          canAct && !pending && data.workerOnline && data.approvals.map(a=>h('div',{key:a.token},
+            description(a),h('div',{style:group},a.choices.map(decision=>
+              button(decision,()=>setPending({op:'answer',token:a.token,decision})))))),
+          canAct && pending && (!pending.token || (choice && data.workerOnline)) &&
+            h('div',{style:{padding:12,border:'1px solid currentColor',borderRadius:8,overflowWrap:'anywhere'}},
+              h('strong',null,t('task.'+(pending.decision || 'cancelTurn'))),
+              h('div',null,job.branch || job.cwd),h('code',null,job.id),
+              choice && description(choice),
+              h('div',{style:group},button('back',()=>setPending(null)),button('confirm',confirm))),
+          h('div',{style:{maxHeight:'25vh',overflow:'auto'}},data.events.map(({seq,at,kind,data:e})=>{
+            const key=kind==='item/started'||kind==='item/completed'?e.type:kind
+            const label=Object.hasOwn(zh,'task.'+key)?t('task.'+key):key
+            return h('div',{key:seq,style:{...group,margin:'4px 0',overflowWrap:'anywhere'}},
+              h('time',{style:D.hint},new Date(at).toLocaleString()),label,e.actor,
+              e.decision && (['accept','decline','cancel'].includes(e.decision)?t('task.'+e.decision):e.decision),
+              e.stage,e.status || (kind==='item/started'?'inProgress':kind==='item/completed'?'completed':''),
+              kind==='delivery' && /^https:\/\/github\.com\//i.test(e.url) &&
+                h('a',{href:e.url,target:'_blank',rel:'noopener noreferrer'},t('task.openPR')+' · '+e.sha.slice(0,12)))
+          })),
+          h('div',{style:group},
+            before>0 && button('latest',()=>setBefore(0)),
+            data.more && !pending && button('olderEvents',()=>setBefore(data.events[data.events.length-1].seq)))))
+    }
+
+    function RemoteTaskCenter({hosted}={}) {
+      const t=runtimeT
+      const [projects,setProjects]=React.useState(null)
+      const [key,setKey]=React.useState('')
+      const [revision,setRevision]=React.useState(0)
+      const [error,setError]=React.useState('')
+      const [bindings,setBindings]=React.useState([])
+      React.useEffect(()=>{
+        const controller=new AbortController()
+        const {signal}=controller
+        setError('')
+        api('GET','/dsh-remote-codex/task?projects=1',undefined,signal).then(data=>{
+          if (signal.aborted) return
+          setProjects(data.projects)
+          setKey(old=>old || data.projects[0]?.key || '')
+        }).catch(err=>{if (!signal.aborted){setError(err.message);setProjects([])}})
+        return ()=>controller.abort()
+      },[revision])
+      React.useEffect(()=>hosted?.subscribe(items=>{
+        setBindings(items)
+        if(items.length)setKey(old=>old || JSON.stringify([items[0].workspaceId,items[0].projectId]))
+      }),[hosted])
+      const choices=[
+        ...bindings.map(item=>({...item,hosted:true,key:JSON.stringify([item.workspaceId,item.projectId]),
+          label:t('task.hostedQueue')+' · '+item.projectId+' / '+item.workspaceId})),
+        ...(projects || []).map(item=>({...item,label:t('task.managedQueue')+' · '+item.server+' / '+item.name+' · '+item.remotePath})),
+      ]
+      const selected=choices.find(item=>item.key===key)
+      return h('div',{style:S.page},
+        h('div',{style:S.cardHeader},h('h2',{style:S.h2},t('task.center')),
+          h('button',{type:'button',style:S.secondary,onClick:()=>{setRevision(n=>n+1);void hosted?.refresh()}},t('task.refresh'))),
+        error && h('p',{role:'alert',style:S.err},error),
+        !error && !choices.length && h('p',{style:S.empty},t(projects?'task.noProjects':'task.fetching')),
+        choices.length>0 && h('label',{style:S.col},h('span',{style:S.label},t('task.project')),
+          h('select',{style:S.input,value:selected?key:'',onChange:e=>setKey(e.target.value)},
+            !selected && h('option',{value:'',disabled:true},t('task.chooseProject')),
+            choices.map(item=>h('option',{key:item.key,value:item.key},item.label)))),
+        selected?.hosted && h('div',{style:S.card},h(hosted.Panel,{key,workspaceId:selected.workspaceId,projectId:selected.projectId})),
+        selected && !selected.hosted && h(ProjectTasks,{key,path:'/dsh-remote-codex/task?projectKey='+key}))
+    }
+
+    function ProjectTasks({ path,current,close }) {
+      const t = runtimeT
+      const dialog = React.useRef(null)
+      const [pages,setPages] = React.useState([0])
+      const [expanded,setExpanded] = React.useState(null)
+      const [data,setData] = React.useState(null)
+      const [error,setError] = React.useState('')
+      const [revision,setRevision] = React.useState(0)
+      const before = pages[pages.length-1]
+      React.useEffect(()=>{
+        const node = dialog.current
+        if (!node) return
+        node.showModal()
+        return ()=>node.close()
+      },[])
+      React.useEffect(()=>{
+        const controller = new AbortController()
+        const { signal } = controller
+        let timer
+        async function load() {
+          try {
+            const page = await api('GET',path+'&overview=1&before='+before,undefined,signal)
+            if (signal.aborted) return
+            if (!Array.isArray(page.rows)) throw new Error(t('task.unknown'))
+            setData({ ...page,before })
+            setError('')
+          } catch (err) {
+            if (!signal.aborted) setError(err.message)
+          }
+          if (!signal.aborted) timer = setTimeout(load,10000)
+        }
+        load()
+        return ()=>{ controller.abort(); clearTimeout(timer) }
+      },[path,before,revision])
+      const page = data?.before === before ? data : null
+      const action = (label,onClick)=>h('button',{type:'button',style:S.secondary,onClick},t('task.'+label))
+      const content=h(React.Fragment,null,
+        h('div',{ style:D.header },h('h2',{ style:D.title },t('task.overview')),
+          action('refresh',()=>setRevision(x=>x+1)),
+          close && h('button',{type:'button',style:D.close,onClick:close,'aria-label':t('task.close')},'×')),
+        error && h('p',{style:D.error,role:'alert'},error),
+        !page && !error && h('p',{style:D.hint},t('task.fetching')),
+        page && !page.workerOnline && h('p',{style:D.warning},t('task.offline')),
+        page && !page.rows.length && h('p',{style:D.hint},t('task.noJobs')),
+        page && h('div',{style:{overflow:'auto',maxHeight:'65vh'}},page.rows.map(job=>{
+          const active = !['completed','failed','cancelled','interrupted'].includes(job.phase)
+          const status = error && active ? 'unknown' : active && job.cancel ? 'stopping' : job.phase
+          return h('details',{key:job.id,open:expanded===job.id,style:{padding:'10px 4px',borderTop:'1px solid var(--dsw-alias-border-l2)'}},
+            h('summary',{style:{cursor:'pointer',lineHeight:1.7},onClick:e=>{
+              e.preventDefault()
+              setExpanded(expanded===job.id?null:job.id)
+            }},
+              h('strong',null,t('task.'+status)),' · ',
+              h('code',{title:job.branch || job.id},job.branch ? job.branch.slice(0,17) : job.id.slice(0,8)),
+              job.id===current && ' · '+t('task.current'),
+              job.pending>0 && ' · '+t('task.approvalCount',{n:job.pending}),
+              job.progress.test && ' · '+t('task.check')+' '+t(job.progress.test.status==='passed'?'task.passed':'task.checkFailed'),
+              h('time',{style:{ ...D.hint,display:'block' }},new Date(job.created).toLocaleString())),
+            h('div',{style:{...D.hint,overflowWrap:'anywhere'}},job.cwd,
+              h('br'),job.branch,job.base && ' · '+job.base.slice(0,12),h('br'),job.taskId || job.id,
+              job.turn && h('div',null,job.turn),
+              job.progress.delivery && /^https:\/\/github\.com\//i.test(job.progress.delivery.url) &&
+                h('div',null,h('a',{href:job.progress.delivery.url,target:'_blank',rel:'noopener noreferrer'},
+                  t('task.openPR')+' · '+job.progress.delivery.sha.slice(0,12))),
+              job.progress.usage && h('div',null,t('task.tokens',job.progress.usage))),
+            h(TaskChecks,{progress:job.progress}),
+            expanded===job.id && h(ProjectActivity,{key:path+job.id,path,row:job,refresh:()=>setRevision(x=>x+1)}))
+        })),
+        h('div',{style:D.footer},
+          pages.length>1 && action('newer',()=>setPages(pages.slice(0,-1))),
+          page?.next && action('older',()=>setPages([...pages,page.next]))))
+      if (!close) return h('section',{style:{...S.card,fontSize:13}},content)
+      return createPortal(h('dialog',{
+        ref:dialog,style:{ ...D.panel,width:'min(720px,94vw)',fontSize:13,margin:'auto' },
+        'aria-label':t('task.overview'),onCancel:close,onKeyDown:e=>e.stopPropagation(),
+      },content),document.body)
+    }
+
+    function TaskDock({ sessionId, revision }) {
+      const path = '/dsh-remote-codex/task?sessionId=' + encodeURIComponent(sessionId)
+      const [state, setState] = React.useState(null)
+      const [saving, setSaving] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const [review, setReview] = React.useState(null)
+      const [receipt, setReceipt] = React.useState(null)
+      const [overview, setOverview] = React.useState(false)
+      const [unknown, setUnknown] = React.useState(false)
+      const task = state?.task
+      React.useEffect(() => {
+        if (saving) return
+        const controller = new AbortController()
+        const { signal } = controller
+        let timer
+        async function refresh() {
+          try {
+            const data = await api('GET', path, undefined, signal)
+            if (signal.aborted) return
+            if (!data.task?.ready) setReview(null)
+            setState(data)
+            setUnknown(false)
+            if (!data.task) return
+            const remote = data.task.remote
+            if (remote?.more) timer = setTimeout(refresh, 100)
+            else if (remote?.sync === 'deferred') timer = setTimeout(refresh, 2500)
+            else if (remote?.sync === 'unavailable') timer = setTimeout(refresh, 15000)
+            else if (!['completed','failed','cancelled','interrupted'].includes(remote?.job.phase)) {
+              timer = setTimeout(refresh, data.task.active ? 1800 : 8000)
+            } else if (remote.deliveryPending) timer = setTimeout(refresh,30000)
+          } catch (err) {
+            if (signal.aborted) return
+            setUnknown(err.message || runtimeT('task.unknown'))
+            timer = setTimeout(refresh, 8000)
+          }
+        }
+        refresh()
+        return () => { controller.abort(); clearTimeout(timer) }
+      }, [path, revision, saving])
+
+      async function toggle(event, managed = false) {
+        const enabled = event.target.checked
+        setSaving(true)
+        setError('')
+        try { setState(await api('POST', path, { enabled, managed })) }
+        catch (err) { setError(err.message) }
+        finally { setSaving(false) }
+      }
+      async function inspect() {
+        setReview({ loading: true })
+        try { setReview(await api('GET', path + '&changes=1')) }
+        catch (err) { setReview({ error: err.message }) }
+      }
+      if (!state?.available && !state?.canManage) return error || unknown ? h('span', { role: 'alert' }, error || unknown) : null
+      const t = runtimeT
+      const remote = task?.remote
+      const job = remote?.job
+      const progress = task?.progress
+      const activity = progress?.items || []
+      const active = job && !['completed','cancelled','interrupted','failed'].includes(job.phase)
+      async function control(op, token, decision) {
+        setSaving(true)
+        setError('')
+        try {
+          const result = await api('POST', path, { op, id:job.id, token, decision })
+          setState({ ...state, task:{ ...task, remote:result } })
+        } catch (err) { setError(err.message) }
+        finally { setSaving(false) }
+      }
+      const status = unknown ? t('task.unknown')
+        : task?.position ? t('task.queue', { n: task.position })
+        : task?.active ? t('task.' + task.phase)
+        : active && !remote.workerOnline ? t('task.offline')
+        : job?.phase === 'unknown' ? t('task.unconfirmed')
+        : active && job.cancel ? t('task.stopping')
+        : job?.position ? t('task.queue', { n:job.position })
+        : job ? t('task.' + job.phase)
+        : task?.completed || task?.outcome === 'completed' ? t('task.done')
+        : task?.outcome === 'unknown' ? t('task.unconfirmed')
+        : task?.outcome === 'interrupted' ? t('task.interrupted')
+        : task?.outcome === 'failed' ? t('task.failed')
+        : task?.ready ? t('task.idle') : task?.base ? t('task.retry') : t('task.wait')
+      const button = (label, onClick) => h('button', {
+        type: 'button', onClick, disabled: saving || (review?.loading && ['hide','refresh'].includes(label)),
+        style: { color: 'inherit', background: 'transparent', border: '1px solid currentColor',
+          borderRadius: 6, padding: '2px 8px', cursor: 'pointer', fontSize: 'inherit' },
+      }, t('task.' + label))
+      return h('section', { style: { fontSize: 12, minWidth: 0, width: '100%', padding: '4px 0' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          task?.base ? h('code', { title: task.branch }, task.branch.slice(0, 17) + '…')
+            : state.available && h('label', { title: t('task.hint') },
+              h('input', { type: 'checkbox', checked: Boolean(task), disabled: saving || task?.active,
+                onChange: toggle }), ' ', t(task?.managed ? 'task.managed' : 'task.toggle')),
+          state.available && state.canManage && !task && h('label', { title:t('task.hint') },
+            h('input', { type:'checkbox', checked:false, disabled:saving,
+              onChange:event => toggle(event,true) }), ' ', t('task.managed')),
+          task && h('span', { role: 'status', title: unknown || undefined }, status),
+          !unknown && remote && (remote.more || remote.sync === 'deferred' || remote.sync === 'unavailable' ||
+            (remote.sync === 'synced' && job.phase === 'completed')) &&
+            h('span', null, t(remote.sync === 'unavailable' ? 'task.syncRetry' :
+              remote.sync === 'synced' ? 'task.synced' : 'task.syncing')),
+          active && !job.cancel && !unknown && button('cancel', () => control('cancel')),
+          task?.ready && button(review ? 'hide' : 'review', review ? () => setReview(null) : inspect),
+          state.canManage && button('overview',()=>setOverview(true)),
+          review && button('refresh', inspect)),
+        overview && state.canManage && h(ProjectTasks,{key:path,path,current:job?.id,close:()=>setOverview(false)}),
+        receipt && h('div',{role:'status'},t('task.receipt'),' · ',receipt.sha || receipt.restored),
+        remote?.deliveryPending && h('div',{role:'status'},t('task.deliveryPending')),
+        (receipt?.url || task?.delivery?.url) && h('a',{ href:receipt?.url || task.delivery.url,
+          target:'_blank',rel:'noopener noreferrer' },t('task.openPR')),
+        task && !task.base && h('div', { style: { opacity: 0.8 } }, t('task.hint')),
+        error && h('div', { role: 'alert' }, error),
+        !review && h(TaskChecks,{ progress }),
+        job && activity.length > 0 && h('details', { key:job.id, style:{ marginTop:4 } },
+          h('summary', { style:{ cursor:'pointer' } }, t('task.recent'), ' · ', activity.length,
+            progress.usage && ' · ' + t('task.tokens',progress.usage)),
+          h('div', { style:{ maxHeight:'20vh',overflowY:'auto' } }, activity.map(item =>
+            h('div', { key:item.id,style:{ display:'flex',gap:10,padding:'3px 0' } },
+              h('time',null,new Date(item.at).toLocaleTimeString()),
+              h('span',null,['commandExecution','fileChange','reasoning','agentMessage'].includes(item.type)
+                ? t('task.' + item.type) : item.type),
+              h('span',null,item.status))))),
+        !unknown && active && remote.workerOnline && !job.cancel && remote.approvals.map(a =>
+          h('div', { key:a.token, style:{ padding:8, overflowWrap:'anywhere' } },
+            h('strong',null,a.method), h('div',null,a.cwd), h('div',null,a.reason),
+            a.expiresAt && h('small',null,t('task.approvalExpires')+' '+new Date(a.expiresAt).toLocaleString()),
+            h('pre',{ style:{ whiteSpace:'pre-wrap' } },a.command),
+            ...a.choices.map(choice => h('span',{ key:choice },
+              button(choice, () => control('answer',a.token,choice)))))),
+        review && task?.ready && h('div', { style: { maxHeight: '32vh', overflow: 'auto', padding: 8,
+          background: 'rgba(128,128,128,.08)', borderRadius: 8, marginTop: 6 } },
+          h('code', { style: { overflowWrap: 'anywhere' } }, task.branch + ' · ' + task.base.slice(0, 10),
+            h('br'), task.cwd),
+          h(TaskChecks,{ progress }),
+          h(TaskChanges,{ key:review.token || 'loading',review,path,task,
+            locked:!!(active || task.active || unknown || task.outcome==='unknown'),
+            setSaving,refresh:inspect,onReceipt:setReceipt })))
+    }
+
     function RemoteStats({ sessionId, useChat }) {
       const revision = useChat(s => s.order.length)
       const [snapshot, setSnapshot] = React.useState(null)
@@ -1807,7 +2467,7 @@ window.__ModuleLoader__.load({
         const store = sessions?.manager?.projectionStore?.(sessionId)
         return showRemoteProjections(store, stats)
       }, [sessionId, stats])
-      return null
+      return sessionId ? h(TaskDock, { key: sessionId, sessionId, revision }) : null
     }
 
     // DSH's native pills read session projections. Preserve the host watermark so
@@ -2235,7 +2895,579 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // BEGIN GENERATED HOSTED TASK BROWSER
+    var HostedDshBrowser = (() => {
+      var __defProp = Object.defineProperty;
+      var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+      var __getOwnPropNames = Object.getOwnPropertyNames;
+      var __hasOwnProp = Object.prototype.hasOwnProperty;
+      var __export = (target, all) => {
+        for (var name in all)
+          __defProp(target, name, { get: all[name], enumerable: !0 });
+      }, __copyProps = (to, from, except, desc) => {
+        if (from && typeof from == "object" || typeof from == "function")
+          for (let key of __getOwnPropNames(from))
+            !__hasOwnProp.call(to, key) && key !== except && __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+        return to;
+      };
+      var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: !0 }), mod);
+
+      // src/hosted/dsh/hosted-dsh-browser-bootstrap.js
+      var hosted_dsh_browser_bootstrap_exports = {};
+      __export(hosted_dsh_browser_bootstrap_exports, {
+        createHostedBrowserEventCache: () => createHostedBrowserEventCache,
+        installHostedDshBrowser: () => installHostedDshBrowser
+      });
+
+      // src/hosted/ui/hosted-task-view.js
+      var valid = (v) => typeof v == "string" && v.trim(), validSeq = (v) => Number.isSafeInteger(v) && v >= 0, statuses = /* @__PURE__ */ new Set(["queued", "preparing", "submitting", "running", "waitingApproval", "unconfirmed", "cancelling", "completed", "failed", "cancelled"]), hostedStatusLabel = (status, connected) => !connected && !["completed", "failed", "cancelled"].includes(status) ? "\u8FDE\u63A5\u4E2D\u65AD\uFF0C\u72B6\u6001\u5F85\u786E\u8BA4" : {
+        queued: "\u6392\u961F\u4E2D",
+        preparing: "\u51C6\u5907\u73AF\u5883",
+        submitting: "\u5DF2\u63D0\u4EA4\uFF0C\u7B49\u5F85\u56DE\u6267",
+        running: "\u8FDC\u7AEF\u8FD0\u884C\u4E2D",
+        waitingApproval: "\u7B49\u5F85\u5BA1\u6279",
+        unconfirmed: "\u72B6\u6001\u5F85\u786E\u8BA4",
+        cancelling: "\u5DF2\u8BF7\u6C42\u53D6\u6D88\uFF0C\u7B49\u5F85\u8FDC\u7AEF\u786E\u8BA4",
+        completed: "\u5DF2\u5B8C\u6210",
+        failed: "\u5931\u8D25",
+        cancelled: "\u5DF2\u53D6\u6D88"
+      }[status] || "\u72B6\u6001\u5F85\u786E\u8BA4";
+      function createHostedTaskView({
+        client,
+        readCursor = async () => 0,
+        applyEvents,
+        onChange = () => {
+        },
+        pageLimit = 100,
+        maxPages = 10
+      }) {
+        if (!client || typeof applyEvents != "function" || !Number.isSafeInteger(pageLimit) || pageLimit < 1 || pageLimit > 1e3 || !Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 100) throw new Error("Invalid hosted view config");
+        let project = null, generation = 0, inFlight, connected = !1, rows = [], cursors = /* @__PURE__ */ new Map(), snapshot = () => ({ project, connected, tasks: rows.map((row) => ({ ...row, displayStatus: hostedStatusLabel(row.status, connected) })) }), emit = () => (onChange(snapshot()), snapshot()), check = (epoch, id) => epoch === generation && project === id;
+        async function syncTask(id, task, epoch) {
+          let key = JSON.stringify([id, task.id]), cursor = cursors.has(key) ? cursors.get(key) : await readCursor(id, task.id);
+          if (!validSeq(cursor) || cursor > task.sequence) throw new Error("Invalid stored hosted event cursor");
+          for (let i = 0; i < maxPages && cursor < task.sequence; i++) {
+            let batch = await client.events(id, task.id, cursor, pageLimit);
+            if (!check(epoch, id)) return;
+            if (!Array.isArray(batch) || !batch.length || batch.length > pageLimit || batch.some((event, index) => !validSeq(event?.sequence) || event.sequence !== cursor + index + 1))
+              throw new Error("Hosted event sequence gap");
+            let upto = batch.at(-1).sequence;
+            if (await applyEvents({ projectId: id, taskId: task.id, events: batch, previousCursor: cursor, cursor: upto }), !check(epoch, id)) return;
+            cursor = upto, cursors.set(key, cursor);
+          }
+        }
+        let refresh = () => {
+          if (!project) return Promise.resolve(snapshot());
+          let id = project, epoch = generation;
+          if (inFlight?.epoch === epoch) return inFlight.promise;
+          let promise = (async () => {
+            try {
+              let tasks = await client.list(id);
+              if (!check(epoch, id)) return snapshot();
+              if (!Array.isArray(tasks) || tasks.some((task) => !valid(task?.id) || task.projectId !== id || !statuses.has(task.status) || !validSeq(task.sequence)) || new Set(tasks.map((t) => t.id)).size !== tasks.length)
+                throw new Error("Malformed hosted task list");
+              rows = tasks.map((task) => ({ ...task })), connected = !0, emit();
+              for (let task of tasks) {
+                if (!check(epoch, id)) return snapshot();
+                await syncTask(id, task, epoch);
+              }
+              return check(epoch, id) ? emit() : snapshot();
+            } catch {
+              return check(epoch, id) ? (connected = !1, emit()) : snapshot();
+            }
+          })().finally(() => {
+            inFlight?.epoch === epoch && (inFlight = void 0);
+          });
+          return inFlight = { epoch, promise }, promise;
+        };
+        return {
+          snapshot,
+          selectProject(id) {
+            if (id !== null && !valid(id)) throw new Error("Invalid project");
+            return project !== id && (project = id, generation++, rows = [], connected = !1, emit()), refresh();
+          },
+          refresh,
+          async requestCancel(taskId) {
+            let id = project, epoch = generation;
+            if (!id || !rows.some((row) => row.id === taskId)) throw new Error("Task no longer selected");
+            return await client.cancel(id, taskId), check(epoch, id) ? refresh() : snapshot();
+          }
+        };
+      }
+
+      // src/hosted/ui/hosted-task-panel.js
+      async function readHostedTaskDetails(client, projectId, taskId, canReadApproval) {
+        let task = await client.read(projectId, taskId), settled = await Promise.allSettled([
+          canReadApproval ? Promise.resolve().then(() => client.approvals(projectId, taskId)) : [],
+          Promise.resolve().then(() => client.events(projectId, taskId, Math.max(0, (task?.sequence || 0) - 50), 50))
+        ]), value = (result) => result.status === "fulfilled" && Array.isArray(result.value) ? result.value : [];
+        return { approvals: value(settled[0]), events: value(settled[1]) };
+      }
+      function createHostedTaskPanel(React) {
+        let h = React.createElement, Review = createHostedReview(React);
+        return function({ client, projectId, readCursor, applyEvents, pollMs = 2e3 }) {
+          let [snapshot, setSnapshot] = React.useState({ project: projectId, connected: !1, tasks: [] }), [selected, setSelected] = React.useState(null), [settings, setSettings] = React.useState(null), [prompt, setPrompt] = React.useState(""), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(""), [approvals, setApprovals] = React.useState([]), [recentEvents, setRecentEvents] = React.useState([]), view = React.useRef(null), request = React.useRef(null), epoch = React.useRef(0);
+          React.useEffect(() => {
+            let current = ++epoch.current, active = !0, controller = createHostedTaskView({
+              client,
+              readCursor,
+              applyEvents,
+              onChange: (state) => {
+                active && setSnapshot(state);
+              }
+            });
+            view.current = controller, request.current = null, setSettings(null), setSelected(null), setPrompt(""), setError(""), setApprovals([]), setRecentEvents([]), setBusy(!1), controller.selectProject(projectId);
+            let timer = setInterval(() => {
+              active && controller.refresh();
+            }, Math.max(1e3, pollMs));
+            return () => {
+              active = !1, clearInterval(timer), epoch.current === current && (epoch.current++, view.current = null, controller.selectProject(null));
+            };
+          }, [client, projectId, readCursor, applyEvents, pollMs]), React.useEffect(() => {
+            let active = !0, inFlight = !1, poll = async () => {
+              if (!inFlight) {
+                inFlight = !0;
+                try {
+                  let info = await client.settings(projectId);
+                  active && setSettings(info?.projectId === projectId ? info : null);
+                } catch {
+                  active && setSettings(null);
+                } finally {
+                  inFlight = !1;
+                }
+              }
+            };
+            poll();
+            let timer = setInterval(() => void poll(), Math.max(5e3, pollMs));
+            return () => {
+              active = !1, clearInterval(timer);
+            };
+          }, [client, projectId, pollMs]);
+          let currentSettings = settings?.projectId === projectId ? settings : null, capability = (action) => snapshot.project === projectId && currentSettings?.capabilities?.[action] === !0, canReadApproval = capability("readApproval");
+          React.useEffect(() => {
+            if (!selected || snapshot.project !== projectId || !snapshot.tasks.some((task) => task.id === selected)) {
+              setApprovals([]), setRecentEvents([]);
+              return;
+            }
+            setApprovals([]), setRecentEvents([]);
+            let active = !0, inFlight = !1, poll = async () => {
+              if (!inFlight) {
+                inFlight = !0;
+                try {
+                  let details = await readHostedTaskDetails(client, projectId, selected, canReadApproval);
+                  active && (setApprovals(details.approvals), setRecentEvents(details.events));
+                } catch {
+                  active && setApprovals([]);
+                } finally {
+                  inFlight = !1;
+                }
+              }
+            };
+            poll();
+            let timer = setInterval(() => void poll(), Math.max(1e3, pollMs));
+            return () => {
+              active = !1, clearInterval(timer);
+            };
+          }, [client, projectId, selected, snapshot.project, pollMs, canReadApproval]);
+          let act = async (operation) => {
+            if (busy) return;
+            let token = epoch.current;
+            setBusy(!0), setError("");
+            try {
+              await operation();
+            } catch {
+              token === epoch.current && setError("\u64CD\u4F5C\u672A\u786E\u8BA4\uFF0C\u8BF7\u5237\u65B0\u4EFB\u52A1\u72B6\u6001\u540E\u91CD\u8BD5\u3002");
+            } finally {
+              token === epoch.current && setBusy(!1);
+            }
+          }, submit = (taskId = null) => act(async () => {
+            if (!prompt.trim() || !capability("enqueue")) return;
+            (!request.current || request.current.text !== prompt || request.current.taskId !== taskId) && (request.current = { id: crypto.randomUUID(), text: prompt, taskId });
+            let token = epoch.current, pending = request.current, payload = { input: [{ type: "text", text: pending.text }] }, task = taskId ? await client.continueTask(projectId, taskId, pending.id, payload) : await client.enqueue(projectId, pending.id, payload);
+            token === epoch.current && (request.current = null, setPrompt(""), setSelected(task.id), await view.current?.refresh());
+          }), cancel = (id) => act(async () => {
+            capability("cancel") && await view.current?.requestCancel(id);
+          }), decide = (id, decision) => act(async () => {
+            if (!capability("decideApproval")) return;
+            let token = epoch.current;
+            if (await client.decideApproval(projectId, selected, id, decision), token !== epoch.current) return;
+            let pending = await client.approvals(projectId, selected);
+            token === epoch.current && (setApprovals(Array.isArray(pending) ? pending : []), await view.current?.refresh());
+          }), selectedTask = snapshot.tasks.find((task) => task.id === selected), rowNodes = snapshot.tasks.map((task) => h(
+            "li",
+            { key: task.id, style: { display: "flex", gap: 8, alignItems: "center", padding: "6px 0" } },
+            h("button", { type: "button", onClick: () => setSelected(task.id), "aria-pressed": selected === task.id }, task.id.slice(0, 8) + " \xB7 \u7B2C " + (task.round || 1) + " \u8F6E"),
+            h("span", { style: { flex: 1 } }, task.displayStatus),
+            ["completed", "failed", "cancelled", "cancelling"].includes(task.status) ? null : h("button", { type: "button", disabled: busy || !snapshot.connected || !capability("cancel"), onClick: () => cancel(task.id) }, "\u8BF7\u6C42\u53D6\u6D88")
+          )), eventNodes = recentEvents.map((event) => h(
+            "li",
+            { key: event.sequence },
+            h("span", null, "#" + event.sequence + " " + (event.itemType || event.type) + (event.status ? " \xB7 " + event.status : "")),
+            event.item?.text ? h("p", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, event.item.text) : null
+          )), approvalNodes = approvals.map((item) => h(
+            "li",
+            { key: item.requestId },
+            h("p", null, item.method === "item/fileChange/requestApproval" ? "\u6587\u4EF6\u4FEE\u6539\u5BA1\u6279" : "\u547D\u4EE4\u5BA1\u6279"),
+            item.review || item.command ? h("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, item.review || item.command) : h("p", null, "\u7F3A\u5C11\u53EF\u6838\u5B9E\u8BE6\u60C5"),
+            h("button", {
+              type: "button",
+              disabled: busy || !snapshot.connected || !capability("decideApproval") || item.allowOnce !== !0,
+              onClick: () => decide(item.requestId, "allowOnce")
+            }, "\u5141\u8BB8\u4E00\u6B21"),
+            h("button", { type: "button", disabled: busy || !snapshot.connected || !capability("decideApproval"), onClick: () => decide(item.requestId, "deny") }, "\u62D2\u7EDD")
+          ));
+          return h(
+            "section",
+            { "aria-label": "\u6258\u7BA1\u4EFB\u52A1" },
+            h(
+              "header",
+              { style: { display: "flex", gap: 8, alignItems: "center" } },
+              h("h3", { style: { flex: 1 } }, "\u6258\u7BA1\u4EFB\u52A1"),
+              h("span", { role: "status" }, snapshot.connected ? "\u8FDE\u63A5\u6B63\u5E38" : "\u5C1A\u672A\u786E\u8BA4\u8FDC\u7AEF\u72B6\u6001"),
+              h("button", { type: "button", disabled: busy, onClick: () => void view.current?.refresh() }, "\u5237\u65B0")
+            ),
+            error ? h("p", { role: "alert" }, error) : null,
+            h(
+              "section",
+              { "aria-label": "\u9879\u76EE\u8BBE\u7F6E" },
+              h("h4", null, "\u9879\u76EE\u8BBE\u7F6E"),
+              currentSettings ? h(
+                "div",
+                null,
+                h("p", null, "\u670D\u52A1\u5668\u5E76\u53D1\u4E0A\u9650\uFF1A" + currentSettings.concurrency),
+                h("p", null, currentSettings.environment ? "\u521D\u59CB\u5316\u73AF\u5883\uFF1A" + currentSettings.environment.runtime.name + " " + currentSettings.environment.runtime.version + " \xB7 " + (currentSettings.environment.version || "") + (currentSettings.environment.network === "setupOnly" ? " \xB7 \u4EC5\u521D\u59CB\u5316\u53EF\u8054\u7F51" : " \xB7 \u7981\u7F51") : "\u672A\u914D\u7F6E\u9694\u79BB\u73AF\u5883\u521D\u59CB\u5316"),
+                h("p", null, currentSettings.delivery ? "\u4EA4\u4ED8\u76EE\u6807\uFF1A" + currentSettings.delivery.repository + " \u2192 " + currentSettings.delivery.baseBranch : "\u672A\u914D\u7F6E\u6216\u672A\u6388\u6743 PR \u4EA4\u4ED8"),
+                h("p", null, "\u6743\u9650\uFF1A" + (capability("enqueue") ? "\u53EF\u63D0\u4EA4" : "\u53EA\u8BFB") + "\uFF0C" + (capability("cancel") ? "\u53EF\u53D6\u6D88" : "\u4E0D\u53EF\u53D6\u6D88") + "\uFF0C" + (capability("decideApproval") ? "\u53EF\u5BA1\u6279" : "\u4E0D\u53EF\u5BA1\u6279")),
+                h("p", null, "\u8BBE\u7F6E\u7531\u8FDC\u7AEF\u5BBF\u4E3B\u64CD\u4F5C\u8005\u914D\u7F6E\uFF1B\u672C\u9762\u677F\u53EA\u8BFB\u3002")
+              ) : h("p", null, "\u9879\u76EE\u6743\u9650\u5C1A\u672A\u786E\u8BA4\uFF1B\u5199\u64CD\u4F5C\u6682\u4E0D\u53EF\u7528\u3002")
+            ),
+            h("label", null, "\u65B0\u5EFA\u6258\u7BA1\u4EFB\u52A1", h("textarea", {
+              value: prompt,
+              onChange: (e) => setPrompt(e.target.value),
+              rows: 4,
+              style: { display: "block", width: "100%" },
+              placeholder: "\u8F93\u5165\u4EFB\u52A1\u8981\u6C42\uFF08\u72EC\u7ACB\u5DE5\u4F5C\u533A\uFF09"
+            })),
+            h("button", { type: "button", disabled: busy || !prompt.trim() || !snapshot.connected || !capability("enqueue"), onClick: () => submit() }, "\u63D0\u4EA4\u4EFB\u52A1"),
+            selectedTask?.threadId && ["completed", "failed", "cancelled"].includes(selectedTask.status) ? h("button", { type: "button", disabled: busy || !prompt.trim() || !snapshot.connected || !capability("enqueue"), onClick: () => submit(selectedTask.id) }, "\u7EE7\u7EED\u6B64\u4EFB\u52A1") : null,
+            h("ul", { "aria-label": "\u4EFB\u52A1\u5217\u8868" }, rowNodes),
+            selected && canReadApproval ? h("section", { "aria-label": "\u4EFB\u52A1\u5BA1\u6279" }, h("h4", null, "\u5F85\u5BA1\u6279"), h("ul", null, approvalNodes)) : null,
+            selected ? h("section", { "aria-label": "\u6700\u8FD1\u4E8B\u4EF6" }, h("h4", null, "\u6700\u8FD1 50 \u6761\u4E8B\u4EF6"), h("ul", null, eventNodes)) : null,
+            capability("deliverPreview") && selectedTask && ["completed", "failed", "cancelled"].includes(selectedTask.status) ? h(Review, {
+              key: JSON.stringify([projectId, selected, selectedTask.round]),
+              client,
+              projectId,
+              id: selected,
+              connected: snapshot.connected,
+              canPublish: !!currentSettings.delivery && capability("deliver"),
+              busy
+            }) : null
+          );
+        };
+      }
+      function createHostedReview(React) {
+        let h = React.createElement, pre = {
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+          maxHeight: 320,
+          overflow: "auto",
+          padding: 10,
+          borderRadius: 6,
+          background: "rgba(127,127,127,.09)",
+          fontSize: 12
+        };
+        return function({ client, projectId, id, connected, canPublish, busy }) {
+          let [changes, setChanges] = React.useState(null), [diff, setDiff] = React.useState(null), [paths, setPaths] = React.useState([]), [message, setMessage] = React.useState(""), [preview, setPreview] = React.useState(null), [result, setResult] = React.useState(null), [pending, setPending] = React.useState(""), [error, setError] = React.useState(""), active = React.useRef(null);
+          React.useEffect(() => () => {
+            active.current = null;
+          }, []), React.useEffect(() => {
+            (!connected || !canPublish) && setPreview(null);
+          }, [connected, canPublish]);
+          let locked = busy || !connected || !!pending;
+          async function run(kind, request, apply) {
+            if (locked || active.current) return;
+            let ticket = {};
+            active.current = ticket, setError(""), setPending(kind), setPreview(null);
+            try {
+              let value = await request();
+              active.current === ticket && apply(value);
+            } catch {
+              active.current === ticket && setError(kind === "publish" ? "\u4EA4\u4ED8\u7ED3\u679C\u672A\u786E\u8BA4\uFF0C\u8BF7\u5148\u6838\u5BF9\u8FDC\u7AEF\u5206\u652F\u548C PR\uFF0C\u518D\u5237\u65B0\u53D8\u66F4\u3002" : kind === "preview" ? "\u65E0\u6CD5\u9884\u89C8\uFF0C\u8BF7\u5237\u65B0\u53D8\u66F4\u5E76\u6838\u5BF9\u6240\u9009\u6587\u4EF6\u548C\u5DEE\u5F02\u5927\u5C0F\u3002" : "\u65E0\u6CD5\u8BFB\u53D6\u53D8\u66F4\uFF0C\u8BF7\u68C0\u67E5\u4EFB\u52A1\u72B6\u6001\u3001\u6587\u4EF6\u5927\u5C0F\u53CA\u5BA1\u9605\u6743\u9650\u3002");
+            } finally {
+              active.current === ticket && (active.current = null, setPending(""));
+            }
+          }
+          let load = () => run("list", () => client.changes(projectId, id), (value) => {
+            setChanges(value), setDiff(null), setPaths(value.files.filter((f) => f.committed).map((f) => f.path));
+          }), inspect = (path) => run("diff", () => client.changes(projectId, id, path), (value) => {
+            if (value.head !== changes.head || value.path !== path)
+              throw setChanges(null), setDiff(null), new Error("Task changed");
+            setDiff(value);
+          }), choose = (path, checked) => {
+            setPreview(null), setPaths((prev) => checked ? [...prev, path] : prev.filter((p) => p !== path));
+          }, review = () => run("preview", () => client.previewDelivery(projectId, id, paths, message), (value) => {
+            if (value.head !== changes.head)
+              throw setChanges(null), setDiff(null), new Error("Task changed");
+            setPreview(value);
+          }), publish = () => run("publish", () => client.confirmDelivery(projectId, id, {
+            confirmed: !0,
+            previewToken: preview.previewToken,
+            fingerprint: preview.fingerprint,
+            selected: preview.selected,
+            destination: preview.destination,
+            message: preview.message
+          }), (value) => {
+            setResult(value), setChanges(null), setDiff(null), setPaths([]), setMessage("");
+          }), button = (label, onClick, disabled = !1) => h("button", { type: "button", disabled: locked || disabled, onClick }, label), rows = changes?.files.map((file) => {
+            let label = [
+              file.committed && "\u5DF2\u63D0\u4EA4",
+              file.staged && "\u5DF2\u6682\u5B58",
+              file.untracked && "\u672A\u8DDF\u8E2A",
+              file.working && "\u5DE5\u4F5C\u533A",
+              file.binary ? "\u4E8C\u8FDB\u5236" : file.added != null ? "+" + file.added + " \u2212" + file.deleted : null
+            ].filter(Boolean).join(" \xB7 ");
+            return h(
+              "li",
+              { key: file.path, style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "6px 0" } },
+              canPublish && h("input", {
+                type: "checkbox",
+                "aria-label": "\u4EA4\u4ED8 " + file.path,
+                checked: paths.includes(file.path),
+                disabled: locked || file.committed || !!changes.blocked,
+                onChange: (e) => choose(file.path, e.target.checked)
+              }),
+              h("button", {
+                type: "button",
+                style: { overflowWrap: "anywhere", whiteSpace: "pre-wrap", textAlign: "left" },
+                disabled: locked,
+                onClick: () => inspect(file.path)
+              }, file.path),
+              h("small", null, label)
+            );
+          });
+          return h(
+            "section",
+            { "aria-label": "\u5BA1\u9605\u53D8\u66F4", "aria-busy": !!pending },
+            h("h4", null, "\u5BA1\u9605\u53D8\u66F4"),
+            button(changes ? "\u5237\u65B0\u53D8\u66F4" : "\u67E5\u770B\u53D8\u66F4", load),
+            pending && h("span", { role: "status" }, pending === "publish" ? " \u6B63\u5728\u4EA4\u4ED8\u2026" : " \u6B63\u5728\u8BFB\u53D6\u2026"),
+            error && h("p", { role: "alert" }, error),
+            changes && h(
+              "div",
+              null,
+              h("p", null, changes.branch, " \xB7 ", changes.base.slice(0, 10), " \u2192 ", changes.head.slice(0, 10)),
+              changes.blocked && h("p", { role: "alert" }, changes.blocked === "staged" ? "\u6709\u5DF2\u6682\u5B58\u6587\u4EF6\uFF0C\u8BF7\u5148\u5728\u5DE5\u4F5C\u6811\u4E2D\u5904\u7406\u6682\u5B58\u533A\u3002" : "\u5DE5\u4F5C\u533A\u62B5\u6D88\u4E86\u5DF2\u63D0\u4EA4\u7684\u6539\u52A8\uFF0C\u8BF7\u5148\u6838\u5BF9\u4EFB\u52A1\u5206\u652F\u3002"),
+              rows.length ? h("ul", { style: { listStyle: "none", padding: 0, maxHeight: 300, overflow: "auto" } }, rows) : h("p", null, "\u76F8\u5BF9\u4EFB\u52A1\u57FA\u7EBF\u6CA1\u6709\u6539\u52A8\u3002"),
+              diff && h(
+                "div",
+                null,
+                h("strong", null, diff.path),
+                ...[["committed", "\u5DF2\u63D0\u4EA4"], ["staged", "\u5DF2\u6682\u5B58"], ["working", "\u5DE5\u4F5C\u533A"]].map(([field, title]) => diff[field] ? h("div", { key: field }, h("h5", null, title), h("pre", { style: pre }, diff[field])) : null)
+              ),
+              canPublish && !changes.blocked && rows.length > 0 && h(
+                "div",
+                null,
+                h("p", null, "\u5DF2\u9009 " + paths.length + " / " + rows.length + "\u3002\u5DF2\u63D0\u4EA4\u6587\u4EF6\u4F1A\u968F\u4EFB\u52A1\u5206\u652F\u4E00\u8D77\u4EA4\u4ED8\u3002"),
+                h("label", null, "\u63D0\u4EA4\u53CA PR \u6807\u9898 ", h("input", { value: message, disabled: locked, onChange: (e) => {
+                  setMessage(e.target.value), setPreview(null);
+                } })),
+                button("\u9884\u89C8\u4EA4\u4ED8", review, !paths.length || !message.trim()),
+                preview && h(
+                  "div",
+                  null,
+                  h("p", null, preview.destination.repository + " \xB7 " + preview.branch + " \u2192 " + preview.destination.baseBranch),
+                  h("strong", null, preview.message),
+                  h("ul", null, preview.selected.map((path) => h("li", { key: path }, path))),
+                  h("pre", { style: pre }, preview.diff + preview.newFileDiffs.map((x) => x[1]).join(`
+    `)),
+                  button("\u786E\u8BA4\u63D0\u4EA4\u3001\u63A8\u9001\u5E76\u521B\u5EFA PR", publish)
+                )
+              )
+            ),
+            result?.url && /^https:\/\/github\.com\//i.test(result.url) && h("a", { href: result.url, target: "_blank", rel: "noopener noreferrer" }, "\u6253\u5F00\u5DF2\u9A8C\u8BC1\u7684 PR")
+          );
+        };
+      }
+
+      // src/hosted/dsh/hosted-dsh-browser-client.js
+      var valid2 = (v) => typeof v == "string" && v.trim() && v.length <= 512, allowed = ["settings", "list", "enqueue", "read", "events", "rounds", "continueTask", "cancel", "approvals", "decideApproval", "changes", "previewDelivery", "confirmDelivery"];
+      function createHostedDshBrowserClient(invoke, workspaceId) {
+        if (typeof invoke != "function" || !valid2(workspaceId)) throw new Error("Invalid authenticated DSH client");
+        let action = (name) => (_projectId, ...args) => invoke({ workspaceId, action: name, args });
+        return Object.fromEntries([...allowed].map((name) => [name, action(name)]));
+      }
+
+      // src/hosted/dsh/hosted-dsh-panel-registration.js
+      function registerHostedDshPanel({ ctx, React, invoke, resolveProject, readCursor, applyEvents }) {
+        if (typeof ctx?.effect != "function" || typeof resolveProject != "function" || typeof invoke != "function" || typeof readCursor != "function" || typeof applyEvents != "function") throw new Error("Configured DSH task panel required");
+        let h = React.createElement, Panel = createHostedTaskPanel(React), listeners = /* @__PURE__ */ new Set(), selected = null, show = (project) => {
+          selected = project;
+          for (let listener of listeners) listener(project);
+        };
+        function BoundPanel({ workspaceId, projectId }) {
+          let client = React.useMemo(() => createHostedDshBrowserClient((input) => {
+            if (resolveProject({ workspaceId })?.projectId !== projectId) throw new Error("Hosted binding changed");
+            return invoke({ ...input, expectedProjectId: projectId });
+          }, workspaceId), [workspaceId, projectId]), localRead = React.useMemo(() => (projectId2, taskId) => readCursor(workspaceId, projectId2, taskId), [workspaceId]), localApply = React.useMemo(() => (batch) => applyEvents(workspaceId, batch), [workspaceId]);
+          return h(Panel, { key: JSON.stringify([workspaceId, projectId]), client, projectId, readCursor: localRead, applyEvents: localApply });
+        }
+        function Overlay() {
+          let [project, setProject] = React.useState(selected);
+          return React.useEffect(() => (listeners.add(setProject), () => listeners.delete(setProject)), []), project ? h(
+            "div",
+            { role: "dialog", "aria-label": "\u6258\u7BA1\u4EFB\u52A1", style: { position: "fixed", inset: 0, zIndex: 3e3, background: "rgba(0,0,0,.4)", display: "grid", placeItems: "center" } },
+            h(
+              "div",
+              { style: { background: "var(--background, #fff)", color: "var(--foreground, #111)", width: "min(760px, 90vw)", maxHeight: "85vh", overflow: "auto", padding: 16, borderRadius: 8 } },
+              h("button", { type: "button", onClick: () => show(null), "aria-label": "\u5173\u95ED\u6258\u7BA1\u4EFB\u52A1" }, "\u5173\u95ED"),
+              h(BoundPanel, project)
+            )
+          ) : null;
+        }
+        return ctx.effect(() => ctx.contextMenus.register({
+          id: "remote-codex.hosted-tasks",
+          target: "workspace",
+          order: 146,
+          resolve(target) {
+            let project = resolveProject(target);
+            return !project?.workspaceId || !project.projectId ? [] : [{ id: "hostedTasks", label: "\u6258\u7BA1\u4EFB\u52A1", run: () => show(project) }];
+          }
+        }), "remote-codex: hosted task project menu"), ctx.effect(() => ctx.slots.inject("shell.overlay", () => ctx.slots.register({
+          name: "shell.overlay",
+          id: "remote-codex-hosted-task-panel",
+          order: 201
+        }, Overlay)), "remote-codex: hosted task overlay"), { Panel: BoundPanel, checkSelection() {
+          selected && resolveProject(selected)?.projectId !== selected.projectId && show(null);
+        } };
+      }
+
+      // src/hosted/dsh/hosted-dsh-browser-bootstrap.js
+      function createHostedBrowserEventCache(indexedDB, name = "dsh-remote-codex-hosted-events-v1") {
+        let opening, getDb = () => {
+          if (!indexedDB) return Promise.reject(new Error("Durable event cache unavailable"));
+          if (!opening) {
+            let pending = new Promise((resolve, reject) => {
+              let request = indexedDB.open(name, 1), failed = !1;
+              request.onupgradeneeded = () => {
+                let db = request.result;
+                db.createObjectStore("cursors"), db.createObjectStore("events");
+              }, request.onsuccess = () => {
+                failed ? request.result.close() : resolve(request.result);
+              }, request.onerror = () => {
+                failed = !0, reject(new Error("Cannot open durable event cache"));
+              }, request.onblocked = () => {
+                failed = !0, reject(new Error("Durable event cache blocked"));
+              };
+            });
+            opening = pending, pending.catch(() => {
+              opening === pending && (opening = void 0);
+            });
+          }
+          return opening;
+        }, key = (workspace, project, task) => JSON.stringify([workspace, project, task]);
+        return {
+          async readCursor(workspace, project, task) {
+            let db = await getDb();
+            return new Promise((resolve, reject) => {
+              let tx = db.transaction("cursors", "readonly"), request = tx.objectStore("cursors").get(key(workspace, project, task));
+              request.onsuccess = () => resolve(request.result || 0), request.onerror = () => reject(new Error("Cannot read durable event cursor"));
+            });
+          },
+          async applyEvents(workspace, { projectId, taskId, events, previousCursor, cursor }) {
+            let id = key(workspace, projectId, taskId);
+            if (!Array.isArray(events) || !events.length || events.some((event, i) => event.sequence !== previousCursor + i + 1) || events.at(-1).sequence !== cursor) throw new Error("Invalid hosted event batch");
+            let db = await getDb();
+            return new Promise((resolve, reject) => {
+              let tx = db.transaction(["cursors", "events"], "readwrite"), cursors = tx.objectStore("cursors"), records = tx.objectStore("events"), read = cursors.get(id);
+              read.onsuccess = () => {
+                let prior = read.result || 0;
+                if (!(prior >= cursor)) {
+                  if (prior < previousCursor) {
+                    tx.abort();
+                    return;
+                  }
+                  for (let event of events) event.sequence > prior && records.put(event, JSON.stringify([id, event.sequence]));
+                  cursors.put(cursor, id);
+                }
+              }, tx.oncomplete = () => resolve(), tx.onabort = () => reject(new Error("Hosted event transaction aborted")), tx.onerror = () => reject(new Error("Hosted event transaction failed"));
+            });
+          },
+          async close() {
+            if (opening) try {
+              (await opening).close();
+            } catch {
+            }
+          }
+        };
+      }
+      function installHostedDshBrowser(ctx, React, request, { indexedDB = globalThis.indexedDB, pollMs = 3e4 } = {}) {
+        if (typeof request != "function") throw new Error("Authenticated DSH browser request required");
+        let bindings = /* @__PURE__ */ new Map(), cache = createHostedBrowserEventCache(indexedDB), listeners = /* @__PURE__ */ new Set(), snapshot = [], refreshNow = () => {
+        }, panel = registerHostedDshPanel({
+          ctx,
+          React,
+          invoke: async (input) => {
+            let result = await request("POST", "/dsh-remote-codex/hosted-task", input);
+            if (result?.ok !== !0) throw new Error("Hosted operation not confirmed");
+            return result.result;
+          },
+          resolveProject: (target) => bindings.get(target?.workspaceId) || null,
+          readCursor: (...args) => cache.readCursor(...args),
+          applyEvents: (...args) => cache.applyEvents(...args)
+        });
+        function publish() {
+          panel.checkSelection();
+          let next = [...bindings.values()];
+          if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
+            snapshot = next;
+            for (let listener of listeners) listener(snapshot);
+          }
+        }
+        return ctx.effect(() => {
+          let active = !0, timer, failures = 0, inFlight = !1, interval = Math.max(100, Number.isFinite(pollMs) ? pollMs : 3e4), refresh = async () => {
+            if (!(!active || inFlight)) {
+              inFlight = !0, clearTimeout(timer);
+              try {
+                let result = await request("GET", "/dsh-remote-codex/hosted-bindings");
+                if (!active) return;
+                if (result?.ok !== !0 || !Array.isArray(result.bindings)) throw new Error("Bindings unavailable");
+                bindings.clear();
+                for (let binding of result.bindings) typeof binding?.workspaceId == "string" && typeof binding.projectId == "string" && bindings.set(binding.workspaceId, { workspaceId: binding.workspaceId, projectId: binding.projectId });
+                failures = 0;
+              } catch {
+                active && bindings.clear(), failures = Math.min(failures + 1, 6);
+              } finally {
+                inFlight = !1, active && (publish(), timer = setTimeout(() => void refresh(), Math.min(3e5, interval * 2 ** failures)));
+              }
+            }
+          };
+          return refreshNow = refresh, refresh(), () => {
+            active = !1, clearTimeout(timer), bindings.clear(), publish(), listeners.clear(), cache.close();
+          };
+        }, "remote-codex: hosted binding discovery"), {
+          Panel: panel.Panel,
+          subscribe(listener) {
+            return listeners.add(listener), listener(snapshot), () => listeners.delete(listener);
+          },
+          refresh: () => refreshNow()
+        };
+      }
+      return __toCommonJS(hosted_dsh_browser_bootstrap_exports);
+    })();
+    // END GENERATED HOSTED TASK BROWSER
+
+    function hostedTaskRequest(method,path,body) {
+      const url=window.location?.protocol==='dsh-app:' ? apiPath(path) : apiPath('/api'+path)
+      const options={method,headers:{}}
+      if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
+      return fetch(url,options).then(async response=>{
+        if(!response.ok)throw new Error('Hosted task endpoint unavailable')
+        return response.json()
+      })
+    }
+
     function apply(ctx) {
+      const hosted=HostedDshBrowser.installHostedDshBrowser(ctx,React,hostedTaskRequest)
       if (ctx.uiConversation?.events?.register) {
         ctx.uiConversation.events.register(remoteActivityDefinition())
       }
@@ -2249,6 +3481,12 @@ window.__ModuleLoader__.load({
         order: 45,
         label: () => t('title'),
       }, (props) => h(RemoteCodexSettingsPage, { ...props, t }))), 'remote-codex: settings section')
+      ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name:'settings.section',id:'remote-codex-tasks',order:46,label:()=>t('task.center'),
+      },()=>h(RemoteTaskCenter,{hosted}))), 'remote-codex: task center')
+      ctx.effect(() => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+        name:'settings.section.icon',id:'remote-codex-tasks',
+      },SettingsIcon)), 'remote-codex: task center icon')
       ctx.effect(() => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
         name: 'settings.section.icon',
         id: 'remote-codex',

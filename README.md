@@ -88,6 +88,111 @@ Adding a local project keeps the local folder and the server folder as two copie
 
 If both copies are Git repository roots that point at a common remote repository, the project menu instead offers **Git sync**. The plugin compares the local and remote repository URLs after normalizing protocol, user name, default port and a trailing `.git`, so an https clone and an ssh clone of one repository match. It uses each side's own URL for authentication. When a project was not added from a local folder, the plugin looks for the local clone in DSH local workspace directories, folders already mapped by local projects, and same-named directories next to their parents; the remote URL comparison confirms the match, and a candidate on the same branch is preferred. **Git sync** then commits both working trees, merges the shared branch into each side, pushes, and brings the other side up to date; merge conflicts abort with a clear error and nothing is force-pushed. After a successful sync, the remote-tracking refs of matching remotes (for example `origin/<branch>`) are updated on both sides, so `git status` does not keep reporting a false ahead/behind state. Before reporting success, the plugin checks that both checkouts are clean and point to the same fetched branch tip. If changes arrive during sync, it retries the commit and push cycle once. Persistent changes are reported with the affected checkout and paths. The two checkouts must be on the same branch, and `.gitignore` rules apply, so ignored files are not transferred.
 
+### Isolated tasks
+
+1. Open a new session in a remote project and select **Isolated task** (隔离任务) before sending the first message. Wait for the checkbox to reflect the saved choice. Existing threads keep their original working directory.
+2. Send a message. The remote directory must be a Git repository root with a commit and a writable parent directory. The plugin creates a sibling worktree named `dsh-task-<id>` on branch `dsh/task-<id>` from the remote HEAD when the request leaves the queue. Uncommitted edits, ignored files and local dependencies from the source checkout stay there.
+3. Continue in the same session to reuse its branch. Open another isolated session for an independent solution. The plugin checks the branch before each new execution and stops if a previously verified worktree disappears.
+4. Choose **Review changes** (查看变更) to see the branch, path and base commit. The three views show uncommitted edits, changes already committed on the branch, and the combined difference from the base. **Refresh** takes a new snapshot. Diff and preview sections show up to 100,000 characters. Project Git sync still targets the original checkout.
+
+Worktrees share the server account and Git repository. They provide separate checkouts without a security boundary. Session bindings persist under `$DSH_HOME/remote-codex/tasks` (default `~/.dsh/remote-codex/tasks`). The local plugin process queues isolated requests per server, with two concurrent slots by default. Set `DSH_REMOTE_CODEX_TASK_LIMIT` to a positive integer before starting DSH to change this. Queue positions and completion indicators are in memory. Closing DSH can lose queued requests. After a disconnect, check the remote thread before resubmitting.
+
+### Review and deliver an isolated task
+
+Detailed review needs Node.js and Git on the server. The plugin sends the bundled review helper over SSH for each operation. Servers without Node retain the Git-only read-only view. Use this feature with trusted repositories. Git filters and hooks can execute code as the SSH account.
+
+- In **Uncommitted**, click a path to inspect staged and unstaged changes separately or preview an untracked text file. Binary files are labeled. Symlinks, conflicts, unsupported paths and files larger than 32 MiB are excluded from selection.
+- **Discard unstaged edits** restores one tracked file from the index after confirmation. It can permanently discard uncommitted work. It does not remove untracked files.
+- Check the files to commit, enter a message and review the confirmation. The commit takes each selected file's full working contents, including unstaged edits and selected deletions. Other staged and unstaged edits remain in place. The helper runs Git commit hooks against a detached index and verifies the commit tree before advancing the task branch. A local commit does not publish anything.
+- For a GitHub.com origin, **Committed** offers **Push and create PR**. Inspect the full committed history before publishing. This uploads all commits on the branch, including earlier commits. Confirm the repository, branch and SHA. The SSH account needs Git push access and an authenticated GitHub CLI. The helper checks for a matching PR before pushing, pushes only the reviewed commit to the task branch without force, and reuses an existing PR when possible. If a response is lost, refresh before retrying. The session records the returned PR URL and SHA.
+
+Review confirmations expire after 15 minutes or one attempted change. A changed checkout, busy session or unconfirmed remote turn can block the operation. Refresh and inspect the latest state before proceeding. A separate program can still change the repository during an operation. If an SSH connection fails during delivery, check the branch, index and PR before retrying.
+
+Managed sessions save the confirmed GitHub URL and commit SHA locally before syncing them to the original queue turn. Keep the session open or reopen it to retry a pending sync. Retries only copy receipt metadata. They never invoke Git or GitHub CLI. Upgrade the queue script if sync stays pending. **Project tasks** and the browser console show the latest receipt for each turn. The event history retains earlier publications. Anyone with read access to the task can see the repository name, PR URL and SHA. GitHub controls access to the PR itself.
+
+### Hosted tasks through DSH workspace bindings
+
+The [hosted service guide](docs/HOSTED-TASK-SERVICE.md) describes the opt-in workspace menu, encrypted request storage, daemon and SSH forwarding. Enable it with administrator-controlled bindings on the verified DSH Connection release `0.4.0-rc.2`. This feature needs a running remote loopback Codex app-server. The backend checks the workspace marker and resolved SSH target before reading the hosted token.
+
+**Settings → Remote tasks** lists both kinds of projects. Choose **Hosted workspace** to open the same panel as the workspace menu, including submission, continuation and delivery. Choose **Managed chat** to inspect the queue used by the chat task dock. If a workspace is reassigned, the old view closes and you can select the new project explicitly. Their receipts and task IDs are independent. Use one submission path per task. The optional managed browser console and hosted daemon both default to loopback port 17891. If running both on the same host, give the console another port, for example `node managed-access.mjs serve 17892`. Keep the two state directories separate. No automatic migration, daemon installation or external publishing occurs.
+
+### Managed remote tasks (experimental)
+
+Use this opt-in mode for text tasks on a trusted SSH account. The worker owns a Codex app-server over stdio for each active task. It opens no network listener. SSH runs a short-lived queue client for each operation. The service runs independently of DSH and requires Node.js with built-in `node:sqlite` (tested locally on Node 26), Git and authenticated Codex on the server.
+
+1. Copy matching versions of `managed-worker.mjs`, `managed-queue.mjs`, `managed-environment.mjs` and `managed-credentials.mjs` from `src/managed/` into `~/.dsh-remote-codex/` on the remote account. Restrict the directory to that account. Use a local filesystem supporting SQLite WAL and file locks. Confirm that noninteractive SSH can run `node`.
+2. Run `node ~/.dsh-remote-codex/managed-worker.mjs` under a user service on Linux or a scheduled task on Windows. Use the same account and Codex home as SSH. On Windows use absolute paths to Node and the script. Set `DSH_CODEX_BIN` to the Codex executable if needed. Set `DSH_REMOTE_CODEX_TASK_LIMIT` in the service environment for the server-wide limit (default 2). Only one worker can own a queue.
+3. Set `DSH_REMOTE_CODEX_MANAGED_SERVERS` in the DSH host environment to a comma-separated list of configured server IDs. Restart DSH. In a new project session choose **Managed remotely (text only)**. Choose read-only or workspace-write permissions. Send a prompt and wait for the queue receipt before closing DSH.
+4. Reopen the same session to catch up on events and answer command or file-change requests. Use **Cancel** in the task dock to request cancellation after submission. The ordinary chat stop button cannot retract an accepted queue entry. Subsequent messages reuse the thread and branch.
+5. Expand **Recent activity** to see the latest 30 items and reported token counts. The plugin reads event pages of up to 100 entries and saves the activity summary and cursor together. Once the remote turn ends it reads the matching turn from Codex history and imports the assistant reply into the idle session. The worker and SSH reader must share the same Codex home. Missing replies are retried while the session is open. **Refresh sessions** remains available for manual reconciliation.
+6. Open **Settings → Remote tasks** without opening a chat, or **Project tasks** in a session on an enabled server. The settings page lists synchronized project workspaces for managed servers. Refresh the selector after changing server configuration. Each page shows up to 25 turns for the selected remote project, including jobs submitted by other clients using that SSH account. Expand a row for its branch, baseline, task ID, usage, checks, PR and latest 100 events. **Earlier events** pages backwards without advancing the chat's replay cursor. The list refreshes every ten seconds. An expanded active turn refreshes every five seconds.
+7. From the latest activity page, review the exact command or file request and expiry before confirming a decision. **Cancel this turn** also requires confirmation. Controls bind to the expanded task and turn even when a different chat is open. Each worktree retains its task ID across follow-ups. A turn has its own queue receipt. If a response is lost, check the latest activity for the recorded decision or cancellation before trying again. Update the remote queue script together with the plugin to enable these controls.
+
+The worker checks the Git worktree, claims queued jobs in order and clears the queued prompt from the job row before calling `turn/start`. SQLite, filesystem backups and Codex history may retain sensitive data. The event journal contains state and item metadata. Pending approval details can contain commands. There is no per-user isolation within an SSH account. Treat any person with access to that account as a queue administrator.
+
+On restart, a job still preparing can be requeued. A job with an acknowledged turn ID is reconciled against that exact remote turn. An ambiguous submission stays unknown and reserves a slot. Inspect the remote thread before any manual recovery. Starting the worker again never resends an ambiguous prompt. A worker restart can interrupt its stdio child. Only client disconnection leaves the worker untouched. Remote Windows and Linux end-to-end validation is pending. Images, interactive questions, extended permission requests and live steering remain available through ordinary sessions.
+
+For the optional local integration test, set `DSH_TEST_CODEX=1` and run `node --test tests/managed/managed-codex.test.js`. It needs a working `codex` executable and Git. The test creates a temporary Git checkout, fresh Codex home, and loopback Responses fixture. It checks that a separate worker can complete a turn after the submitting client exits and that another Codex process can read the exact reply. It does not verify SSH, a deployed service, or a real model provider.
+
+### Optional browser console
+
+Install `managed-access.mjs` and `managed-console.html` beside the matching worker files. Run the following from that directory as the queue owner. Use the exact absolute project path recorded by the queue. Replace TASK_ID with the stable task ID from **Project tasks**. The literal `project` grants access to all current and future tasks in that project until expiry.
+
+```sh
+node managed-access.mjs grant alice viewer "/srv/project" TASK_ID 8
+node managed-access.mjs grant bob approver "/srv/project" project 1
+node managed-access.mjs list
+node managed-access.mjs revoke GRANT_ID
+node managed-access.mjs audit
+node managed-access.mjs serve 17891
+```
+
+The console listens on 127.0.0.1 only. On the client use a trusted encrypted tunnel such as `ssh -N -L 127.0.0.1:17891:127.0.0.1:17891 tunnel-user@host` and open `http://127.0.0.1:17891/`. Use a forwarding-only account restricted to this destination for delegated access. Keep the queue owner's shell, files and credentials private. Do not expose this HTTP service to the network.
+
+Deliver the single displayed key privately. It is a bearer credential. Anyone holding it can act under the assigned name. The database stores its digest. The console keeps the key in page memory and clears it on logout. Revocation is checked on each request. The default grant lasts eight hours, with a maximum of 168 hours. The audit command shows the last 100 issuance, revocation, decision, cancellation and denied-operation records for recognized grants.
+
+Viewers see status, checks, usage and event metadata. Approvers can also inspect pending command details and accept or decline requests. Operators can additionally cancel turns. Approval may permit code execution under the remote account, so grant these roles only to trusted reviewers. Managed approvals expire after 15 minutes by default. Set `DSH_REMOTE_CODEX_APPROVAL_MS` on the worker to an integer from 1 to 86400000. Expired requests are declined, cancelled or returned as errors according to the supported choices. Drain pending approvals before upgrading the worker and queue together.
+
+### Managed environment profiles
+
+Profiles are optional. On the remote host, the SSH account administrator can create `~/.dsh-remote-codex/environments.json`. Use absolute project paths matching the original repositories. Keep the file outside the repository, limit write access, and omit secrets. An example for a trusted project with Node 26.13.0 follows.
+
+```json
+{
+  "schema": 1,
+  "projects": [{
+    "project": "/srv/example",
+    "version": "ci-1",
+    "runtime": "node@26.13.0",
+    "trustedHost": true,
+    "network": "host",
+    "lockfiles": ["package-lock.json"],
+    "setup": ["node", "scripts/setup.mjs"],
+    "test": ["node", "--test"],
+    "timeoutMs": 600000
+  }]
+}
+```
+
+Use an exact Node version matching both the queue client and worker. Host mode runs the listed Node commands directly as the worker account with host networking, including any code the task has changed. It requires explicit trust and a writable task. Only use it with code and contributors you trust. The child receives a limited environment including `PATH`, temporary-directory settings, `CI`, `DSH_TASK_CACHE` and `npm_config_cache`. It can still access files available to the worker account.
+
+For container steps, omit `trustedHost`, use an existing local Docker image pinned by digest (`registry/repository@sha256:<64 lowercase hexadecimal digits>`), and choose `network` of `none` or `setup-only`. The latter allows bridge networking for setup. Tests use no network. The container runs as a nonroot user with a read-only root filesystem, a temporary `/tmp`, and the task worktree and project cache mounted at `/workspace` and `/cache`. Setup can write these mounts. Tests receive both read-only. Set filesystem permissions accordingly. These controls apply to the two commands only. Codex itself runs with its selected sandbox and approval policy. Actual Docker execution still needs deployment validation.
+
+At least one of `setup` or `test` is required. Each is an argument array. Use `lockfiles: []` when there are no lockfiles. Each step defaults to ten minutes. A read-only task accepts only container tests without setup. Profiles and lockfiles are fingerprinted at submission and checked before execution. The cache key includes the project, host platform and architecture, runtime, profile and lockfile contents. Setup runs on each turn and can reuse cached dependencies. Cold and warm refer to the successful setup marker. A changed lockfile after execution invalidates checks until a fresh turn prepares the new environment.
+
+Setup failure stops submission. After a successful Codex turn, a test failure leaves the reply available. **Task environment** shows the last turn's checks in the session and change review, including exit code and duration where available. Later edits may invalidate that result. Step stdout and stderr are discarded. Restarting a worker records unfinished steps as interrupted without replaying them. Inspect the host for leftover processes after an abrupt worker termination.
+
+### Optional step credentials
+
+Only enable this for trusted code. The selected command reads up to 16 KiB of raw bytes from standard input until EOF, including any trailing newline. A command can copy the input to the checkout, cache, logs or network. Avoid sending credentials to repository scripts that a task can modify. Prefer a pinned container image with an administrator-controlled entrypoint and narrowly scoped, short-lived credentials. Processes running under the same OS account can access that account's credential sources. Use separate service accounts or machines across trust boundaries.
+
+Add `"credentials": {"setup":"registry"}` inside the matching project profile to grant one credential to setup. Test access needs its own `test` reference and separately provisioned value. Names start with a lowercase letter followed by up to 47 lowercase letters, digits, underscores or hyphens. The binding includes the absolute project path, stage and name. Never paste a value into the profile. The worker reads the current value at step launch. Missing credentials fail the step. Setup failure prevents the turn from starting. A failed test preserves the completed turn.
+
+- On Windows, run `node managed-credentials.mjs store "C:\src\example" setup registry` as the worker user with a secure producer piping the exact bytes to stdin. Interactive terminal input is rejected. The helper prints the credential ID and stores the encrypted blob under `~/.dsh-remote-codex/credentials/` with [DPAPI CurrentUser](https://learn.microsoft.com/en-us/dotnet/standard/security/how-to-use-data-protection). Restrict the folder ACL to the worker account. Run the same command with fresh input to rotate. Remove the corresponding blob to revoke.
+- On Linux, run `node managed-credentials.mjs id /srv/example setup registry` to obtain the ID. Configure [systemd credentials](https://systemd.io/CREDENTIALS/) in the worker service with `LoadCredentialEncrypted=<ID>:/absolute/path/to/encrypted-credential`. Use the printed ID as the credential name when encrypting. Reload the service definition and restart the worker after draining active tasks to apply changes. The worker reads the named file in the service credential directory. Remove the grant from the unit and restart to revoke.
+
+Only configured setup and test steps receive this input. The plugin does not pass the bytes to Codex or include them in command arguments, environment variables, queue records or activity events. Docker receives the input through its interactive stdin pipe. A changed credential value alone does not invalidate cached dependencies. Bump the profile version if rotation should also discard the existing cache key.
+
 ### Ordinary turns
 
 DSH starts or resumes a thread on the detached loopback app-server and submits the selected model, reasoning effort, sandbox and approval policy. Ordinary tasks on the same SSH server share a WebSocket tunnel. Thread ownership probes, Goal observers and image uploads may open additional SSH connections. Uploaded images use temporary remote paths. Codex executes its own tools. The conversation places progress messages and reasoning summaries between the tools they accompany. The final answer streams when Codex identifies its phase. For servers without phase markers, the plugin holds the latest message until the next item or turn completion determines its position. On hosts with DSH session plugin records and conversation events, app-server commands, tools and file changes appear in the native chat tool rows. Command output (last 4,000 characters) and file diffs are saved in the local session log and replayed when reopened. They may contain sensitive information. These records do not enter model messages or run local tools. The CLI fallback also projects command, file, search and MCP events when present in its JSONL stream. Historical imports remain text-only. The input dock checks for approvals and questions every 1.5 seconds.
@@ -108,7 +213,7 @@ For session synchronization the plugin calls the remote Codex app-server's `thre
 
 Use the normal composer for follow-up instructions. During a Codex app-server turn started in DSH, the plugin forwards new user messages from both **Steer** and **Queue** to the running turn via `turn/steer`. This includes busy Enter submissions and screenshots on image-capable models. The plugin watches inbox events and checks every 300 ms if an event is missed. It leaves pre-existing queued messages alone and removes new input only after acknowledgement. If the remote rejects an insertion, the message stays in DSH for the next boundary. For an imported session with a running turn on a reachable Codex app-server, the plugin sends text through `turn/steer` after rechecking the turn ID. Use the native DSH stop button for turns started in this chat. To stop a turn started elsewhere, use the client that started it. Image steering is limited to turns started through this plugin.
 
-Goal control and approvals also look for the loaded thread first. For an unloaded thread, Goal control starts a detached headless `codex app-server --listen ws://127.0.0.1:17890` on the remote server if one is not already listening. On Windows it is created through WMI because Codex's official app-server daemon refuses to start from an elevated session; on POSIX it is detached with `nohup`. DSH reaches it through an SSH loopback tunnel for each action and sends JSON-RPC `thread/goal/*` requests. A persistent approval connection also stays attached while a Goal is active; Codex command, file-change and permission approval requests are shown as DSH cards and the user's decision is sent back to the app-server. The app-server owns the thread writer and continues an active Goal server-side, so closing local DSH does not stop the loop, but a pending approval waits for DSH. It is started on demand, not installed as a boot service. It listens only on loopback and runs as the SSH login user.
+Opening an imported conversation reads the cached Goal and polls local approval records. An active Goal or a pending turn ID does not authorize DSH to resume the thread. Handle approvals for external turns in the original client. Explicit Goal actions look for the loaded thread first. For an unloaded thread, Goal control can start a detached Codex app-server on loopback port 17890 through SSH. It runs as the SSH login user and is started on demand.
 
 Ordinary app-server turns use DSH native approval and question services for basic command requests, turn permissions and non-secret questions. The plugin keeps dedicated controls for file changes, extended choices, secret inputs, background Goals and unavailable native services. CLI fallback runs non-interactively with the selected permissions.
 
@@ -125,12 +230,24 @@ Ordinary app-server turns use DSH native approval and question services for basi
 - Session synchronization imports only threads whose `cwd` is exactly a project source folder, not a subdirectory. Assistant-only remote turns are imported with a runtime-context placeholder so DSH does not forward them to Codex as a new user prompt. Codex tool activity and generated images are not imported.
 - When the shared daemon does not own the thread, Goal control falls back to the plugin server on loopback port 17890. DSH starts it on demand and reaches it through an SSH tunnel; it keeps running and continuing an active Goal after local DSH closes, but it is not installed as a boot service. Do not open the same thread in the desktop Codex app while the headless app-server is executing it: the desktop app and DSH's control cannot both hold the thread writer. If another Codex process holds the writer, Goal actions fail with a clear message until it releases the thread. Use the composer to steer a running turn.
 - Codex app-server can record a Goal as active on an idle thread without starting a turn. The plugin compensates by calling `thread/resume` after setting the Goal active; the app-server then starts the continuation turn. New remote Goal turns are imported into the DSH conversation by **Refresh sessions**, while the native GoalBar updates on Goal actions and after a continue.
-- While a remote Goal is active, DSH keeps a persistent approval connection to the app-server. Command, file-change and permission approval requests appear as cards above the GoalBar; approving or denying is sent back to the remote thread. DSH must stay running while an approval is pending. If DSH is closed, the Goal waits at the approval; reopening DSH and refreshing the page reconnects and shows the pending request.
+- Sending a message through DSH uses its turn connection for approvals. Explicitly continuing a Goal in DSH enables approval cards on the loaded app-server. Keep the dock open for decisions. The subscription expires after a minute without polling. Reopening a conversation after restart does not reclaim a thread. Writer conflicts stop automatic subscription retries.
 - The remote Codex account must have quota; quota/rate-limit errors appear in the conversation as model errors.
 
 ## Development
 
-Plain JavaScript, no build step. `index.js` (plugin entry, auto-selection, default/permission sync), `server-config.js` (server list, credentials, nested workspaces), `local-projects.js` (add/upload/download local projects over SSH), `git-sync.js` (detect a shared Git repository and sync both workspaces through it), `remote-projects.js` (remote Codex project and thread discovery), `server-api.js` (settings/test, session-sync and local-project routes), `codex-bridge.js` (DSH LLM adapter and Codex JSONL bridge), `codex-images.js` (temporary remote image upload and cleanup), `codex-sessions.js` (remote session import, reconciliation and append), `codex-approvals.js` (persistent approval channel for remote Codex commands, file changes and permissions), `remote-models.js` (remote model/reasoning/permission catalog), `dsh-sync.js` (DSH permission/default-model synchronization), `remote-context.js` (server/project resolution and CLI discovery), `remote-ssh.js` (OpenSSH transport), `codex-threads.js` (shared thread mapping), `client.js` (server settings page, workspace tree grouping assist, workspace badge, add-local-project dialog). Bundle row: `cordis.patch.yml`; metadata: `locale/*.json`.
+The plugin runs directly from JavaScript. DSH loads the host from `index.js` and the web client from `client.js`. The bundle patch stays in `cordis.patch.yml`, translations in `locale/`, and icons in `assets/`.
+
+| Directory | Responsibilities |
+| --- | --- |
+| `src/server/` | Server settings, credentials, API routes and DSH defaults |
+| `src/remote/` | SSH transport, target resolution, model discovery and remote projects |
+| `src/projects/` | Local project transfers and Git synchronization |
+| `src/codex/` | Codex adapter, sessions, threads, turns, approvals, images and activity statistics |
+| `src/tasks/` | Task workspaces, change review and delivery over SSH |
+| `src/managed/` | Managed queue, worker, credentials, access control and web console |
+| `src/hosted/` | Hosted task service, storage and delivery, with DSH integration in `dsh/` and the panel in `ui/` |
+
+Run `node --test` from the repository root to discover the tests under `tests/`. After changing the hosted browser code, run `node scripts/build-hosted-browser.js` with esbuild 0.25.12 to refresh the embedded bundle in `client.js`. See the [hosted service guide](docs/HOSTED-TASK-SERVICE.md) for smoke tests.
 
 ## License
 

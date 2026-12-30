@@ -1,0 +1,908 @@
+// @local/dsh-remote-codex/server-config
+// Standalone Codex server configuration (no dsh-remote dependency).
+//
+// Non-secret server fields live in this plugin's Loader row config under
+// `servers`; each server's SSH password lives in DSH's credential store.
+// Each ready server gets a local placeholder workspace, and every Codex
+// project registered on that server gets a nested placeholder workspace.
+// Sessions run Codex in the project's remote directory; the placeholders
+// contain only metadata naming the server and project to use.
+
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import {
+  discoverCodexProjectGroups,
+  discoverCodexProjects,
+  updateCodexProject,
+} from '../remote/remote-projects.js'
+
+export const WORKSPACE_META = '.codex-workspace.json'
+
+export const OLD_CONFIG_KEYS = [
+  'host',
+  'port',
+  'username',
+  'privateKeyPath',
+  'timeoutMs',
+  'maxOutputChars',
+  'command',
+  'remoteCwd',
+  'approvalMode',
+]
+
+const OLD_PASSWORD_KEY = 'dsh-remote-codex/ssh-password'
+
+// Last DSH-side view of each Codex project workspace. DSH workspace saves are
+// compared with it and written back to the matching Codex project.
+const writeBackStates = new Map()
+let writeBackSuppressDepth = 0
+
+function dshHome() {
+  return process.env.DSH_HOME || join(homedir(), '.dsh')
+}
+
+export function workspaceRoot() {
+  return join(dshHome(), 'codex-workspaces')
+}
+
+export function serverWorkspaceDir(server) {
+  return join(workspaceRoot(), server.dirName || makeDirName(server))
+}
+
+function passwordKey(id) {
+  return `dsh-remote-codex/server-${id}`
+}
+
+function rawOptions(ctx, fallback) {
+  const entry = ctx?.fiber?.entry
+  const fromEntry = entry?.options?.config && typeof entry.options.config === 'object'
+    ? entry.options.config
+    : undefined
+  return { ...(fallback || {}), ...(fromEntry || {}) }
+}
+
+function newId() {
+  return randomUUID().replace(/-/g, '').slice(0, 12)
+}
+
+function slug(value) {
+  return String(value || '').normalize('NFKD').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+}
+
+export function makeDirName(server) {
+  const base = slug(server.name) || slug(server.host) || 'server'
+  return `${base}-${String(server.id).slice(0, 8)}`
+}
+
+function normalizeServer(raw, existing) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const source = { ...(existing || {}), ...raw }
+  const id = typeof source.id === 'string' && source.id.trim() ? source.id.trim() : newId()
+  const port = Number(source.port)
+  const host = String(source.host ?? '').trim()
+  const name = String(source.name ?? '').trim() || host || 'Codex'
+  const server = {
+    id,
+    name,
+    host,
+    port: Number.isFinite(port) && port >= 1 && port <= 65535 ? Math.trunc(port) : 22,
+    username: String(source.username ?? '').trim(),
+    privateKeyPath: String(source.privateKeyPath ?? '').trim(),
+    remotePath: String(source.remotePath ?? '').trim(),
+  }
+  server.dirName = typeof source.dirName === 'string' && source.dirName.trim()
+    ? source.dirName.trim()
+    : makeDirName(server)
+  return server
+}
+
+function readRawServers(ctx, fallback) {
+  const raw = rawOptions(ctx, fallback)
+  if (!Array.isArray(raw.servers)) return []
+  const seen = new Set()
+  const servers = []
+  for (const item of raw.servers) {
+    const server = normalizeServer(item)
+    if (!server || seen.has(server.id)) continue
+    seen.add(server.id)
+    servers.push(server)
+  }
+  return servers
+}
+
+/** Read the configured Codex servers from this plugin's Loader row. */
+export function readServers(ctx, fallback) {
+  return readRawServers(ctx, fallback)
+}
+
+export function findServer(ctx, id, fallback) {
+  if (typeof id !== 'string' || !id) return undefined
+  return readRawServers(ctx, fallback).find((server) => server.id === id)
+}
+
+export function validateServers(servers) {
+  for (const server of servers) {
+    if (!server.host) throw new Error(`服务器「${server.name || server.id}」缺少主机地址。`)
+    if (!server.remotePath) throw new Error(`服务器「${server.name || server.id}」缺少远程目录。`)
+  }
+  return servers
+}
+
+async function editConfig(ctx, mutate) {
+  const entry = ctx?.fiber?.entry
+  const editor = ctx.get?.('configEditor')
+  if (!entry || !editor || typeof editor.edit !== 'function') {
+    throw new Error('无法保存服务器配置：configEditor 不可用。')
+  }
+  await editor.edit(entry, mutate)
+}
+
+export async function saveServers(ctx, inputs, fallback) {
+  if (!Array.isArray(inputs)) throw new Error('servers must be an array')
+  const existing = readRawServers(ctx, fallback)
+  const existingById = new Map(existing.map((server) => [server.id, server]))
+  const servers = []
+  const seen = new Set()
+  for (const input of inputs) {
+    const existingServer = input && typeof input.id === 'string' ? existingById.get(input.id) : undefined
+    const server = normalizeServer(input, existingServer)
+    if (!server || seen.has(server.id)) continue
+    seen.add(server.id)
+    servers.push(server)
+  }
+  validateServers(servers)
+
+  // Passwords: a non-empty password replaces; clearPassword removes; blank keeps.
+  for (const input of inputs) {
+    if (!input || typeof input.id !== 'string' || !input.id) continue
+    if (input.clearPassword === true) await deleteServerPassword(ctx, input.id)
+    else if (typeof input.password === 'string' && input.password.length > 0) {
+      await setServerPassword(ctx, input.id, input.password)
+    }
+  }
+  for (const old of existing) {
+    if (!seen.has(old.id)) await deleteServerPassword(ctx, old.id)
+  }
+
+  await editConfig(ctx, (current) => {
+    const next = { ...current, servers }
+    for (const key of OLD_CONFIG_KEYS) delete next[key]
+    return next
+  })
+  return servers
+}
+
+export async function readServerPassword(ctx, id) {
+  if (typeof id !== 'string' || !id) return ''
+  const credentials = ctx.get?.('credentials')
+  if (!credentials) return ''
+  const record = await credentials.readRecord(passwordKey(id)).catch(() => undefined)
+  return typeof record?.payload?.password === 'string' ? record.payload.password : ''
+}
+
+export async function setServerPassword(ctx, id, password) {
+  const credentials = ctx.get?.('credentials')
+  if (!credentials) throw new Error('Credential storage is unavailable.')
+  await credentials.modifyRecord(passwordKey(id), async () => ({
+    kind: 'grant',
+    payload: { password: String(password ?? '') },
+  }))
+}
+
+export async function deleteServerPassword(ctx, id) {
+  const credentials = ctx.get?.('credentials')
+  if (!credentials) return
+  await credentials.deleteRecord(passwordKey(id)).catch(() => {})
+}
+
+export async function describeServers(ctx, servers) {
+  const credentials = ctx.get?.('credentials')
+  return Promise.all(servers.map(async (server) => {
+    let hasPassword = false
+    if (credentials && typeof credentials.describeRecord === 'function') {
+      const info = await credentials.describeRecord(passwordKey(server.id)).catch(() => undefined)
+      hasPassword = Boolean(info?.configured)
+    }
+    return { ...server, hasPassword }
+  }))
+}
+
+function legacyRemoteCwd() {
+  try {
+    const parsed = JSON.parse(readFileSync(join(dshHome(), 'remote-codex', 'session-options.json'), 'utf8'))
+    const value = parsed?.defaults?.remoteCwd
+    return typeof value === 'string' ? value.trim() : ''
+  } catch {
+    return ''
+  }
+}
+/** Find an ~/.ssh/config Host alias whose HostName matches the given host. */
+function findSshConfigAlias(host) {
+  const target = String(host || '').trim().toLowerCase()
+  if (!target) return ''
+  let text = ''
+  try {
+    text = readFileSync(join(homedir(), '.ssh', 'config'), 'utf8')
+  } catch {
+    return ''
+  }
+  let aliases = []
+  let hostName = ''
+  let found = ''
+  const flush = () => {
+    if (!found && hostName && hostName.toLowerCase() === target) {
+      found = aliases.find((alias) => alias && !/[*?!]/.test(alias)) || ''
+    }
+    aliases = []
+    hostName = ''
+  }
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const match = line.match(/^([A-Za-z]+)\s+(.+)$/)
+    if (!match) continue
+    const key = match[1].toLowerCase()
+    const value = match[2].trim()
+    if (key === 'host') {
+      flush()
+      aliases = value.split(/\s+/)
+    } else if (key === 'hostname') {
+      hostName = value
+    }
+  }
+  flush()
+  return found
+}
+
+/**
+ * Migrate the old single-host row config into the new servers array once.
+ * @returns {Promise<object[]>} configured servers after migration.
+ */
+let migrationPromise
+
+export function migrateLegacyServers(ctx, fallback) {
+  if (!migrationPromise) {
+    migrationPromise = doMigrateLegacyServers(ctx, fallback).finally(() => { migrationPromise = undefined })
+  }
+  return migrationPromise
+}
+
+async function doMigrateLegacyServers(ctx, fallback) {
+  const raw = rawOptions(ctx, fallback)
+  if (Array.isArray(raw.servers)) return readRawServers(ctx, fallback)
+  if (typeof raw.host !== 'string' || !raw.host.trim()) return []
+  const id = newId()
+  const alias = findSshConfigAlias(raw.host)
+  const server = normalizeServer({
+    id,
+    name: alias || raw.host.trim(),
+    host: alias || raw.host,
+    port: raw.port,
+    username: raw.username,
+    privateKeyPath: raw.privateKeyPath,
+    remotePath: raw.remoteCwd || legacyRemoteCwd(),
+  })
+  if (!server) return []
+  try {
+    const credentials = ctx.get?.('credentials')
+    const old = await credentials?.readRecord?.(OLD_PASSWORD_KEY).catch(() => undefined)
+    const password = old?.payload?.password
+    if (typeof password === 'string' && password) await setServerPassword(ctx, id, password)
+  } catch {
+    // Password migration is best-effort.
+  }
+  await editConfig(ctx, (current) => {
+    const next = { ...current, servers: [server] }
+    for (const key of OLD_CONFIG_KEYS) delete next[key]
+    return next
+  })
+  return [server]
+}
+
+/** Read our own workspace marker; no dsh-remote metadata is involved. */
+export function readCodexWorkspaceMeta(cwd) {
+  if (typeof cwd !== 'string' || !cwd) return undefined
+  try {
+    const file = join(cwd, WORKSPACE_META)
+    if (!existsSync(file)) return undefined
+    const meta = JSON.parse(readFileSync(file, 'utf8'))
+    if (!meta || typeof meta !== 'object' || typeof meta.serverId !== 'string' || !meta.serverId) return undefined
+    return {
+      serverId: meta.serverId,
+      ...(typeof meta.remotePath === 'string' && meta.remotePath.trim()
+        ? { remotePath: meta.remotePath.trim() }
+        : {}),
+      ...(typeof meta.localPath === 'string' && meta.localPath.trim()
+        ? { localPath: meta.localPath.trim() }
+        : {}),
+      ...(typeof meta.projectName === 'string' && meta.projectName.trim()
+        ? { projectName: meta.projectName.trim() }
+        : {}),
+      ...(typeof meta.codexProjectId === 'string' && meta.codexProjectId.trim()
+        ? { codexProjectId: meta.codexProjectId.trim() }
+        : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function basenameAny(value) {
+  const trimmed = String(value || '').replace(/[\\/]+$/, '')
+  const parts = trimmed.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || ''
+}
+
+export function writeWorkspaceMeta(dir, server, project) {
+  mkdirSync(dir, { recursive: true })
+  const existing = readCodexWorkspaceMeta(dir)
+  const meta = { version: project ? 2 : 1, serverId: server.id }
+  if (project && project.path) {
+    meta.remotePath = project.path
+    const sameRemote = existing && existing.remotePath
+      && normalizeComparePath(existing.remotePath) === normalizeComparePath(project.path)
+    const localPath = typeof project.localPath === 'string' && project.localPath.trim()
+      ? project.localPath.trim()
+      : (sameRemote && existing.localPath ? existing.localPath : '')
+    if (localPath) meta.localPath = localPath
+    if (project.name) meta.projectName = project.name
+    else if (sameRemote && existing.projectName) meta.projectName = existing.projectName
+    const codexProjectId = typeof project.codexProjectId === 'string' && project.codexProjectId.trim()
+      ? project.codexProjectId.trim()
+      : (sameRemote && existing.codexProjectId ? existing.codexProjectId : '')
+    if (codexProjectId) meta.codexProjectId = codexProjectId
+  }
+  writeFileSync(join(dir, WORKSPACE_META), JSON.stringify(meta, null, 2), 'utf8')
+}
+
+let syncChain = Promise.resolve()
+
+function envPassword() {
+  return process.env.DSH_REMOTE_CODEX_PASSWORD || process.env.TENCENT_CLOUD_PASSWORD || ''
+}
+
+export async function serverTargetFor(ctx, server) {
+  const password = (await readServerPassword(ctx, server.id)) || envPassword()
+  return {
+    host: server.host,
+    port: server.port || 22,
+    username: server.username,
+    password,
+    privateKeyPath: server.privateKeyPath,
+    passphrase: '',
+    sshBinary: '',
+    sshOptions: [],
+    remotePath: server.remotePath || '',
+    isWindows: /^[A-Za-z]:[\\/]/.test(server.remotePath || ''),
+  }
+}
+
+export function projectDirName(remotePath) {
+  const trimmed = String(remotePath || '').replace(/[\\/]+$/, '')
+  const base = slug(trimmed.split(/[\\/]/).pop() || '') || 'project'
+  const hash = createHash('sha1').update(normalizeComparePath(remotePath)).digest('hex').slice(0, 8)
+  return `${base}-${hash}`
+}
+
+/** Main directory of a workspace entity (Workspace exposes environments, not path). */
+function workspaceMainDirectory(registry, workspace) {
+  try {
+    if (workspace && typeof workspace.path === 'string' && workspace.path) return workspace.path
+    const environmentId = workspace && workspace.defaultEnvironmentId
+    if (environmentId && registry?.environments && typeof registry.environments.mainDirectory === 'function') {
+      return registry.environments.mainDirectory(environmentId) || ''
+    }
+  } catch {}
+  return ''
+}
+
+/**
+ * Every Codex project directory registered under a server workspace. The
+ * marker under the server workspace is the durable record, so projects stay
+ * listed even when the remote Codex config changes.
+ */
+export function listProjectMetas(serverDir) {
+  let entries = []
+  try { entries = readdirSync(serverDir, { withFileTypes: true }) } catch { return [] }
+  const result = []
+  for (const entry of entries) {
+    if (!entry || !entry.isDirectory()) continue
+    const dir = join(serverDir, entry.name)
+    const meta = readCodexWorkspaceMeta(dir)
+    if (!meta || typeof meta.remotePath !== 'string' || !meta.remotePath.trim()) continue
+    result.push({
+      path: meta.remotePath.trim(),
+      name: meta.projectName || basenameAny(meta.remotePath) || entry.name,
+      localPath: typeof meta.localPath === 'string' && meta.localPath.trim() ? meta.localPath.trim() : '',
+      dir,
+    })
+  }
+  return result
+}
+
+/**
+ * Projects that were added from a local DSH folder and map a local directory
+ * to a remote directory.
+ */
+export function listLocalProjectMetas(serverDir) {
+  return listProjectMetas(serverDir)
+    .filter((meta) => meta.localPath)
+    .map((meta) => ({
+      path: meta.path,
+      name: meta.name,
+      localPath: meta.localPath,
+      dir: meta.dir,
+    }))
+}
+
+function normalizeProjectRoots(server, roots) {
+  const rootNorm = normalizeComparePath(server.remotePath)
+  const seen = new Set()
+  const result = []
+  for (const raw of roots || []) {
+    const path = typeof raw === 'string' ? raw : (raw && typeof raw.path === 'string' ? raw.path : '')
+    const value = String(path || '').trim()
+    const key = normalizeComparePath(value)
+    if (!value || !key || key === rootNorm || seen.has(key)) continue
+    seen.add(key)
+    const localPath = raw && typeof raw === 'object' && typeof raw.localPath === 'string'
+      ? raw.localPath.trim()
+      : ''
+    result.push({ path: value, ...(localPath ? { localPath } : {}) })
+  }
+  return result
+}
+
+function projectGroup(server, name, id, roots) {
+  const normalized = normalizeProjectRoots(server, roots)
+  if (normalized.length === 0) return undefined
+  return {
+    ...(id ? { id } : {}),
+    name: String(name || '').trim() || basenameAny(normalized[0].path) || 'Codex',
+    roots: normalized,
+  }
+}
+
+async function discoverServerProjects(ctx, server) {
+  const target = await serverTargetFor(ctx, server)
+
+  let projects
+  try {
+    const groups = await discoverCodexProjectGroups(target)
+    if (Array.isArray(groups) && groups.length > 0) {
+      const seenRoots = new Set()
+      projects = []
+      for (const group of groups) {
+        const project = projectGroup(server, group && group.name, group && group.id, group && group.roots)
+        if (!project) continue
+        project.roots = project.roots.filter((root) => {
+          const key = normalizeComparePath(root.path)
+          if (seenRoots.has(key)) return false
+          seenRoots.add(key)
+          return true
+        })
+        if (project.roots.length > 0) projects.push(project)
+      }
+      if (projects.length === 0) projects = undefined
+    }
+  } catch {
+    // Older Codex builds have no project/list method; fall back to config.toml.
+  }
+  if (!projects) {
+    const flat = await discoverCodexProjects(target)
+    projects = []
+    const rootNorm = normalizeComparePath(server.remotePath)
+    const seen = new Set()
+    for (const project of flat) {
+      if (!project || typeof project.path !== 'string') continue
+      const pathNorm = normalizeComparePath(project.path)
+      if (!pathNorm || pathNorm === rootNorm || seen.has(pathNorm)) continue
+      seen.add(pathNorm)
+      projects.push({
+        name: project.name || basenameAny(project.path) || 'Codex',
+        roots: [{ path: project.path }],
+      })
+    }
+  }
+
+  // Projects added from a local folder keep their mapping even when the
+  // Codex app has not listed them yet. Attach the mapping to a matching root
+  // of a Codex project, or keep the local project as its own group.
+  for (const local of listLocalProjectMetas(serverWorkspaceDir(server))) {
+    const key = normalizeComparePath(local.path)
+    if (!key || key === normalizeComparePath(server.remotePath)) continue
+    let matched = false
+    for (const project of projects) {
+      for (const root of project.roots) {
+        if (normalizeComparePath(root.path) !== key) continue
+        if (local.localPath) root.localPath = local.localPath
+        matched = true
+      }
+    }
+    if (matched) continue
+    projects.push({
+      name: local.name || basenameAny(local.path) || 'Codex',
+      roots: [{
+        path: local.path,
+        ...(local.localPath ? { localPath: local.localPath } : {}),
+      }],
+    })
+  }
+  return projects
+}
+
+async function withWriteBackSuppressed(work) {
+  writeBackSuppressDepth += 1
+  try {
+    return await work()
+  } finally {
+    writeBackSuppressDepth -= 1
+  }
+}
+
+async function ensureWorkspace(registry, dir, title) {
+  let workspace = await registry.resolveByPath(dir)
+  if (!workspace) {
+    workspace = await registry.create(dir, title)
+  } else if (workspace.title !== title && typeof workspace.setTitle === 'function') {
+    await withWriteBackSuppressed(() => workspace.setTitle(title))
+  }
+  return workspace
+}
+
+function sameResourceList(left, right) {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]
+    const b = right[index]
+    if (!a || !b || a.kind !== 'dir' || b.kind !== 'dir') return false
+    if (normalizeComparePath(a.path) !== normalizeComparePath(b.path)) return false
+  }
+  return true
+}
+
+/**
+ * Give one workspace every source folder of its Codex project. Folders the
+ * plugin does not manage (for example directories the user added in DSH) are
+ * kept after the project's own folders.
+ */
+async function setWorkspaceDirectories(environments, workspace, managedDirs, serverDir) {
+  if (!workspace || !workspace.defaultEnvironmentId) return false
+  if (!environments || typeof environments.get !== 'function' || typeof environments.setResources !== 'function') {
+    return false
+  }
+  const environment = environments.get(workspace.defaultEnvironmentId)
+  if (!environment) return false
+  const existing = Array.isArray(environment.resources) ? environment.resources : []
+  const serverNorm = normalizeComparePath(serverDir)
+  const next = []
+  const seen = new Set()
+  for (const dir of managedDirs) {
+    const key = normalizeComparePath(dir)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    next.push({ kind: 'dir', path: dir })
+  }
+  for (const resource of existing) {
+    if (!resource || resource.kind !== 'dir' || typeof resource.path !== 'string') continue
+    const key = normalizeComparePath(resource.path)
+    if (!key || seen.has(key)) continue
+    // Drop placeholder folders this plugin no longer assigns to the project;
+    // user-added directories outside the plugin's server tree stay in place.
+    if (key.startsWith(serverNorm + '/') && readCodexWorkspaceMeta(resource.path)) continue
+    seen.add(key)
+    next.push({ kind: 'dir', path: resource.path })
+  }
+  if (next.length === 0) return false
+  if (!sameResourceList(existing, next)) {
+    await withWriteBackSuppressed(() => environments.setResources(workspace.defaultEnvironmentId, next))
+  }
+  return true
+}
+
+/**
+ * Register/refresh the sidebar hierarchy:
+ *   <server> -> <Codex project> -> sessions.
+ * The server workspace stays the first level; each remote Codex project is a
+ * workspace nested under its server by directory path. The old shared "Codex"
+ * parent is retired so it does not add an extra first level.
+ */
+export function syncCodexWorkspaces(ctx, servers) {
+  const run = async () => {
+    const registry = ctx.get?.('workspaceRegistry')
+    if (!registry || typeof registry.create !== 'function' || typeof registry.resolveByPath !== 'function') {
+      return undefined
+    }
+    const ready = (servers || []).filter((server) => server && server.host && server.remotePath)
+    if (ready.length === 0) return undefined
+    const root = workspaceRoot()
+    mkdirSync(root, { recursive: true })
+    // Retire the old Codex parent registration. Its directory stays because it
+    // holds the server workspace folders; only the extra sidebar level goes.
+    try {
+      const parent = await registry.resolveByPath(root)
+      const empty = parent && (parent.sessionIds?.length ?? 0) === 0
+      if (empty && typeof registry.delete === 'function') await registry.delete(parent.id)
+    } catch {
+      // A parent that cannot be retired (for example because it still owns a
+      // session) must not prevent the server workspaces from synchronizing.
+    }
+
+    const discovered = await Promise.all(ready.map(async (server) => {
+      try {
+        return { server, projects: await discoverServerProjects(ctx, server) }
+      } catch (error) {
+        ctx.logger?.warn?.(
+          `remote-codex: project discovery failed for ${server.name || server.host}: ${error?.message || error}`,
+        )
+        return { server, projects: null, error: String(error?.message || error) }
+      }
+    }))
+
+    const result = []
+    for (const { server, projects, error } of discovered) {
+      const dir = serverWorkspaceDir(server)
+      mkdirSync(dir, { recursive: true })
+      writeWorkspaceMeta(dir, server)
+      const serverTitle = server.name || server.host
+      let serverWorkspace = await registry.resolveByPath(dir)
+      if (!serverWorkspace) {
+        serverWorkspace = await registry.create(dir, serverTitle)
+      } else if (serverWorkspace.title !== serverTitle && typeof serverWorkspace.setTitle === 'function') {
+        await serverWorkspace.setTitle(serverTitle)
+      }
+
+      const children = []
+      if (projects !== null) {
+        const environments = registry.environments
+        const canGroup = Boolean(environments
+          && typeof environments.get === 'function'
+          && typeof environments.setResources === 'function')
+        const desiredPaths = new Set()
+        for (const project of projects) {
+          if (!project || !Array.isArray(project.roots) || project.roots.length === 0) continue
+          const entries = project.roots.map((root) => {
+            const projectDir = join(dir, projectDirName(root.path))
+            mkdirSync(projectDir, { recursive: true })
+            writeWorkspaceMeta(projectDir, server, {
+              path: root.path,
+              name: project.name || basenameAny(root.path) || 'Codex',
+              ...(project.id ? { codexProjectId: project.id } : {}),
+              ...(root.localPath ? { localPath: root.localPath } : {}),
+            })
+            return { root, dir: projectDir }
+          })
+          const main = entries[0]
+          const projectTitle = project.name || basenameAny(main.root.path) || 'Codex'
+          const mainWorkspace = await ensureWorkspace(registry, main.dir, projectTitle)
+          children.push(mainWorkspace)
+          desiredPaths.add(normalizeComparePath(main.dir))
+
+          let grouped = false
+          if (canGroup) {
+            try {
+              grouped = await setWorkspaceDirectories(
+                environments,
+                mainWorkspace,
+                entries.map((entry) => entry.dir),
+                dir,
+              )
+            } catch (error) {
+              ctx.logger?.warn?.(
+                `remote-codex: cannot set workspace folders for ${projectTitle}: ${error?.message || error}`,
+              )
+            }
+          }
+          if (grouped) {
+            if (project.id) {
+              const remoteByDir = new Map()
+              const roots = []
+              for (const entry of entries) {
+                remoteByDir.set(normalizeComparePath(entry.dir), entry.root.path)
+                roots.push(entry.root.path)
+              }
+              writeBackStates.set(mainWorkspace.id, {
+                serverId: server.id,
+                projectId: project.id,
+                title: String(mainWorkspace.title || '').trim(),
+                roots,
+                remoteByDir,
+              })
+            } else {
+              writeBackStates.delete(mainWorkspace.id)
+            }
+            continue
+          }
+          writeBackStates.delete(mainWorkspace.id)
+
+          // DSH without multi-folder workspaces: keep every source folder as
+          // its own project workspace so no folder disappears.
+          for (const entry of entries.slice(1)) {
+            const title = basenameAny(entry.root.path) || projectTitle
+            const workspace = await ensureWorkspace(registry, entry.dir, title)
+            children.push(workspace)
+            desiredPaths.add(normalizeComparePath(entry.dir))
+          }
+        }
+        // Remove stale project workspaces under this server. The server
+        // workspace and every other workspace stay in place.
+        try {
+          const list = typeof registry.list === 'function' ? registry.list() : []
+          const serverNorm = normalizeComparePath(dir)
+          for (const workspace of list) {
+            if (!workspace || !workspace.id || workspace.id === serverWorkspace.id) continue
+            const pathNorm = normalizeComparePath(workspaceMainDirectory(registry, workspace))
+            if (!pathNorm.startsWith(serverNorm + '/')) continue
+            if (desiredPaths.has(pathNorm)) continue
+            if (typeof registry.delete === 'function') {
+              await registry.delete(workspace.id)
+              writeBackStates.delete(workspace.id)
+            }
+          }
+        } catch {
+          // Stale project cleanup is best-effort.
+        }
+      }
+      result.push({
+        server,
+        projects,
+        workspace: serverWorkspace,
+        children,
+        ...(error ? { error } : {}),
+      })
+    }
+    return { servers: result }
+  }
+  syncChain = syncChain.then(run, run)
+  return syncChain
+}
+export function normalizeComparePath(value) {
+  return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** Workspace ids of the server and project workspaces under the Codex root. */
+export async function listCodexWorkspaceIds(ctx) {
+  const registry = ctx.get?.('workspaceRegistry')
+  if (!registry || typeof registry.resolveByPath !== 'function') return []
+  const root = workspaceRoot()
+  const rootNorm = normalizeComparePath(root)
+  const ids = []
+  try {
+    const list = typeof registry.list === 'function' ? registry.list() : []
+    for (const workspace of list) {
+      if (!workspace || !workspace.id || ids.includes(workspace.id)) continue
+      const pathNorm = normalizeComparePath(workspaceMainDirectory(registry, workspace))
+      // Only server workspaces (children of the Codex root) get the Codex
+      // logo; the retired parent row must stay out of the sidebar.
+      if (pathNorm.startsWith(rootNorm + '/')) ids.push(workspace.id)
+    }
+  } catch {
+    // The logo is decorative; workspace discovery failures stay silent.
+  }
+  return ids
+}
+
+function sameRemoteRootList(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (normalizeComparePath(left[index]) !== normalizeComparePath(right[index])) return false
+  }
+  return true
+}
+
+function workspaceMappedRoots(state, resources) {
+  const roots = []
+  let firstMapped = false
+  for (let index = 0; index < resources.length; index += 1) {
+    const resource = resources[index]
+    if (!resource || resource.kind !== 'dir' || typeof resource.path !== 'string') continue
+    const remote = state.remoteByDir.get(normalizeComparePath(resource.path))
+    if (!remote) continue
+    roots.push(remote)
+    if (index === 0) firstMapped = true
+  }
+  return { roots, firstMapped }
+}
+
+async function pushWorkspaceEdit(ctx, rawConfig, workspaceId) {
+  const state = writeBackStates.get(workspaceId)
+  if (!state) return
+  const registry = ctx.get?.('workspaceRegistry')
+  const workspace = registry?.get?.(workspaceId)
+  if (!workspace) return
+  const environment = registry.environments?.get?.(workspace.defaultEnvironmentId)
+  const resources = Array.isArray(environment?.resources) ? environment.resources : []
+  const mapped = workspaceMappedRoots(state, resources)
+  const title = typeof workspace.title === 'string' ? workspace.title.trim() : ''
+  const titleChanged = title.length > 0 && title !== state.title
+  const rootsChanged = mapped.firstMapped && !sameRemoteRootList(mapped.roots, state.roots)
+  if (!titleChanged && !rootsChanged) return
+
+  const servers = readServers(ctx, rawConfig)
+  const server = servers.find((entry) => entry && entry.id === state.serverId)
+  if (!server) return
+  const target = await serverTargetFor(ctx, server)
+  const changes = {}
+  if (titleChanged) changes.name = title
+  if (rootsChanged) changes.roots = mapped.roots
+  if (Object.keys(changes).length === 0) return
+
+  await updateCodexProject(target, state.projectId, changes)
+  if (titleChanged) state.title = title
+  if (rootsChanged) state.roots = mapped.roots.slice()
+}
+
+/**
+ * Watch DSH Workspace saves and write a title or source-folder edit back to
+ * the matching Codex project. The initial pull is performed by
+ * syncCodexWorkspaces; this listener only reacts to later DSH-side edits.
+ * @param {object} ctx - plugin Host context
+ * @param {object} rawConfig - this plugin's Loader row config
+ */
+export function registerCodexWorkspaceWriteBack(ctx, rawConfig) {
+  let closed = false
+  let timer
+  let pending = new Set()
+  let chain = Promise.resolve()
+
+  const schedule = (workspaceId) => {
+    if (closed) return
+    pending.add(workspaceId)
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = undefined
+      const ids = [...pending]
+      pending = new Set()
+      chain = chain.then(async () => {
+        for (const id of ids) {
+          if (closed) return
+          try {
+            await pushWorkspaceEdit(ctx, rawConfig, id)
+          } catch (error) {
+            ctx.logger?.warn?.(
+              `remote-codex: writing the DSH workspace edit to Codex failed: ${error?.message || error}`,
+            )
+          }
+        }
+      }).catch(() => {})
+    }, 500)
+    timer.unref?.()
+  }
+
+  const onDomainChanged = (change) => {
+    if (closed || writeBackSuppressDepth > 0) return
+    if (!change || change.domain !== 'workspace') return
+    try {
+      if (change.table === 'workspaces' && change.operation === 'put') {
+        const state = writeBackStates.get(change.key)
+        if (!state) return
+        const value = change.value
+        const title = value && typeof value.title === 'string' ? value.title.trim() : undefined
+        if (title !== undefined && title !== state.title) schedule(change.key)
+        return
+      }
+      if (change.table === 'environments' && change.operation === 'put') {
+        const registry = ctx.get?.('workspaceRegistry')
+        if (!registry || typeof registry.list !== 'function') return
+        for (const workspace of registry.list()) {
+          if (!workspace || workspace.defaultEnvironmentId !== change.key) continue
+          if (writeBackStates.has(workspace.id)) schedule(workspace.id)
+        }
+      }
+    } catch {
+      // A workspace change that cannot be matched must not break DSH saves.
+    }
+  }
+
+  ctx.on('domain/changed', onDomainChanged)
+  ctx.effect(() => () => {
+    closed = true
+    if (timer) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    pending.clear()
+  }, 'remote-codex: DSH workspace write-back')
+}

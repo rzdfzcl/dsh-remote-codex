@@ -6,27 +6,28 @@
 import {
   RemoteCodexAdapter,
   REMOTE_CODEX_PROVIDER,
-} from './codex-bridge.js'
-import { getCodexModelCatalog } from './remote-models.js'
+} from './src/codex/codex-bridge.js'
+import { getCodexModelCatalog } from './src/remote/remote-models.js'
 import {
   isRemoteWorkspaceCwd,
   resolveDefaultRemoteTarget,
   resolveRemoteTarget,
-} from './remote-context.js'
+} from './src/remote/remote-context.js'
 import {
   pickLocalModel,
   restoreGlobalDefault,
   syncDshPermissions,
-} from './dsh-sync.js'
-import { registerServerApi } from './server-api.js'
-import { closeTurnConnections } from './codex-turns.js'
-import { closeAllApprovalBridges } from './codex-approvals.js'
+} from './src/server/dsh-sync.js'
+import { registerServerApi } from './src/server/server-api.js'
+import { installConfiguredHostedDsh } from './src/hosted/dsh/hosted-dsh-configured.js'
+import { closeTurnConnections } from './src/codex/codex-turns.js'
+import { closeAllApprovalBridges } from './src/codex/codex-approvals.js'
 import {
   migrateLegacyServers,
   readServers,
   registerCodexWorkspaceWriteBack,
   syncCodexWorkspaces,
-} from './server-config.js'
+} from './src/server/server-config.js'
 
 export const inject = ['llm']
 
@@ -59,6 +60,7 @@ export async function apply(ctx, config) {
   }, 'dsh-remote-codex: LLM adapter')
 
   registerServerApi(ctx, config)
+  installConfiguredHostedDsh(ctx)
   registerCodexWorkspaceWriteBack(ctx, config)
   ctx.effect(() => () => { closeTurnConnections(); closeAllApprovalBridges() }, 'dsh-remote-codex: approval bridges')
 

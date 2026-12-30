@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>远程任务 · DSH</title>
+<style nonce="NONCE_PLACEHOLDER">
+*{box-sizing:border-box}body{margin:0;background:#f5f6f8;color:#182036;font:15px/1.6 system-ui,"Microsoft Yahei",sans-serif}
+header{background:#141f36;color:white}nav,main{max-width:1160px;margin:auto;padding:18px 5%}
+nav,.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap}nav strong,.bar strong{margin-right:auto}
+svg{color:#6be2c5}section,aside,article{background:white;border:1px solid #dfe4ec;border-radius:16px;padding:24px;min-width:0;overflow-wrap:anywhere}
+section{max-width:432px;margin:10vh auto;box-shadow:0 16px 50px #1820360a;padding:34px}
+h1,h2,h3,p{margin:0 0 12px}h1{font-size:26px}h2{font-size:19px}h3{font-size:16px;margin-top:24px}
+small,p,time{color:#606e83;font-size:13px}label{display:block;margin-top:24px;font-weight:600}
+button,input{font:inherit;color:inherit;background:white;padding:8px 14px;border:1px solid #d7dfe9;border-radius:9px}
+input,section button{width:100%;margin:8px 0}button{cursor:pointer;font-weight:550;font-size:14px}
+button:hover{border-color:#008976}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus{outline:3px solid #49cbb5}
+.primary{background:#007462;color:white;border-color:transparent}.danger,#error{color:#ac3030}nav button{background:transparent;border-color:#617088}
+#workspace{display:grid;grid-template-columns:35% 1fr;gap:18px;align-items:start;margin-top:18px}[hidden]{display:none!important}
+#jobs button{display:block;width:100%;text-align:left;margin:8px 0;padding:14px;overflow-wrap:anywhere}
+#jobs button[aria-current=true]{border-color:#008976;background:#f1fbf8}small{display:block;font-weight:400;margin-top:6px}
+mark{display:inline-block;background:#e9eef6;color:#34507a;border-radius:6px;font-size:12px;padding:2px 8px}
+.running,.completed{background:#dcf7ee;color:#006752}.waiting,.unknown{background:#fff0cf;color:#875100}.failed{background:#ffe7e5;color:#952a20}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#182036;color:#eef4fc;border-radius:8px;padding:14px;max-height:320px;overflow:auto}
+#history div{border-top:1px solid #edf0f6;padding:10px 0;font-size:14px}time{margin-right:12px;font-variant-numeric:tabular-nums}
+#error:empty{display:none}#error{margin:12px 0}#identity{font-size:13px}#pager{justify-content:space-between}
+@media(max-width:720px){#workspace{grid-template-columns:1fr}#jobs{max-height:32vh;overflow:auto}section,aside,article{padding:18px}section{margin:5vh auto}#identity{order:3;width:100%}}
+</style>
+<header><nav><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><rect x="2" y="3" width="24" height="22" rx="6"/><path d="m7 10 5 4-5 4m8 0h6"/></svg><strong>DSH　远程任务</strong><span id="identity"></span><button id="out" hidden>退出</button></nav></header>
+<main>
+<div id="error" role="alert"></div>
+<section id="login"><h1>连接任务队列</h1><p>查看远端执行进度、测试结果和待审批操作。可访问的任务和操作由管理员授权。</p>
+<form id="form" autocomplete="off"><label for="key">临时访问密钥</label><input type="password" id="key" required autocomplete="off" placeholder="粘贴管理员签发的密钥"><button class="primary">连接</button></form>
+<small>页面只在内存中保留密钥。刷新或退出后需重新输入。</small></section>
+<div id="workspace" hidden>
+<aside><div class="bar"><strong>任务轮次</strong><button id="refresh">刷新</button></div>
+<small id="online"></small><div id="jobs"></div>
+<div id="pager" class="bar"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div></aside>
+<article><div id="detail"></div><div id="history"></div><button id="more" hidden>加载后续事件</button></article>
+</div>
+</main>
+<script nonce="NONCE_PLACEHOLDER">
+'use strict'
+const $=id=>document.getElementById(id)
+const labels={viewer:'只读',approver:'审批员',operator:'操作员',queued:'排队中',preparing:'准备中',setup:'配置环境',submitting:'提交中',running:'运行中',waiting:'等待审批',testing:'测试中',completed:'已完成',failed:'失败',interrupted:'中断',cancelled:'已取消',unknown:'等待对账',cancelRequested:'请求取消',decision:'审批决定',approvalExpired:'审批过期',accept:'批准',decline:'拒绝',cancel:'取消轮次',usage:'用量更新','environment/ready':'环境就绪','environment/error':'环境异常','environment/result':'环境步骤结束','item/started':'开始','item/completed':'结束'}
+labels.delivery='发布 PR'
+Object.assign(labels,{credentialUnavailable:'步骤凭据不可用',passed:'通过',inputsChanged:'依赖已变更',timeout:'超时'})
+const label=k=>Object.hasOwn(labels,k)?labels[k]:k
+function receipt(parent,data){
+  if(!/^https:\/\/github\.com\//i.test(data.url))return
+  const link=add(parent,'a',' 打开 PR #'+data.url.split('/').pop()+' · '+data.sha.slice(0,12))
+  link.href=data.url
+  link.target='_blank'
+  link.rel='noopener noreferrer'
+}
+const date=n=>new Date(n).toLocaleString('zh-CN',{hour12:false})
+function add(parent,tag,value,cls){
+  const el=document.createElement(tag)
+  if(value!=null)el.textContent=value
+  if(cls)el.className=cls
+  parent.append(el)
+  return el
+}
+function action(parent,name,fn,cls){
+  const button=add(parent,'button',name,cls)
+  button.onclick=fn
+  return button
+}
+let key='',generation=0,pages=[0],next=null,id='',after=0,busy=false,timer,expiry
+function logout(){
+  generation++
+  clearTimeout(timer)
+  clearTimeout(expiry)
+  busy=false
+  key=id=$('key').value=$('error').textContent=''
+  pages=[0]
+  next=null
+  after=0
+  $('workspace').hidden=$('out').hidden=true
+  $('login').hidden=false
+  for(const name of ['jobs','identity','history','detail','online'])$(name).replaceChildren()
+  $('key').focus()
+}
+async function api(op,body){
+  const response=await fetch('/api/'+op,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)})
+  if(!response.ok)throw response.status
+  return response.json()
+}
+function decide(job,approval,decision){
+  if(busy || job!==id)return
+  if(!confirm('确认'+label(decision)+'？\n轮次 '+job+(approval?'\n'+(approval.command||approval.method):'')))return
+  if(approval)update('answer',{id:job,token:approval.token,decision})
+  else update('cancel',{id:job})
+}
+function draw(result){
+  const {rows,workerOnline,identity}=result
+  $('identity').textContent=identity.actor+' · '+label(identity.role)+' · '+date(identity.expires)+' 到期'
+  $('login').hidden=true
+  $('out').hidden=$('workspace').hidden=false
+  $('online').textContent=(workerOnline?'执行器在线':'执行器离线')+' · '+new Date().toLocaleTimeString()+' 同步'
+  next=result.next
+  $('prev').disabled=pages.length===1
+  $('next').disabled=!next
+  $('page').textContent='第 '+pages.length+' 页'
+  const list=$('jobs')
+  list.replaceChildren()
+  for(const row of rows){
+    const btn=action(list,'',()=>{if(!busy){id=row.id;after=0;update()}})
+    btn.setAttribute('aria-current',String(id===row.id))
+    const bar=add(btn,'span',null,'bar')
+    add(bar,'strong',row.taskId.slice(0,8))
+    add(bar,'mark',row.pending?row.pending+' 项待审批':label(row.phase),row.phase)
+    add(btn,'small',date(row.created)+' · '+row.id.slice(0,8))
+  }
+}
+function details(row,{job,events,more,approvals,identity}){
+  const panel=$('detail')
+  panel.replaceChildren()
+  const bar=add(panel,'div',null,'bar')
+  add(bar,'strong',job.branch||'任务 '+job.taskId.slice(0,8))
+  add(bar,'mark',label(job.phase),job.phase)
+  add(panel,'small','轮次 '+job.id)
+  if(row.progress.delivery)receipt(panel,row.progress.delivery)
+  const {test,setup,usage,environmentError}=row.progress
+  add(panel,'p',[setup&&'准备 '+label(setup.status),test&&'测试 '+label(test.status),usage&&'输入 / 输出 '+usage.input+' / '+usage.output+' tokens',environmentError,job.position&&'队列位置 '+job.position].filter(Boolean).join('　'))
+  if(!['failed','completed','interrupted','cancelled'].includes(job.phase)){
+    if(job.cancel)add(panel,'p','已请求取消，等待执行器确认。')
+    else if(identity.role==='operator')action(panel,'取消轮次',()=>decide(job.id,null,'cancel'),'danger')
+  }
+  if(row.pending && identity.role==='viewer')add(panel,'p','等待审批员处理。')
+  for(const a of approvals){
+    add(panel,'h3',a.method.includes('fileChange')?'文件变更审批':'命令审批')
+    if(a.command)add(panel,'pre',a.command)
+    if(a.reason)add(panel,'p',a.reason)
+    add(panel,'p',date(a.expiresAt)+' 过期')
+    const controls=add(panel,'div',null,'bar')
+    for(const choice of a.choices)action(controls,label(choice),()=>decide(job.id,a,choice),choice==='accept'?'primary':'')
+  }
+  add(panel,'h3','执行记录')
+  if(!after)$('history').replaceChildren()
+  for(const e of events){
+    const line=add($('history'),'div')
+    add(line,'time',date(e.at))
+    add(line,'span',[label(e.kind),e.data.type,e.data.actor,label(e.data.decision),e.data.stage,e.data.status].filter(Boolean).join(' · '))
+    if(e.kind==='delivery')receipt(line,e.data)
+    after=e.seq
+  }
+  $('more').hidden=!more
+}
+async function update(op,body){
+  if(!key||busy)return
+  busy=true
+  clearTimeout(timer)
+  const session=generation
+  try{
+    if(op)await api(op,body)
+    if(session!==generation)return
+    const result=await api('overview',{before:pages.at(-1)})
+    if(session!==generation)return
+    clearTimeout(expiry)
+    expiry=setTimeout(()=>{logout();$('error').textContent='授权已到期。'},Math.max(0,result.identity.expires-Date.now()))
+    const row=result.rows.find(r=>r.id===id)||result.rows[0]
+    if(id!==row?.id){after=0;id=row?.id||''}
+    if(!after){
+      $('history').replaceChildren()
+      $('detail').textContent=id?'正在读取…':'暂无可访问的轮次'
+      $('more').hidden=true
+    }
+    draw(result)
+    if(row){
+      const data=await api('read',{id,after})
+      if(session!==generation)return
+      details(row,data)
+    }
+    $('error').textContent=''
+  }catch(e){
+    if(session!==generation)return
+    if(e===401||$('workspace').hidden)logout()
+    $('error').textContent=e===401?'密钥无效、已撤销或过期。':e===409?'审批已处理或过期。':e===403?'当前授权无法执行此操作。':'连接失败，请检查连接和任务状态。'
+  }finally{
+    if(session===generation){
+      busy=false
+      timer=setTimeout(()=>update(),5000)
+    }
+  }
+}
+$('form').onsubmit=e=>{e.preventDefault();if(!busy){key=$('key').value.trim();$('key').value='';update()}}
+$('out').onclick=logout
+$('prev').onclick=()=>{if(!busy&&pages.length>1){pages.pop();update()}}
+$('next').onclick=()=>{if(!busy&&next){pages.push(next);update()}}
+$('refresh').onclick=$('more').onclick=()=>update()
+addEventListener('pagehide',logout)
+</script>
+</html>
