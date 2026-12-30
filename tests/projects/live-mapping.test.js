@@ -492,3 +492,16 @@ test('mapping API lists effective access and forwards requested permissions',asy
   assert.equal((await send({ action:'remove', id:m.id, workspaceId:'ws' })).status,200)
   assert.equal(readMapping(root),undefined)
 })
+
+test('Windows drive-root home remains absolute through workspace registration', async t=>{
+  const {root,server,ctx,input}=fixture(t)
+  delete server.remotePath
+  const run=async()=>({exitCode:0,stdout:'D:\\\r\n'})
+  await addWorkspace(ctx,input,undefined,async(target,m)=>{
+    assert.equal(target.isWindows,true)
+    assert.equal(target.remotePath,'D:\\')
+    assert.match(m.remotePath,/^D:\\\.dsh-map-[\w-]+\\workspace$/)
+    return {done:new Promise(()=>{}),probe:async()=>true}
+  },run)
+  assert.ok(readMapping(root))
+})
