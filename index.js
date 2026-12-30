@@ -18,6 +18,7 @@ import {
   restoreGlobalDefault,
 } from './src/server/dsh-sync.js'
 import { registerServerApi } from './src/server/server-api.js'
+import { installRemoteFiles } from './src/server/remote-files.js'
 import { stopMappings } from './src/projects/live-mapping.js'
 import { installConfiguredHostedDsh } from './src/hosted/dsh/hosted-dsh-configured.js'
 import { closeTurnConnections } from './src/codex/codex-turns.js'
@@ -62,6 +63,9 @@ export async function apply(ctx, config) {
   }, 'dsh-remote-codex: LLM adapter')
 
   registerServerApi(ctx, config)
+  ctx.inject(['workspaceFiles'], inner => {
+    inner.effect(() => installRemoteFiles(ctx, inner.workspaceFiles), 'remote-codex: workspace file preview')
+  })
   installConfiguredHostedDsh(ctx)
   registerCodexWorkspaceWriteBack(ctx, config)
   ctx.effect(() => () => { stopMappings(); stopServerRetirement(); closeTurnConnections(); closeAllApprovalBridges() }, 'dsh-remote-codex: approval bridges')
