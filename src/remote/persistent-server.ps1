@@ -2,11 +2,11 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $receipts = Join-Path $HOME '.dsh-remote-codex\app-servers'
-function Get-Servers {
+function Get-Servers($ports = ($first..$last)) {
     $script:free = $null
     $listeners = @(Get-NetTCPConnection -State Listen)
-    foreach ($port in $first..$last) {
-        $entry = @($listeners | Where-Object LocalPort -eq $port)
+    foreach ($port in $ports) {
+        $entry = $listeners.Where({ $_.LocalPort -eq $port })
         if (!$entry.Count) {
             if (!$script:free -and $port -ne $skip) { $script:free = $port }
             continue
@@ -74,7 +74,7 @@ if ($created.ReturnValue -ne 0) { throw "WMI returned $($created.ReturnValue)" }
 $deadline = (Get-Date).AddSeconds(20)
 do {
     Start-Sleep -Milliseconds 500
-    Get-Servers
+    Get-Servers $launchPort
     if ($ready) { exit 0 }
 } while ((Get-Date) -lt $deadline)
 throw 'Codex app-server did not start listening'

@@ -129,3 +129,31 @@ ls() { case "$2" in *123*) echo 'socket:[111]' ;; *) echo 'socket:[222]' ;; esac
   }
   assert.equal((await inspectServers({}, './codex', 0, run)).port,17891)
 })
+
+test('timed out launches recover only via a verified scan without a second launch', async () => {
+  for (const isWindows of [true, false]) {
+    const calls = []
+    const run = async (_, shell, {input, timeoutMs}) => {
+      const script = isWindows ? Buffer.from(input, 'base64').toString('utf16le') : input
+      calls.push(timeoutMs)
+      if (calls.length === 1) throw Object.assign(new Error('timeout'), {code:'TIMEOUT'})
+      assert.ok(script.includes(isWindows ? '$scanOnly=$true' : 'scanOnly=1'))
+      return {exitCode:0, stdout:old + fresh}
+    }
+    assert.equal((await inspectServers({isWindows}, 'codex', 0, run)).port, 17891)
+    assert.deepEqual(calls, [75000, 20000])
+    calls.length = 0
+    await assert.rejects(inspectServers({isWindows}, 'codex', 17891, run), /No verified/)
+    assert.equal(calls.length, 2)
+  }
+})
+
+test('a second timeout stops recovery and reports the failing phase', async () => {
+  let attempts = 0
+  const run = async () => {
+    attempts++
+    throw Object.assign(new Error('SSH timeout'), {code:'TIMEOUT'})
+  }
+  await assert.rejects(inspectServers({}, undefined, 0, run), {code:'TIMEOUT', message:/inspection timed out/})
+  assert.equal(attempts, 2)
+})

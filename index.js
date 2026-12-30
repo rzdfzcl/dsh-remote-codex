@@ -1,7 +1,7 @@
 // @local/dsh-remote-codex
 // Host plugin: standalone remote Codex mode for workspaces created by this
 // plugin's own server settings. No dsh-remote dependency. DSH's model,
-// reasoning effort and permission controls mirror remote Codex's own state.
+// reasoning effort mirror remote Codex. DSH controls session permissions.
 
 import {
   RemoteCodexAdapter,
@@ -16,7 +16,6 @@ import {
 import {
   pickLocalModel,
   restoreGlobalDefault,
-  syncDshPermissions,
 } from './src/server/dsh-sync.js'
 import { registerServerApi } from './src/server/server-api.js'
 import { stopMappings } from './src/projects/live-mapping.js'
@@ -93,7 +92,6 @@ export async function apply(ctx, config) {
     if (!catalog || catalog.models.length === 0) return
     const selection = remoteSelectionFor(agent?.model?.current?.(), catalog)
     if (selection) agent.model.select(selection)
-    syncDshPermissions(ctx, agent.session, catalog.permissions)
   }
 
   // Enter Remote Codex mode for a remote workspace session. Strict mode is

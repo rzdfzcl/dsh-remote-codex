@@ -1,7 +1,6 @@
 // @local/dsh-remote-codex/dsh-sync
 // Adapters between remote Codex's own state and DSH's session controls:
 //  - pick a non-Codex model for local workspaces / global default restoration
-//  - mirror remote Codex sandbox + approval policy into DSH's permission presets
 //  - read DSH's current permission preset so Codex receives the same knobs
 
 const REMOTE_CODEX_PROVIDER = 'remote-codex'
@@ -47,86 +46,26 @@ export async function restoreGlobalDefault(ctx) {
   }
 }
 
-function permissionService(ctx) {
-  return ctx.get?.('permissionPresets')
-}
-
-function availablePresetNames(service) {
-  try {
-    if (service && Array.isArray(service.names)) return service.names
-  } catch {}
-  try {
-    if (service && typeof service.catalog === 'function') {
-      return service.catalog().options.map((option) => option.value)
-    }
-  } catch {}
-  return []
-}
-
-function presetSpec(service, name) {
-  if (!service || typeof service.resolve !== 'function') return undefined
-  try { return service.resolve(name) } catch { return undefined }
-}
-
-/**
- * Mirror remote Codex's sandbox and approval policy into the DSH session. A
- * configured preset is selected when one matches exactly; otherwise the exact
- * knobs are written so DSH reports the custom combination rather than lying.
- */
-export function syncDshPermissions(ctx, session, remotePermissions) {
-  if (!session || !remotePermissions) return false
-  const sandbox = SANDBOX_MODES.includes(remotePermissions.sandbox) ? remotePermissions.sandbox : 'workspace-write'
-  const approval = remotePermissions.approval === 'never' ? 'never' : 'ask'
-  const service = permissionService(ctx)
-  const names = availablePresetNames(service)
-  let matching = ''
-  for (const name of names) {
-    const spec = presetSpec(service, name)
-    if (spec && spec.sandbox === sandbox && spec.approval === approval) {
-      matching = name
-      break
-    }
-  }
-  try {
-    if (matching && service && typeof service.set === 'function') {
-      const current = typeof service.current === 'function' ? service.current(session) : undefined
-      if (current === matching) return false
-      service.set(session, matching)
-      return true
-    }
-    if (typeof session.append === 'function') {
-      session.append('sandbox/mode', { mode: sandbox })
-      session.append('approval/policy', { policy: approval })
-      return true
-    }
-  } catch {
-    // Permission mirroring is best-effort and must not fail a model call.
-  }
-  return false
-}
-
-/**
- * Resolve the permission knobs Codex should run with. DSH's live preset is
- * authoritative once the user changes it; otherwise use remote Codex's own
- * configured values.
- */
+/** Read DSH's live session on every submission, including restored threads. */
 export function resolveCodexPermissions(ctx, sessionId, remotePermissions) {
   const fallback = {
     sandbox: SANDBOX_MODES.includes(remotePermissions?.sandbox) ? remotePermissions.sandbox : 'workspace-write',
     approval: remotePermissions?.approval || 'on-request',
   }
-  const sessions = ctx.get?.('sessions')
-  const session = sessionId && sessions && typeof sessions.get === 'function' ? sessions.get(sessionId) : undefined
-  const service = permissionService(ctx)
-  if (!session || !service || typeof service.current !== 'function') return fallback
-  let name
-  try { name = service.current(session) } catch { return fallback }
-  if (!name || name === 'custom' || name === 'auto') return fallback
-  const spec = presetSpec(service, name)
-  if (!spec || !SANDBOX_MODES.includes(spec.sandbox)) return fallback
-  return {
-    sandbox: spec.sandbox,
-    approval: spec.approval === 'never' ? 'never' : 'on-request',
-  }
+  if (!sessionId) return fallback
+  const session = ctx.get?.('agents')?.get?.(sessionId)?.session ?? ctx.get?.('sessions')?.get?.(sessionId)
+  if (!session) return fallback
+
+  const service = ctx.get?.('permissionPresets')
+  const state = ctx.get?.('sessionProjections')?.stateOf?.(session, 'permissions')
+  const name = service?.current?.(session) ?? state?.preset
+  // Auto relies on DSH reviewing each local tool call. Remote tools bypass that reviewer.
+  if (name === 'auto') return { sandbox: 'workspace-write', approval: 'on-request' }
+  const spec = name && name !== 'custom' ? service?.resolve?.(name) : undefined
+  if (!spec && !state && !name) return fallback
+  const sandbox = state?.sandbox ?? spec?.sandbox ?? ctx.get?.('shell')?.sandboxMode
+  const approval = state?.approval ?? spec?.approval ?? ctx.get?.('approval')?.config?.policy
+  if (!SANDBOX_MODES.includes(sandbox)) throw new Error('Cannot resolve DSH session sandbox.')
+  return { sandbox, approval: approval === 'never' ? 'never' : 'on-request' }
 }
 

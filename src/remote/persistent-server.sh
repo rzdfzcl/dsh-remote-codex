@@ -59,7 +59,7 @@ scan() {
   done
 }
 scan
-if [ "$probe" = 1 ] || [ "$ready" = 1 ]; then exit 0; fi
+if [ "$probe" = 1 ] || [ "$ready" = 1 ] || [ "$scanOnly" = 1 ]; then exit 0; fi
 [ -n "$free" ] || { echo DSH_FULL; exit 3; }
 export DSH_PERSISTENT_PORT="$free"
 if command -v setsid >/dev/null 2>&1; then
@@ -67,6 +67,9 @@ if command -v setsid >/dev/null 2>&1; then
 else
   nohup "$exe" app-server --listen "ws://127.0.0.1:$free" >/dev/null 2>&1 </dev/null &
 fi
+# The initial inventory is already on stdout. Poll only the new listener.
+first=$DSH_PERSISTENT_PORT
+last=$first
 i=0
 while [ "$i" -lt 30 ]; do
   sleep 0.5

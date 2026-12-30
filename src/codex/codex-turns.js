@@ -6,6 +6,11 @@ import { attachTurnApprovals } from './codex-approvals.js'
 const servers = new Map()
 const snapshots = new Map()
 const active = new Map()
+const sandboxTypes = {
+  'read-only': 'readOnly',
+  'workspace-write': 'workspaceWrite',
+  'danger-full-access': 'dangerFullAccess',
+}
 let generation = 0
 
 export const turnSnapshot = sessionId => snapshots.get(sessionId)
@@ -271,7 +276,13 @@ export async function* runAppTurn({
     signal?.addEventListener('abort', abort)
     if (totalMs) total = setTimeout(() => stop(new Error('Remote Codex total timeout.')), totalMs)
     const input = [{ type: 'text', text: prompt }, ...images.map(path => ({ type: 'localImage', path }))]
-    const { turn } = await connection.request('turn/start', { threadId, input, effort: effort || undefined })
+    // A loaded thread can retain its previous settings across thread/resume.
+    const type = sandboxTypes[permissions.sandbox]
+    const { turn } = await connection.request('turn/start', {
+      threadId, input, effort: effort || undefined,
+      ...(type && { sandboxPolicy: { type } }),
+      ...(permissions.approval && { approvalPolicy: permissions.approval }),
+    })
     if (!turn?.id) throw new Error('Missing remote turn id.')
     state.turnId = route.id = turn.id
     onStarted?.(threadId, route.id)

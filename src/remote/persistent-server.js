@@ -16,6 +16,22 @@ function powerShellPayload(script) {
 // The remote process can own offline Goals even with no TCP clients. Roll
 // forward beside it. Never infer quiescence from a snapshot or kill by PID.
 export async function inspectServers(target, command, skip = 0, run = runSshCollect, scanOnly = false) {
+  try {
+    return await inspectOnce(target, command, skip, run, scanOnly, 75000)
+  } catch (error) {
+    if (error.code !== 'TIMEOUT' || scanOnly) throw error
+    // The SSH channel may have expired after the detached process started.
+    // Recheck ownership and version on a fresh channel without launching again.
+    try {
+      return await inspectOnce(target, command, skip, run, true, 20000)
+    } catch (cause) {
+      throw Object.assign(new Error('Remote Codex server inspection timed out. Follow-up check: ' + cause.message,
+        { cause }), { code: 'TIMEOUT' })
+    }
+  }
+}
+
+async function inspectOnce(target, command, skip, run, scanOnly, timeoutMs) {
   const probe = !command
   const platform = target.isWindows ? 'ps1' : 'sh'
   const source = readFileSync(new URL('./persistent-server.' + platform, import.meta.url), 'utf8').replaceAll('\r', '')
@@ -30,9 +46,9 @@ export async function inspectServers(target, command, skip = 0, run = runSshColl
   } else {
     shell = 'sh -s'
     input = ['first=' + FIRST_PORT, 'last=' + LAST_PORT, 'skip=' + skip, 'probe=' + Number(probe),
-      'command=' + posixQuote(command || ''), source].join('\n') + '\n'
+      'scanOnly=' + Number(Boolean(scanOnly)), 'command=' + posixQuote(command || ''), source].join('\n') + '\n'
   }
-  const { stdout, stderr, exitCode } = await run(target, shell, { input, timeoutMs: 45000, maxOutputChars: 16000 })
+  const { stdout, stderr, exitCode } = await run(target, shell, { input, timeoutMs, maxOutputChars: 16000 })
   const full = exitCode === 3 && /^DSH_FULL$/m.test(stdout)
   if (exitCode !== 0 && !full) throw new Error(stderr?.trim() || 'Cannot inspect remote Codex servers.')
   const version = stdout.match(/^DSH_VERSION (\S+)$/m)?.[1]

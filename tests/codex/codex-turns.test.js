@@ -36,6 +36,20 @@ function fixture(t, start, extra = {}) {
   return { calls, run }
 }
 
+test('resuming a loaded thread applies the live DSH selection to each turn', async t => {
+  const permissions = { sandbox: 'danger-full-access', approval: 'never' }
+  const { run, calls } = fixture(t, ({ done }) => done(), { threadId: 'th', permissions })
+  await run()
+  permissions.sandbox = 'workspace-write'
+  permissions.approval = 'on-request'
+  await run()
+  const turns = calls.filter(c => c.method === 'turn/start')
+  assert.deepEqual(turns.map(c => [c.params.sandboxPolicy, c.params.approvalPolicy]), [
+    [{ type: 'dangerFullAccess' }, 'never'],
+    [{ type: 'workspaceWrite' }, 'on-request'],
+  ])
+})
+
 test('early notifications are scoped to the acknowledged turn and item snapshots reconcile', async t => {
   const { run, calls } = fixture(t, ({ send, done }) => {
     for (const other of [{ threadId: 'other' }, { turnId: 'old' }, {}]) {
@@ -48,6 +62,7 @@ test('early notifications are scoped to the acknowledged turn and item snapshots
   const events = await run()
   assert.deepEqual(calls.map(c => c.method), ['thread/start', 'turn/start', 'thread/unsubscribe'])
   assert.equal(calls[0].params.sandbox, 'read-only')
+  assert.deepEqual(calls[1].params.sandboxPolicy, { type: 'readOnly' })
   assert.equal(calls[1].params.input[1].path, '/tmp/x')
   assert.deepEqual(events.filter(e => e.item).map(e => e.item.text), ['ok', 'ok!'])
   assert.equal(events.at(-1).type, 'turn.completed')
