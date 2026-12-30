@@ -73,6 +73,8 @@ test('account row shows 5-hour and 7-day quota arcs on one ring', () => {
   assert.match(css, /transparent 144deg 147deg/)
   assert.match(css, /var\(--dsw-alias-label-caption\) 147deg 239\.40deg/)
   assert.match(css, /var\(--dsw-alias-border-l2\) 239\.40deg 357deg/)
+  assert.match(css, /radial-gradient\(circle at 50% 50%, var\(--dsw-alias-label-tertiary\) 0 10\.4px, transparent 10\.7px\)/)
+  assert.doesNotMatch(css, /radial-gradient\(circle at 50% 50%, var\(--dsw-alias-label-secondary\)/)
   assert.match(css, /mask: url\("data:image\/svg\+xml/)
   assert.match(css, /center \/ 36px 36px no-repeat/)
   assert.doesNotMatch(css, /state-error-primary/)

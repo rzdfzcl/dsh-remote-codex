@@ -77,6 +77,7 @@ window.__ModuleLoader__.load({
       if (!res.ok) {
         const error = new Error((data && (data.error || data.message)) || ('HTTP ' + res.status))
         error.code = data && data.code
+        error.status = res.status
         throw error
       }
       return data
@@ -1131,7 +1132,7 @@ window.__ModuleLoader__.load({
         + 'transparent ' + bottomEnd + 'deg 360deg)'
       const anyUsedUp = (primary != null && primary <= 0) || (secondary != null && secondary <= 0)
       const center = 'radial-gradient(circle at 50% 50%, '
-        + (anyUsedUp ? 'var(--dsw-alias-label-tertiary)' : 'var(--dsw-alias-label-secondary)')
+        + 'var(--dsw-alias-label-tertiary)'
         + ' 0 10.4px, transparent 10.7px), '
       const centerShape = anyUsedUp
         ? '<path fill="white" d="M7.4 4.6h1.2l-.15 4.1h-.9z"/><circle cx="8" cy="10.4" r="0.8" fill="white"/>'
@@ -2302,6 +2303,14 @@ window.__ModuleLoader__.load({
             } else if (remote.deliveryPending) timer = setTimeout(refresh,30000)
           } catch (err) {
             if (signal.aborted) return
+            // A host that has not loaded the task route yet is a version skew,
+            // not a session error; keep the dock empty until it is available.
+            if (err.status === 404 || err.status === 405) {
+              setState(null)
+              setUnknown(false)
+              timer = setTimeout(refresh, 8000)
+              return
+            }
             setUnknown(err.message || runtimeT('task.unknown'))
             timer = setTimeout(refresh, 8000)
           }
