@@ -40,6 +40,13 @@ test('remote home detection prefers Windows cmd and falls back to the POSIX shel
   assert.deepEqual(posixCommands, ['cmd /c echo %USERPROFILE%', 'echo $HOME'])
 })
 
+test('PowerShell can return a Windows home even when the cmd probe fails', async () => {
+  const home = await resolveRemoteHome({}, async (_, command) => command === 'echo $HOME'
+    ? {exitCode:0,stdout:'C:\\Users\\项目\r\n'}
+    : {exitCode:1,stdout:''})
+  assert.deepEqual(home,{path:'C:\\Users\\项目',isWindows:true})
+})
+
 test('remote home detection reports no home when both shells fail', async () => {
   const result = await resolveRemoteHome({ host: 'unreachable.example' }, async () => ({
     exitCode: 255,

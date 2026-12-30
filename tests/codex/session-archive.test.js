@@ -1,0 +1,76 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { mappedRemoteThread, registerSessionArchive, rememberRemoteTurn } from '../../src/codex/codex-sessions.js'
+import { sharedThreadStore } from '../../src/codex/codex-threads.js'
+import { serverWorkspaceDir, writeWorkspaceMeta } from '../../src/server/server-config.js'
+
+test('DSH archive mirrors only the bound remote thread', async t => {
+  const old = process.env.DSH_HOME
+  const home = process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'archive-'))
+  t.after(() => {
+    if (old === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = old
+    rmSync(home, { recursive: true, force: true })
+  })
+  const server = { id: 's', host: 'host', dirName: 'one' }
+  const cwd = join(serverWorkspaceDir(server), 'app')
+  writeWorkspaceMeta(cwd, server, { path: '/app' })
+  const warnings = [], calls = []
+  let archive, closed = 0, remoteCwd = '/app', offline = false
+  const ctx = {
+    fiber: { entry: { options: { config: { servers: [server] } } } },
+    get: name => name === 'sessionPersistence' ? { stat: async () => ({ header: { cwd } }) } : undefined,
+    on(name, handler) {
+      assert.equal(name, 'workspace/session-archived')
+      archive = handler
+    },
+    logger: { warn: message => warnings.push(message) },
+  }
+  registerSessionArchive(ctx, async (target, id) => {
+    assert.equal(target.serverId, 's')
+    return {
+      async request(method, params) {
+        calls.push([method, params])
+        if (method === 'thread/read') return { thread: { id, cwd: remoteCwd } }
+        if (offline) throw new Error('disconnected')
+      },
+      close() { closed++ },
+    }
+  })
+  await archive({ sessionId: 'local' })
+  assert.deepEqual(warnings, [])
+  assert.deepEqual(calls, [])
+
+  const target = { serverId: 's', remotePath: '/app' }
+  await rememberRemoteTurn('saved', target, 'remote')
+  await archive({ sessionId: 'saved' })
+  assert.deepEqual(calls, [
+    ['thread/read', { threadId: 'remote', includeTurns: false }],
+    ['thread/archive', { threadId: 'remote' }],
+  ])
+  assert.equal(closed, 1)
+  assert.equal(mappedRemoteThread('saved').threadId, 'remote')
+  assert.deepEqual(warnings, [])
+
+  await rememberRemoteTurn('moved', { ...target, serverId: 'other' }, 'remote')
+  await archive({ sessionId: 'moved' })
+  sharedThreadStore().set('saved', 'replacement')
+  await archive({ sessionId: 'saved' })
+  assert.equal(calls.length, 2)
+  assert.equal(warnings.length, 2)
+
+  sharedThreadStore().set('managed', 'task')
+  remoteCwd = '/other'
+  await archive({ sessionId: 'managed' })
+  assert.equal(calls.length, 3)
+  assert.equal(closed, 2)
+  remoteCwd = '/app'
+  offline = true
+  await archive({ sessionId: 'managed' })
+  assert.deepEqual(calls.at(-1), ['thread/archive', { threadId: 'task' }])
+  assert.match(warnings.at(-1), /managed.*disconnected/)
+  assert.equal(closed, 3)
+})

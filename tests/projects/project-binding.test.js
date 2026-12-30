@@ -191,6 +191,9 @@ test('native directory probes use the remote home and handle spaces, Unicode and
   }
   const {folders}=await listWorkspaceFolders(ctx,{serverId:server.id},run)
   assert.deepEqual(folders,[path])
+  const returned=await listWorkspaceFolders(ctx,{serverId:server.id,parent:root},run)
+  assert.equal(returned.path,root)
+  assert.deepEqual(returned.folders,[path])
   const input={serverId:server.id,parent:path,name:"New 项目"}
   for (const name of ['..','a/b','a\\b','.dsh-map-private','']) {
     await assert.rejects(createWorkspaceFolder(ctx,{...input,name},run),/Invalid folder|mapped workspace/)

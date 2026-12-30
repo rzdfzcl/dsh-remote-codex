@@ -329,6 +329,9 @@ window.__ModuleLoader__.load({
       'dialog.offline': '未挂载，下次发送消息时重连',
       'dialog.remote': '远程',
       'dialog.browse': '选择远程文件夹',
+      'dialog.loadingFolders': '正在读取远程文件夹…',
+      'dialog.emptyFolders': '此目录下没有可选的子文件夹。',
+      'dialog.retry': '重试',
       'dialog.openFolder': '打开',
       'dialog.newFolder': '新建文件夹',
       'dialog.folderName': '文件夹名称',
@@ -582,6 +585,9 @@ window.__ModuleLoader__.load({
       'dialog.offline': 'Offline. Reconnects on the next message',
       'dialog.remote': 'Remote',
       'dialog.browse': 'Choose remote folder',
+      'dialog.loadingFolders': 'Loading remote folders…',
+      'dialog.emptyFolders': 'No selectable subfolders here.',
+      'dialog.retry': 'Retry',
       'dialog.openFolder': 'Open',
       'dialog.newFolder': 'New folder',
       'dialog.folderName': 'Folder name',
@@ -1824,6 +1830,7 @@ window.__ModuleLoader__.load({
       const [manual, setManual] = React.useState('')
       const [remotePath, setRemotePath] = React.useState('')
       const [browsing, setBrowsing] = React.useState(false)
+      const listing = React.useRef(null)
       const [browsePath, setBrowsePath] = React.useState('')
       const [current, setCurrent] = React.useState('')
       const [name, setName] = React.useState(null)
@@ -1875,9 +1882,18 @@ window.__ModuleLoader__.load({
         return ()=>{active=false}
       },[server,local])
       if (!server) return null
-      const close = () => { if (!locked) setServer(null) }
+      const close = () => { if (!locked && !browsing) setServer(null) }
+      const cancelBrowse = () => {
+        if (busy) return
+        listing.current?.abort()
+        setPicking(false)
+        setBrowsing(false)
+        setError('')
+      }
       const browse = async parent => {
         if (locked || typeof parent !== 'string') return
+        const request = new AbortController()
+        listing.current = request
         setPicking(true)
         setError('')
         setBrowsing(true)
@@ -1886,14 +1902,19 @@ window.__ModuleLoader__.load({
         setCurrent('')
         setFolders([])
         try {
-          const data = await api('POST', WORKSPACE_FOLDERS_PATH, {serverId:server.id,parent})
-          setFolders(data.folders || [])
+          const data = await api('POST', WORKSPACE_FOLDERS_PATH, {serverId:server.id,parent}, request.signal)
+          if (request.signal.aborted) return
+          if (!Array.isArray(data.folders)) throw new Error(data.error || 'Invalid folder response')
+          setFolders(data.folders)
           const nextPath=typeof data.path==='string'?data.path:parent
           setCurrent(nextPath)
           setBrowsePath(nextPath)
           setRemoteRoot(typeof data.root==='string'?data.root:(remoteRoot||nextPath))
-        } catch { setError(t('dialog.listFailed')) }
-        finally { setPicking(false) }
+        } catch (e) {
+          if (!request.signal.aborted) setError(t('dialog.listFailed')+' '+firstLine(e.message))
+        } finally {
+          if (!request.signal.aborted) setPicking(false)
+        }
       }
       const createFolder = async () => {
         if (locked || !current || current!==browsePath.trim() || !name?.trim()) return
@@ -1949,7 +1970,7 @@ window.__ModuleLoader__.load({
         }
         finally { setPicking(false) }
       }
-      const title = t(browsing?'dialog.browse':'dialog.addTitle')
+      const title = t('dialog.addTitle')
       const items = ['local','remote'].map(value => ({
         value, label:t('dialog.'+value), id:'rc-tab-'+value, panelId:'rc-panel-'+value,
       }))
@@ -2026,21 +2047,24 @@ window.__ModuleLoader__.load({
       const root = remoteRoot || ''
       const parent = current.replace(/[\\/][^\\/]+$/, '')
       const candidate = browsePath.trim()
-      const content = h('div',{style:{...A.stack,gap:14}},
-        h('style',{'data-remote-codex-workspace-dialog':true},WORKSPACE_DIALOG_CSS),
-        browsing ? h('div',{style:A.stack},
+      const picker = browsing && h('div',{style:A.stack},
           h('div',{style:D.row},
             input(t('dialog.remotePath'),browsePath,value=>{setBrowsePath(value);setName(null)},()=>browse(candidate),'rc-workspace-path-input'),
-            button(t('dialog.openFolder'),()=>browse(candidate),false,locked||!candidate)),
+            button(t(error&&!current?'dialog.retry':'dialog.openFolder'),()=>browse(candidate),false,locked)),
           h('div',{style:D.row},
-            button(t('dialog.up'),()=>browse(parent.length<=root.length?root:parent),false,locked||!current||current===root),
+            button(t('dialog.up'),()=>browse(parent.length<=root.length?root:parent),false,locked||(current?current===root:!candidate)),
             button(t('dialog.newFolder'),()=>setName(name===null?'':null),false,locked||!current||candidate!==current)),
           name!==null && h('div',{style:D.row},
             input(t('dialog.folderName'),name,setName,createFolder),
             button(t('dialog.createFolder'),createFolder,true,locked||!name.trim()||candidate!==current)),
-          h('div',{style:{...A.stack,maxHeight:260,overflowY:'auto'}},
-            folders.map(folder=>h('div',{key:folder},button(basenameAny(folder),()=>browse(folder))))))
-        : h('div',{style:A.stack},tabs,
+          h('div',{style:{...A.stack,minHeight:140,maxHeight:260,overflowY:'auto'}},
+            picking && h('p',{role:'status',style:D.hint},t('dialog.loadingFolders')),
+            current && !folders.length && h('p',{role:'status',style:D.hint},t('dialog.emptyFolders')),
+            folders.map(folder=>h('div',{key:folder},button(basenameAny(folder),()=>browse(folder))))),
+          error && h('p',{role:'alert',style:D.error},error))
+      const content = h('div',{style:{...A.stack,gap:14}},
+        h('style',{'data-remote-codex-workspace-dialog':true},WORKSPACE_DIALOG_CSS),
+        h('div',{style:A.stack},tabs,
           h('div',{role:'tabpanel',id:'rc-panel-'+location,'aria-labelledby':'rc-tab-'+location,style:{...A.stack,gap:14}},
             local
               ? h('div',{className:'rc-workspace-path-group'},
@@ -2056,8 +2080,8 @@ window.__ModuleLoader__.load({
                 ),
             h('div',{className:'rc-workspace-folder'},
               h('button',{type:'button',className:'rc-workspace-choose',disabled:locked,onClick:choose},
-                !picking && h('span',{'aria-hidden':true},'+'),
-                h('span',null,t(picking?'dialog.picking':'dialog.chooseFolder')))),
+                (!local || !picking) && h('span',{'aria-hidden':true},'+'),
+                h('span',null,t(local&&picking?'dialog.picking':'dialog.chooseFolder')))),
             local && effective && h('p',{style:D.hint},t('dialog.accessHint.'+effective)),
             local && effective && h('p',{style:D.warning},t('dialog.mapHint')),
             local && mappings.map(item=>{
@@ -2075,16 +2099,7 @@ window.__ModuleLoader__.load({
                 }))
             }),
           )),
-        error && h('p',{role:'alert',style:D.error},error))
-      const cancel = () => {
-        if (locked) return
-        if (browsing) {
-          setBrowsing(false)
-          setError('')
-          return
-        }
-        close()
-      }
+        !browsing && error && h('p',{role:'alert',style:D.error},error))
       const selectFolder = () => {
         const selected = browsePath.trim()
         if (locked || !browsing || !selected || selected===root || name!==null) return
@@ -2092,17 +2107,22 @@ window.__ModuleLoader__.load({
         setBrowsing(false)
         setError('')
       }
-      const footer = h('div',{style:D.footer},button(t('dialog.cancel'),cancel),
-        browsing
-          ? button(t('dialog.selectFolder'),selectFolder,true,locked||!candidate||candidate===root||name!==null)
-          : button(t(busy?'dialog.adding':'dialog.add'),add,true,locked||!target))
-      if (Modal) return h(Modal,{open:true,title,closeLabel:t('dialog.close'),onClose:close,
-        className:'rc-workspace-dialog',contentClassName:'rc-workspace-dialog-content',footer},content)
-      return h('div',{style:D.overlay,onMouseDown:e=>{if(e.target===e.currentTarget)close()}},
-        h('div',{role:'dialog','aria-modal':true,'aria-label':title,className:'rc-workspace-dialog',style:D.panel,onKeyDown:e=>{if(e.key==='Escape')close()}},
-          h('div',{style:D.header},h('h2',{style:D.title},title),
-            h('button',{type:'button','aria-label':t('dialog.close'),style:D.close,onClick:close},'×')),
-          content,footer))
+      const footer = h('div',{style:D.footer},button(t('dialog.cancel'),close),
+        button(t(busy?'dialog.adding':'dialog.add'),add,true,locked||!target||browsing))
+      const pickerFooter = browsing && h('div',{style:D.footer},
+        button(t('dialog.cancel'),cancelBrowse,false,busy),
+        button(t('dialog.selectFolder'),selectFolder,true,locked||!candidate||candidate===root||name!==null))
+      const modal = (title,content,footer,close) => {
+        if (Modal) return h(Modal,{open:true,title,closeLabel:t('dialog.close'),onClose:close,
+          className:'rc-workspace-dialog',contentClassName:'rc-workspace-dialog-content',footer},content)
+        return h('div',{style:D.overlay,onMouseDown:e=>{if(e.target===e.currentTarget)close()}},
+          h('div',{role:'dialog','aria-modal':true,'aria-label':title,className:'rc-workspace-dialog',style:D.panel,onKeyDown:e=>{if(e.key==='Escape')close()}},
+            h('div',{style:D.header},h('h2',{style:D.title},title),
+              h('button',{type:'button','aria-label':t('dialog.close'),style:D.close,onClick:close},'×')),
+            content,footer))
+      }
+      return h(React.Fragment,null,modal(title,content,footer,close),
+        browsing && modal(t('dialog.browse'),picker,pickerFooter,cancelBrowse))
     }
 
     function remoteGoalSnapshot(goal, sessionId) {

@@ -82,6 +82,10 @@ export async function resolveRemoteHome(target, run = runSshCollect) {
       const posixPath = firstAbsolutePath(posix?.stdout, false)
       if (posix?.exitCode === 0 && posixPath) {
         value = { path: posixPath.length > 1 ? posixPath.replace(/\/+$/, '') : '/', isWindows: false }
+      } else if (posix?.exitCode === 0) {
+        // PowerShell also expands $HOME when cmd.exe is unavailable.
+        const path = firstAbsolutePath(posix.stdout, true)
+        if (path) value = { path, isWindows: true }
       }
     }
   } catch {

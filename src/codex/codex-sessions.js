@@ -1589,6 +1589,43 @@ export function mappedRemoteThread(sessionId) {
   return entry?.serverId && entry.threadId ? entry : undefined
 }
 
+// DSH emits this after committing each archive, including bulk operations.
+// Keep the mapping so a later refresh cannot import a duplicate session.
+export function registerSessionArchive(ctx, connect = openThreadConnection) {
+  return ctx.on('workspace/session-archived', async ({ sessionId }) => {
+    try {
+      const threads = sharedThreadStore()
+      const entry = mappedRemoteThread(sessionId)
+      // Managed tasks can have a thread before their first reply is synced.
+      const threadId = entry?.threadId || threads.get(sessionId)
+      if (!threadId) return
+      const sessionCwd = resolveSessionCwd(ctx, sessionId)
+        || (await sessionSnapshot(ctx, sessionId))?.header?.cwd
+      if (!sessionCwd) throw new Error('Session workspace unavailable.')
+      const target = await resolveRemoteTarget(ctx, { sessionCwd })
+      const cwd = sessionProjectDirectory(sessionId, target, entry, threads.get(sessionId))
+      if (!cwd) throw new Error('Remote project unavailable.')
+      const connection = await connect(target, threadId)
+      try {
+        const { thread } = await connection.request('thread/read', { threadId, includeTurns: false })
+        if (thread?.id !== threadId || !thread.cwd) throw new Error('Remote thread unavailable.')
+        assertProjectDirectory(cwd, thread.cwd)
+        const current = mappedRemoteThread(sessionId)
+        if ((threads.get(sessionId) || current?.threadId) !== threadId ||
+            (current && (current.threadId !== threadId || current.serverId !== target.serverId))) {
+          throw new Error('Remote session binding changed.')
+        }
+        await connection.request('thread/archive', { threadId })
+        releaseGoalBridge(sessionId, threadId)
+      } finally {
+        await connection.close()
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`remote-codex: failed to archive remote thread for session ${sessionId}: ${error?.message || error}`)
+    }
+  })
+}
+
 /**
  * Apply an explicit user Goal action to the remote Codex thread mapped to one
  * imported DSH Session. The remote app-server owns execution; this function

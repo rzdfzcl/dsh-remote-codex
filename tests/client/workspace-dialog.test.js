@@ -13,6 +13,8 @@ function harness(overrides = {}) {
   const mappingRows=[]
   let cursor=0, open, picks=0
   const React={
+    Fragment:'Fragment',
+    useRef(initial){return this.useState(()=>({current:initial}))[0]},
     useState(initial){
       const i=cursor++
       if(i>=state.length)state.push(typeof initial==='function'?initial():initial)
@@ -40,6 +42,7 @@ function harness(overrides = {}) {
       return {workspaceId:'mapped',name:'App'}
     }
     if(url==='folders'){
+      if(overrides.list)return overrides.list(body)
       const parent=body.parent||'/server'
       return {folders:parent==='/server'?['/server/App']:[],path:parent,root:'/server'}
     }
@@ -54,7 +57,8 @@ function harness(overrides = {}) {
     ${dialog}
     return WorkspaceDialog
   `)(React,window,h,primitives,runtimeCtx,api,css)
-  const render=()=>{cursor=0;effects.length=0;return renderDialog({t:key=>key})}
+  const dialogs=()=>{cursor=0;effects.length=0;return renderDialog({t:key=>key})?.children || []}
+  const render=()=>dialogs().at(-1)
   const find=(node,type)=>node?.type===type?node:node?.children?.map(child=>find(child,type)).find(Boolean)
   const findWhere=(node,predicate)=>!node?undefined:predicate(node)?node:node.children?.map(child=>findWhere(child,predicate)).find(Boolean)
   const findByClass=(node,name)=>findWhere(node,item=>item.props?.className?.split?.(' ').includes(name))
@@ -83,7 +87,7 @@ function harness(overrides = {}) {
   }
   const flush=()=>new Promise(resolve=>setTimeout(resolve,0))
   return {
-    state,effects,calls,sessions,events,mappingRows,runtimeCtx,render,find,findWhere,findByClass,buttonByLabel,
+    state,effects,calls,sessions,events,mappingRows,runtimeCtx,render,dialogs,find,findWhere,findByClass,buttonByLabel,
     modalFooter,permMenu,permTrigger,permValue,request,openDialog,choose,add,click,flush,get picks(){return picks},
   }
 }
@@ -197,6 +201,29 @@ test('workspace dialog shows the path field with a permission dropdown, centers 
   await h.add()
   assert.deepEqual(h.calls.at(-1),['create',{location:'remote',serverId:'s',path:'/server/App/Nested'}])
   assert.equal(h.events.at(-1).type,'remote-codex-workspaces-changed')
+})
+
+test('remote chooser opens over the form, retries and ignores late results after close',async()=>{
+  let finish, attempt=0
+  const h=harness({list:async()=>{
+    if(++attempt===1)return new Promise(resolve=>{finish=resolve})
+    if(attempt===2)throw new Error('offline')
+    return {root:'/server',path:'/server/App',folders:[]}
+  }})
+  h.find(h.openDialog(),'Tabs').props.onChange('remote')
+  h.find(h.render(),'Input').props.onChange({target:{value:'/server/App'}})
+  const pending=h.choose()
+  assert.deepEqual(h.dialogs().map(dialog=>dialog.props.title),['dialog.addTitle','dialog.browse'])
+  assert.ok(h.findWhere(h.render(),node=>node.children?.includes('dialog.loadingFolders')))
+  h.render().props.onClose()
+  assert.equal(h.dialogs().length,1)
+  assert.equal(h.find(h.render(),'Input').props.value,'/server/App')
+  await h.choose()
+  await h.click('dialog.retry')
+  finish({root:'/server',path:'/server',folders:['/server/Old']})
+  await pending
+  assert.ok(h.findWhere(h.render(),node=>node.children?.includes('dialog.emptyFolders')))
+  assert.equal(h.find(h.render(),'Input').props.value,'/server/App')
 })
 
 test('permission dropdown multi-selects levels, shows the effective level, and sends selected permissions',async()=>{

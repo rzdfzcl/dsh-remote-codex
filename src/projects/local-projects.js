@@ -287,9 +287,9 @@ export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
   const target = await remoteTargetForServer(ctx, server, undefined, run)
   const fallback = target.remotePath
   const requested = typeof input?.parent === 'string' ? input.parent.trim() : ''
-  const root = requested ? validateRemoteProjectPath(server, requested) : fallback
+  const root = requested && requested !== fallback ? validateRemoteProjectPath(server, requested) : fallback
   if (!root) throw Object.assign(new Error('remote home directory is unavailable'), { code: 'REMOTE_HOME_REQUIRED' })
-  if (root !== fallback && !(await remotePathState(target, root, '', run)).exists) {
+  if (root !== fallback && !(await remotePathState(target, root, server.remotePath, run)).exists) {
     throw new Error('Remote folder does not exist.')
   }
   const script = target.isWindows
@@ -299,7 +299,15 @@ export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
         `$root=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(root).toString('base64')}'))`,
         'Get-ChildItem -LiteralPath $root -Directory -Force | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Select-Object -First 500 -ExpandProperty Name',
       ].join('\n'))
-    : posixShell(`cd ${posixQuote(root)} || exit 1; find . -mindepth 1 -maxdepth 1 -type d -print0 | head -z -n 500`)
+    : 'sh -c ' + posixQuote(`cd ${posixQuote(root)} && [ -r . ] || exit 1
+      count=0
+      for dir in ./* ./.[!.]* ./..?*; do
+        [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+        printf '%s\\0' "$dir"
+        count=$((count + 1))
+        if [ "$count" -ge 500 ]; then break; fi
+      done
+      exit 0`)
   const result = await run(target, script, { timeoutMs: CHECK_TIMEOUT_MS })
   if (result.exitCode !== 0) throw new Error('Cannot list remote folders.')
   const folders = []
@@ -326,7 +334,7 @@ export async function createWorkspaceFolder(ctx, input, run = runSshCollect) {
     throw new Error('Invalid folder name.')
   }
   const requested = typeof input.parent === 'string' ? input.parent.trim() : ''
-  const parent = requested ? validateRemoteProjectPath(server, requested) : fallback
+  const parent = requested && requested !== fallback ? validateRemoteProjectPath(server, requested) : fallback
   const path = validateRemoteProjectPath(server, trimTrailing(parent) + (target.isWindows ? '\\' : '/') + name)
   const decode = value => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value).toString('base64')}'))`
   const bounded = typeof server.remotePath === 'string' && server.remotePath.trim().length > 0

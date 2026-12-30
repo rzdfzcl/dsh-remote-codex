@@ -31,6 +31,7 @@ import {
   syncCodexWorkspaces,
 } from './src/server/server-config.js'
 import { registerScheduleAutomation } from './src/schedule/automation.js'
+import { registerSessionArchive } from './src/codex/codex-sessions.js'
 
 export const inject = ['llm']
 
@@ -64,6 +65,7 @@ export async function apply(ctx, config) {
 
   registerServerApi(ctx, config)
   registerTurnInbox(ctx)
+  registerSessionArchive(ctx)
   ctx.inject(['workspaceFiles'], inner => {
     inner.effect(() => installRemoteFiles(ctx, inner.workspaceFiles), 'remote-codex: workspace file preview')
   })
