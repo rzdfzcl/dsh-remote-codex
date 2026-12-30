@@ -97,7 +97,6 @@ window.__ModuleLoader__.load({
     }
 
     const zh = {
-      'task.toggle': '隔离任务',
       'task.managed': '远端托管（仅文本）',
       'task.offline': '托管服务离线，任务记录已保留',
       'task.queued': '远端排队中',
@@ -351,7 +350,6 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
-      'task.toggle': 'Isolated task',
       'task.managed': 'Managed remotely (text only)',
       'task.offline': 'Worker offline. Task record retained.',
       'task.queued': 'Queued remotely',
@@ -2477,11 +2475,11 @@ window.__ModuleLoader__.load({
         return () => { controller.abort(); clearTimeout(timer) }
       }, [path, revision, saving, receiptRevision])
 
-      async function toggle(event, managed = false) {
+      async function toggleManaged(event) {
         const enabled = event.target.checked
         setSaving(true)
         setError('')
-        try { setState(await api('POST', path, { enabled, managed })) }
+        try { setState(await api('POST', path, { enabled, managed: enabled })) }
         catch (err) { setError(err.message) }
         finally { setSaving(false) }
       }
@@ -2490,7 +2488,7 @@ window.__ModuleLoader__.load({
         try { setReview(await api('GET', path + '&changes=1')) }
         catch (err) { setReview({ error: err.message }) }
       }
-      if (!state?.available && !state?.canManage) return error || unknown ? h('span', { role: 'alert' }, error || unknown) : null
+      if (!state?.canManage && (!state?.available || !task)) return error || unknown ? h('span', { role: 'alert' }, error || unknown) : null
       const t = runtimeT
       const remote = task?.remote
       const job = remote?.job
@@ -2526,13 +2524,11 @@ window.__ModuleLoader__.load({
       }, t('task.' + label))
       return h('section', { style: { fontSize: 12, minWidth: 0, width: '100%', padding: '4px 0' } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          task?.base ? h('code', { title: task.branch }, task.branch.slice(0, 17) + '…')
-            : state.available && h('label', { title: t('task.hint') },
+          task?.base && h('code', { title: task.branch }, task.branch.slice(0, 17) + '…'),
+          state.available && !task?.base && (task ? task.managed : state.canManage) &&
+            h('label', { title: t('task.hint') },
               h('input', { type: 'checkbox', checked: Boolean(task), disabled: saving || task?.active,
-                onChange: toggle }), ' ', t(task?.managed ? 'task.managed' : 'task.toggle')),
-          state.available && state.canManage && !task && h('label', { title:t('task.hint') },
-            h('input', { type:'checkbox', checked:false, disabled:saving,
-              onChange:event => toggle(event,true) }), ' ', t('task.managed')),
+                onChange: toggleManaged }), ' ', t('task.managed')),
           task && h('span', { role: 'status', title: unknown || undefined }, status),
           !unknown && remote && (remote.more || remote.sync === 'deferred' || remote.sync === 'unavailable' ||
             (remote.sync === 'synced' && job.phase === 'completed')) &&

@@ -125,9 +125,9 @@ If a local folder and a remote directory are Git repository roots that point at 
 
 ### Isolated tasks
 
-1. Open a new session in a remote project and select **Isolated task** (隔离任务) before sending the first message. Wait for the checkbox to reflect the saved choice. Existing threads keep their original working directory.
+1. Open an existing isolated session. Its working directory stays the same. The message composer no longer offers a checkbox to start an isolated task.
 2. Send a message. The remote directory must be a Git repository root with a commit and a writable parent directory. The plugin creates a sibling worktree named `dsh-task-<id>` on branch `dsh/task-<id>` from the remote HEAD when the request leaves the queue. Uncommitted edits, ignored files and local dependencies from the source checkout stay there.
-3. Continue in the same session to reuse its branch. Open another isolated session for an independent solution. The plugin checks the branch before each new execution and stops if a previously verified worktree disappears.
+3. Continue in the same session to reuse its branch. The plugin checks the branch before each new execution and stops if a previously verified worktree disappears.
 4. Choose **Review changes** (查看变更) to see the branch, path and base commit. The three views show uncommitted edits, changes already committed on the branch, and the combined difference from the base. **Refresh** takes a new snapshot. Diff and preview sections show up to 100,000 characters. Project Git sync still targets the original checkout.
 
 Worktrees share the server account and Git repository. They provide separate checkouts without a security boundary. Session bindings persist under `$DSH_HOME/remote-codex/tasks` (default `~/.dsh/remote-codex/tasks`). The local plugin process queues isolated requests per server, with two concurrent slots by default. Set `DSH_REMOTE_CODEX_TASK_LIMIT` to a positive integer before starting DSH to change this. Queue positions and completion indicators are in memory. Closing DSH can lose queued requests. After a disconnect, check the remote thread before resubmitting.
