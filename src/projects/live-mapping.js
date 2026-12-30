@@ -1,0 +1,210 @@
+import { spawn } from 'node:child_process'
+import { randomUUID, createHash } from 'node:crypto'
+import { homedir, tmpdir } from 'node:os'
+import { join, dirname, resolve, win32, posix } from 'node:path'
+import { mkdirSync, readFileSync, readdirSync, realpathSync, lstatSync, writeFileSync, unlinkSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createSshAuth, sshArguments, runSshCollect, posixQuote } from '../remote/remote-ssh.js'
+import { serveMappedFiles } from './mapped-sftp.js'
+import { projectPathKey } from './project-path.js'
+
+const active=new Map()
+const pending=new Set()
+const home=()=>resolve(process.env.DSH_HOME || join(homedir(),'.dsh'))
+const key=path=>projectPathKey(resolve(path))
+const file=root=>join(home(),'remote-codex','mappings',createHash('sha256').update(key(root)).digest('hex')+'.json')
+const endpoint=s=>JSON.stringify([s.host,s.port||22,s.username||'',s.remotePath])
+const ps=script=>'powershell -NoProfile -NonInteractive -EncodedCommand '+Buffer.from(script,'utf16le').toString('base64')
+const psPath=p=>"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+Buffer.from(p).toString('base64')+"'))"
+
+export function readMapping(root){
+  if(!root)return
+  try {
+    const m=JSON.parse(readFileSync(file(root),'utf8'))
+    if(key(root)!==key(m.root)||!m.id||!m.serverId||!m.remotePath)throw new Error('Invalid workspace mapping.')
+    return m
+  }catch(e){if(e.code!=='ENOENT')throw e}
+}
+
+// Grants are independent of sidebar visibility. An archived or deleted
+// workspace must not leave the owner without a way to revoke access.
+export function listMappings(){
+  const directory=dirname(file(home()))
+  let entries
+  try{entries=readdirSync(directory)}catch(e){if(e.code==='ENOENT')return [];throw e}
+  const result=[]
+  for(const name of entries){
+    if(!/^[a-f0-9]{64}\.json$/.test(name))continue
+    const path=join(directory,name)
+    const m=JSON.parse(readFileSync(path,'utf8'))
+    if(m.root && file(m.root)===path && m.id)result.push(m)
+  }
+  return result
+}
+
+function folderId(root){
+  const s=lstatSync(root,{bigint:true})
+  if(!s.isDirectory()||key(realpathSync(root))!==key(root))throw new Error('Mapped folder unavailable.')
+  return String(s.dev)+':'+s.ino
+}
+
+export function mappingCommands(m,windows){
+  const path=windows?win32:posix
+  const mount=path.dirname(m.remotePath)
+  const proof=path.join(mount,'proof')
+  if(windows){
+    // Use native inherited handles. PowerShell pipelines transcode binary SFTP.
+    if(!/^[a-z]:\\/i.test(mount))throw new Error('SSHFS-Win requires an absolute drive path.')
+    const cygwin='/cygdrive/'+mount[0].toLowerCase()+mount.slice(2).replaceAll('\\','/')
+    return {
+      start:ps([
+        "$ErrorActionPreference='Stop'",
+        "$ProgressPreference='SilentlyContinue'",
+        '$mount='+psPath(mount),
+        '$cygwin='+psPath(cygwin),
+        "$exe=Join-Path $env:ProgramFiles 'SSHFS-Win\\bin\\sshfs.exe'",
+        'if (!(Test-Path -LiteralPath $exe)) { throw "Install WinFsp and SSHFS-Win" }',
+        'if (Test-Path -LiteralPath $mount) { throw "Mount path already occupied" }',
+        '$info=New-Object Diagnostics.ProcessStartInfo',
+        '$info.FileName=$exe',
+        '$info.UseShellExecute=$false',
+        '$info.Arguments=\' -f -o slave,cache=no,sshfs_sync localhost:/ "\'+$cygwin+\'"\'',
+        '$child=[Diagnostics.Process]::Start($info)',
+        '$child.WaitForExit();exit $child.ExitCode',
+      ].join('\n')),
+      probe:ps("$ErrorActionPreference='Stop';$p="+psPath(proof)+";[IO.File]::ReadAllText($p)"),
+    }
+  }
+  return {
+    start:`set -eu
+command -v sshfs >/dev/null || { echo "Install sshfs and FUSE on the server" >&2; exit 1; }
+p=${posixQuote(mount)}
+umask 077
+if [ ! -e "$p" ]; then mkdir -m 700 -- "$p"; fi
+[ ! -L "$p" ] && [ -d "$p" ] && [ "$(stat -c %u "$p")" = "$(id -u)" ] || exit 1
+exec sshfs -f -o slave,auto_unmount,dir_cache=no,direct_io,sshfs_sync,attr_timeout=0,entry_timeout=0,negative_timeout=0 localhost:/ "$p"`,
+    probe:`cat -- ${posixQuote(proof)}`,
+  }
+}
+
+async function startTransport(target,m,signal,proof,authorized){
+  const commands=mappingCommands(m,target.isWindows)
+  const auth=await createSshAuth(target)
+  try{
+    signal.throwIfAborted()
+    const child=spawn(target.sshBinary||'ssh',['-T','-o','ServerAliveInterval=10','-o','ServerAliveCountMax=3',
+      ...sshArguments(target,commands.start)],{env:auth.env,windowsHide:true,stdio:'pipe'})
+    let detail=''
+    child.stderr.on('data',b=>{detail=(detail+b).slice(-500)})
+    const close=()=>{child.stdin.destroy();child.stdout.destroy();child.kill();void auth.cleanup()}
+    signal.addEventListener('abort',close,{once:true})
+    const done=new Promise(resolve=>{
+      child.once('error',e=>resolve(e))
+      child.once('close',()=>resolve(new Error('SSHFS disconnected. '+detail.trim())))
+      child.stdin.on('error',resolve)
+      serveMappedFiles(child.stdout,child.stdin,{...m,proof,signal,authorized}).catch(resolve)
+    })
+    return {done,probe:async()=>{
+      const r=await runSshCollect(target,commands.probe,{signal,timeoutMs:6000})
+      return r.exitCode===0 && r.stdout.trim()===proof
+    }}
+  }catch(e){await auth.cleanup();throw e}
+}
+
+function stop(state,error=new Error('Local mapping disconnected.')){
+  if(active.get(state.id)===state)active.delete(state.id)
+  state.controller.abort(error)
+}
+
+export function stopMappings(){
+  for(const state of active.values())stop(state)
+}
+
+export function reconcileMappingServers(servers){
+  for(const state of active.values()){
+    if(!servers.some(s=>s.id===state.serverId && endpoint(s)===state.endpoint))stop(state)
+  }
+}
+
+export function mappingOnline(id){return !!active.get(id)?.ready}
+
+export async function connectMapping(server,target,m,start=startTransport){
+  if(!pending.has(key(m.root)) && readMapping(m.root)?.id!==m.id)throw new Error('Mapping revoked.')
+  let identity
+  try{identity=folderId(m.root)}catch{}
+  if(m.endpoint!==endpoint(server)||m.serverId!==server.id||identity!==m.identity){
+    const old=active.get(m.id)
+    if(old)stop(old)
+    throw new Error('Mapped folder or server changed. Disconnect and authorize again.')
+  }
+  const existing=active.get(m.id)
+  if(existing){
+    await existing.readyPromise
+    if(!await existing.probe().catch(()=>false)){
+      stop(existing)
+      throw new Error('Local mapping unavailable. Reconnect before continuing.')
+    }
+    return existing.controller.signal
+  }
+  const state={id:m.id,serverId:m.serverId,endpoint:m.endpoint,controller:new AbortController()}
+  active.set(m.id,state)
+  const {signal}=state.controller
+  const timer=setTimeout(()=>stop(state,new Error('SSHFS mount timed out. Check the remote SSHFS installation.')),30000)
+  state.readyPromise=(async()=>{
+    const transport=await start(target,m,signal,randomUUID(),()=>state.ready && !signal.aborted)
+    state.probe=transport.probe
+    transport.done.then(error=>stop(state,error),error=>stop(state,error))
+    do{
+      await delay(350,null,{signal})
+      if(await state.probe()){
+        signal.throwIfAborted()
+        state.ready=true
+        return
+      }
+    }while(!signal.aborted)
+  })()
+  try{
+    await state.readyPromise
+    signal.throwIfAborted()
+    return signal
+  }catch(e){
+    stop(state,e)
+    throw signal.reason
+  }finally{clearTimeout(timer)}
+}
+
+export async function registerMapping(server,target,root,register,start){
+  const dir=key(root),stateRoot=key(home())
+  if(dir===stateRoot||dir.startsWith(stateRoot+'/')||stateRoot.startsWith(dir+'/')||
+      dir===key(homedir())||dir===key(tmpdir())||key(tmpdir()).startsWith(dir+'/')){
+    throw new Error('Choose a project folder outside the DSH data directory.')
+  }
+  if(pending.has(dir)||readMapping(root))throw new Error('Folder already mapped. Disconnect it first.')
+  const id=randomUUID()
+  const path=target.isWindows?win32:posix
+  if(!path.isAbsolute(server.remotePath)||/["\r\n]/.test(server.remotePath))throw new Error('Absolute SSH mount root required.')
+  const m={id,root,identity:folderId(root),serverId:server.id,endpoint:endpoint(server),
+    remotePath:path.join(server.remotePath,'.dsh-map-'+id,'workspace')}
+  pending.add(dir)
+  try{
+    const signal=await connectMapping(server,target,m,start)
+    signal.throwIfAborted()
+    mkdirSync(dirname(file(root)),{recursive:true,mode:0o700})
+    writeFileSync(file(root),JSON.stringify(m),{flag:'wx',mode:0o600})
+    try{
+      const result=await register()
+      signal.throwIfAborted()
+      return result
+    }catch(e){unlinkSync(file(root));throw e}
+  }catch(e){
+    if(active.has(id))stop(active.get(id))
+    throw e
+  }finally{pending.delete(dir)}
+}
+
+export function removeMapping(root,id){
+  const m=readMapping(root)
+  if(!m||m.id!==id||pending.has(key(root)))throw new Error('Mapping changed.')
+  if(active.has(id))stop(active.get(id))
+  unlinkSync(file(root))
+}

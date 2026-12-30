@@ -6,6 +6,8 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { assertProjectDirectory } from '../projects/project-path.js'
+import { resolveSessionCwd, resolveRemoteTarget } from '../remote/remote-context.js'
 import { taskStatus } from '../tasks/task-workspaces.js'
 import { homedir } from 'node:os'
 import { dirname, join, win32, posix } from 'node:path'
@@ -585,7 +587,7 @@ function projectMarkers(server) {
     if (!entry || !entry.isDirectory()) continue
     const localDir = join(dir, entry.name)
     const meta = readCodexWorkspaceMeta(localDir)
-    if (!meta || !meta.remotePath) continue
+    if (!meta || meta.serverId !== server.id || !meta.remotePath) continue
     markers.push({
       remoteCwd: meta.remotePath,
       remoteCwdNorm: normalizeThreadCwd(meta.remotePath),
@@ -1368,7 +1370,12 @@ async function runSessionSync(ctx, server) {
     if (!snapshot?.header) continue
     const meta = readCodexWorkspaceMeta(snapshot.header.cwd)
     if (!meta || meta.serverId !== server.id) continue
-    mapped.push({ sessionId, threadId })
+    try {
+      const cwd = sessionProjectDirectory(sessionId, meta, state.sessions[sessionId], threadId)
+      mapped.push({ sessionId, threadId, cwd })
+    } catch (error) {
+      fail(`thread ${threadId}: ${error.message}`)
+    }
   }
   result.mappedSessions = mapped.length
 
@@ -1401,6 +1408,10 @@ async function runSessionSync(ctx, server) {
   for (const item of mapped) {
     const detail = detailById.get(item.threadId)
     if (!detail) continue
+    if (item.cwd && normalizeThreadCwd(detail.cwd) !== normalizeThreadCwd(item.cwd)) {
+      fail(`thread ${item.threadId}: remote directory changed`)
+      continue
+    }
     const goalKnown = Object.prototype.hasOwnProperty.call(goalById, item.threadId)
     const outcome = await syncMappedSession(
       ctx,
@@ -1420,6 +1431,10 @@ async function runSessionSync(ctx, server) {
   for (const [threadId, detail] of detailById) {
     const candidate = candidateById.get(threadId)
     if (!candidate) continue
+    if (normalizeThreadCwd(detail.cwd) !== candidate.marker.remoteCwdNorm) {
+      fail(`thread ${threadId}: remote directory changed during import`)
+      continue
+    }
     const workspace = await findWorkspaceForDirectory(ctx, candidate.marker.localDir)
     if (!workspace) {
       fail(`thread ${threadId}: DSH workspace for ${candidate.marker.remoteCwd} was not found`)
@@ -1547,6 +1562,27 @@ export function rememberRemoteTurn(sessionId, target, threadId, turnId, pending 
   return syncChain
 }
 
+// A localPath on a remote marker is only a sync destination. An isolated
+// task may use its own worktree after taskStatus verifies the original root.
+export function sessionProjectDirectory(sessionId, target, entry, threadId) {
+  if (!target?.serverId || (entry?.serverId && entry.serverId !== target.serverId) ||
+      (entry?.threadId && threadId && entry.threadId !== threadId)) {
+    throw new Error('Remote session binding changed. Reopen the original project.')
+  }
+  const cwd = taskStatus(sessionId, target)?.cwd || target.remotePath
+  assertProjectDirectory(cwd, entry?.remoteCwd)
+  return cwd
+}
+
+export function verifySessionProject(ctx, sessionId, entry = mappedRemoteThread(sessionId)) {
+  const marker = readCodexWorkspaceMeta(resolveSessionCwd(ctx, sessionId))
+  if (!entry || !marker) throw new Error('Remote session binding unavailable.')
+  const server = findServer(ctx, marker.serverId)
+  if (!server) throw new Error('Remote server unavailable.')
+  return sessionProjectDirectory(sessionId, { ...marker, remotePath: marker.remotePath || server.remotePath },
+    entry, sharedThreadStore().get(sessionId))
+}
+
 export function mappedRemoteThread(sessionId) {
   if (typeof sessionId !== 'string' || !sessionId) return undefined
   const entry = readSyncState().sessions[sessionId]
@@ -1595,7 +1631,10 @@ async function runRemoteGoalControl(ctx, rawConfig, sessionId, action, objective
     error.code = 'REMOTE_GOAL_SERVER_NOT_FOUND'
     throw error
   }
-  const target = await serverTargetFor(ctx, server)
+  const cwd = verifySessionProject(ctx, key, entry)
+  const target = await resolveRemoteTarget(ctx, {sessionId:key,requireMount:true})
+  if (!target || target.serverId !== server.id) throw new Error('Remote server unavailable.')
+  target.remotePath = cwd
   const goal = await controlCodexThreadGoal(target, entry.threadId, action, objective,
     activate => resumeWithApprovals(ctx, key, entry, server, target, activate))
 

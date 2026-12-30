@@ -9,6 +9,7 @@ import { registerServerApi } from '../../src/server/server-api.js'
 import { writeWorkspaceMeta,serverWorkspaceDir } from '../../src/server/server-config.js'
 import { sharedThreadStore } from '../../src/codex/codex-threads.js'
 import { RemoteCodexAdapter } from '../../src/codex/codex-bridge.js'
+import { sessionProjectDirectory } from '../../src/codex/codex-sessions.js'
 
 function setup(t) {
   // Git expands Windows 8.3 aliases in --show-toplevel.
@@ -45,6 +46,8 @@ test('separate branches preserve the source and resume the original dirty worktr
   for (const id of ['a', 'b']) chooseIsolation(id, target, true)
   const [a, b] = await Promise.all([start('a'), start('b')])
   assert.notEqual(a.cwd, b.cwd)
+  assert.equal(sessionProjectDirectory('a', target, { remoteCwd: a.cwd }), a.cwd)
+  assert.throws(() => sessionProjectDirectory('a', target, { remoteCwd: b.cwd }), /directory changed/)
   assert.equal(readFileSync(join(a.cwd, 'file'), 'utf8'), 'base')
   writeFileSync(join(a.cwd, 'file'), 'solution A')
   writeFileSync(join(b.cwd, 'file'), 'solution B')

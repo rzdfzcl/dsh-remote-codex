@@ -2,6 +2,7 @@
 // authenticated operator decision may resolve a pending request. Persistent
 // decisions are audit records, not permission to replay a response after loss.
 import { setTimeout as delay } from 'node:timers/promises'
+import { randomUUID } from 'node:crypto'
 import { REQUEST_CLEARED } from '../remote/remote-projects.js'
 
 const supported = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'])
@@ -52,29 +53,45 @@ export function createHostedApprovalRouter({ store, serverId, describeApproval }
       const available = message.params?.availableDecisions
       const allow = !Array.isArray(available) || !available.length || available.includes('accept')
       const detail = {
-        requestId: id, taskId: task.id, threadId: task.threadId, turnId: task.turnId,
+        // RPC ids can be reused after reconnect. Only this live handle may answer.
+        requestId: randomUUID(), taskId: task.id, threadId: task.threadId, turnId: task.turnId,
         method: message.method, command: clip(message.params?.command), cwd: clip(message.params?.cwd),
         reason: clip(message.params?.reason), itemId: clip(message.params?.itemId), review: clip(supplied?.review),
         allowOnce: allow && Boolean(supplied?.verified === true || (message.method.includes('commandExecution') && message.params?.command)),
       }
       return new Promise((resolve, reject) => {
         if (pending.has(key)) { reject(new Error('Duplicate live approval request')); return }
-        pending.set(key, { detail, resolve, reject, task })
+        const row = store.listApprovals(task.id).find(row => row.requestId === id)
+        if (!row || row.resolved || row.decision) return resolve(REQUEST_CLEARED)
+        pending.set(key, { id, detail, resolve, reject, task })
       })
     },
     list(taskId) {
-      return [...pending.values()].filter(entry => entry.task.id === taskId).map(entry => ({ ...entry.detail }))
+      const task = store.getTask(taskId)
+      if (!task || task.serverId !== serverId || !task.turnId) return []
+      return store.listApprovals(taskId).filter(row => !row.resolved).map(row => {
+        const live = pending.get(keyOf(task, row.requestId))
+        if (live && !row.decision && live.task.threadId === task.threadId &&
+            ['running','waitingApproval','cancelling'].includes(task.status)) {
+          return { ...live.detail, state: 'live' }
+        }
+        return { requestId: 'history:' + row.requestId, allowOnce: false,
+          state: row.decision ? 'awaitingConfirmation' : 'disconnected',
+          decision: row.decision, decidedAt: row.decidedAt }
+      })
     },
     // Caller must already authenticate and authorize the operator for this
     // exact task. No support for session grants, broader permissions or replay.
     decide(taskId, requestId, decision, operator) {
       if (!['allowOnce', 'deny'].includes(decision)) throw new Error('Unsupported approval decision')
       const entry = [...pending.values()].find(e => e.task.id === taskId && e.detail.requestId === requestId)
-      if (!entry) throw new Error('Approval no longer pending')
+      const current = store.getTask(taskId)
+      if (!entry || current?.turnId !== entry.task.turnId || current.threadId !== entry.task.threadId ||
+          !['running','waitingApproval','cancelling'].includes(current.status)) throw new Error('Approval no longer pending')
       if (decision === 'allowOnce' && !entry.detail.allowOnce) throw new Error('Approval details are not verified')
-      const result = store.recordApprovalDecision(taskId, requestId, decision, operator)
+      const result = store.recordApprovalDecision(taskId, entry.id, decision, operator)
       if (!result.recorded) throw new Error('Approval already decided; do not replay')
-      pending.delete(keyOf(entry.task, requestId))
+      pending.delete(keyOf(entry.task, entry.id))
       entry.resolve({ decision: decision === 'allowOnce' ? 'accept' : 'decline' })
       return { recorded: true }
     },

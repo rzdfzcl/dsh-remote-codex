@@ -98,6 +98,9 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
       if (!db.prepare('PRAGMA table_info(hosted_tasks)').all().some(column => column.name === 'round')) {
         db.exec('ALTER TABLE hosted_tasks ADD COLUMN round INTEGER NOT NULL DEFAULT 1')
       }
+      if (!db.prepare('PRAGMA table_info(hosted_task_approvals)').all().some(column => column.name === 'decided_at')) {
+        db.exec('ALTER TABLE hosted_task_approvals ADD COLUMN decided_at INTEGER')
+      }
       db.exec('INSERT OR IGNORE INTO hosted_task_rounds SELECT request_id,id,round,metadata,0,status,thread_id,turn_id FROM hosted_tasks')
       db.exec('COMMIT')
     } catch (error) {
@@ -372,9 +375,9 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
     },
     listApprovals(id) {
       const task = requireTask(id)
-      return db.prepare('SELECT request_id, decision, operator, resolved FROM hosted_task_approvals WHERE task_id=? AND turn_id=? ORDER BY rowid')
+      return db.prepare('SELECT request_id, decision, operator, resolved, decided_at FROM hosted_task_approvals WHERE task_id=? AND turn_id=? ORDER BY rowid')
         .all(id, task.turnId).map(row => ({ requestId: row.request_id, decision: row.decision,
-          operator: row.operator, resolved: Boolean(row.resolved) }))
+          operator: row.operator, resolved: Boolean(row.resolved), decidedAt: row.decided_at }))
     },
     // Only a known pre-submission connection failure may safely requeue.
     // No turn/start intent (and no ambiguous thread mutation) may exist.
@@ -435,8 +438,8 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
           if (row.decision !== decision || row.operator !== operator) throw new Error('Conflicting approval decision')
           return { recorded: false }
         }
-        db.prepare('UPDATE hosted_task_approvals SET decision=?, operator=? WHERE task_id=? AND turn_id=? AND request_id=?')
-          .run(decision, operator, id, task.turnId, requestId)
+        db.prepare('UPDATE hosted_task_approvals SET decision=?, operator=?, decided_at=? WHERE task_id=? AND turn_id=? AND request_id=?')
+          .run(decision, operator, Date.now(), id, task.turnId, requestId)
         event(id, 'approvalDecisionRecorded', { requestId, decision })
         return { recorded: true }
       })

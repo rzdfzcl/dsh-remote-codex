@@ -4,6 +4,7 @@
 // are its own, not dsh-remote's.
 
 export { discoverCodexCommand } from './remote-projects.js'
+import { connectMapping } from '../projects/live-mapping.js'
 import {
   findServer,
   readCodexWorkspaceMeta,
@@ -76,7 +77,12 @@ export async function resolveRemoteTarget(ctx, options = {}) {
     meta = readCodexWorkspaceMeta(cwd)
     if (meta) server = findServer(ctx, meta.serverId)
   }
-  return targetFromServer(ctx, server, meta)
+  const target = await targetFromServer(ctx, server, meta)
+  if (target && meta?.mapping) {
+    target.mappingId = meta.mapping.id
+    if (options.requireMount) target.mountSignal = await connectMapping(server, target, meta.mapping)
+  }
+  return target
 }
 
 /** Pick the first configured server for global model-catalog discovery. */

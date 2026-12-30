@@ -2,7 +2,7 @@
   "name": "@local/dsh-remote-codex",
   "version": "3.7.1",
   "type": "module",
-  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). Each server workspace contains one nested workspace per remote Codex project, so the sidebar tree shows server → Codex project → sessions. Only server rows show the Codex glyph; it opens a server-only menu (add local project, refresh project workspaces, test SSH, server settings, copy server info) instead of DSH's native workspace menu. Server rows hide DSH's native + and ellipsis; add a local project from the server menu to upload it and register it as a remote Codex project. Project rows keep their native folder icon, + and menu, add Refresh sessions to import and synchronize that project's visible conversations, and can push/pull local-project files. When the local folder and remote directory are clones of the same Git repository (including a local clone discovered in a DSH local workspace, a local-project mapping, or a same-named sibling folder), the project menu offers Git sync, which commits both sides, merges and pushes through the repository, and updates the other working tree. DSH turns in an imported session continue the same Codex thread. Remote Codex goals use DSH's native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH does not create a local Goal. Command, file-change and permission approvals are shown in DSH and answered back to the remote app-server. When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and project workspace.",
+  "description": "DeepSeek Harness plugin: standalone remote Codex workspaces with their own server settings (no dsh-remote dependency). Each server workspace contains one nested workspace per remote Codex project, so the sidebar tree shows server → Codex project → sessions. Only server rows show the Codex glyph; it opens a server-only menu (add workspace, refresh project workspaces, test SSH, server settings, copy server info) instead of DSH's native workspace menu. Server rows hide DSH's native + and ellipsis; Add workspace opens a local folder in DSH or registers an existing server folder. Cloud badges identify remote projects. Project rows keep their native folder icon, + and menu, add Refresh sessions to import and synchronize that project's visible conversations, and support downloads for legacy mappings. When the local folder and remote directory are clones of the same Git repository (including a local clone discovered in a DSH local workspace, a local-project mapping, or a same-named sibling folder), the project menu offers Git sync, which commits both sides, merges and pushes through the repository, and updates the other working tree. DSH turns in an imported session continue the same Codex thread. Remote Codex goals use DSH's native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH does not create a local Goal. Command, file-change and permission approvals are shown in DSH and answered back to the remote app-server. When a Codex workspace is selected, the conversation runs remote Codex and mirrors its real models, reasoning depth, permissions and project workspace.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -51,7 +51,8 @@
     "client": {
       "platform": "web",
       "external": [
-        "@deepseek-ai/dsh-client-ui-goal/client"
+        "@deepseek-ai/dsh-client-ui-goal/client",
+        "@deepseek-ai/dsh-client-ui-primitives/client"
       ],
       "inject": [
         "@deepseek-ai/dsh-client-ui-renderer",

@@ -2,6 +2,8 @@
 // Host HTTP/Fetch API for the server settings page.
 
 import { runSshCollect } from '../remote/remote-ssh.js'
+import { listMappings, mappingOnline, readMapping, removeMapping } from '../projects/live-mapping.js'
+import { workspaceMainDirectory } from './server-config.js'
 import { createHash } from 'node:crypto'
 import {
   describeServers,
@@ -26,6 +28,7 @@ import { resolveSessionCwd, isRemoteWorkspaceCwd, resolveRemoteTarget, resolveDe
 import { getCodexModelCatalog } from '../remote/remote-models.js'
 import {
   controlRemoteGoal,
+  verifySessionProject,
   mappedRemoteThread,
   decideRemoteApproval,
   listRemoteApprovals,
@@ -34,8 +37,8 @@ import {
   syncManagedReplies,
 } from '../codex/codex-sessions.js'
 import {
-  addLocalProject,
-  checkLocalProject,
+  addWorkspace,
+  listWorkspaceFolders,
   listLocalProjects,
   listProjectGitBindings,
   syncLocalProject,
@@ -66,7 +69,7 @@ function taskProjects(ctx,state) {
   const projects=new Map()
   for (const server of readServers(ctx,state.rawConfig)) {
     if (!server.host || !managedAvailable({serverId:server.id})) continue
-    for (const item of listProjectMetas(serverWorkspaceDir(server))) {
+    for (const item of listProjectMetas(serverWorkspaceDir(server), server.id)) {
       const meta=readCodexWorkspaceMeta(item.dir)
       if (meta?.serverId!==server.id || meta.remotePath!==item.path) continue
       const key=taskProjectKey({...server,serverId:server.id,remotePath:item.path})
@@ -204,7 +207,7 @@ async function handleApi(ctx, state, url, method, bodyText) {
       const sessionId = parsed.searchParams.get('sessionId')?.trim()
       if (!sessionId) return jsonResponse(400, { error: 'sessionId is required' })
       const project = readCodexWorkspaceMeta(resolveSessionCwd(ctx, sessionId))
-      if (!project?.remotePath) return method === 'GET'
+      if (!project?.remotePath || project.mapping) return method === 'GET'
         ? jsonResponse(200, { available: false })
         : jsonResponse(400, { error: 'Remote project required.' })
       const linked = () => Boolean(sharedThreadStore().get(sessionId) || mappedRemoteThread(sessionId))
@@ -358,6 +361,7 @@ async function handleApi(ctx, state, url, method, bodyText) {
         if (!sessionId || !approvalId || !decision) {
           return jsonResponse(400, { ok: false, error: 'sessionId, approvalId and decision are required' })
         }
+        verifySessionProject(ctx, sessionId)
         decideRemoteApproval(sessionId, approvalId, decision, body.answers)
         return jsonResponse(200, { ok: true })
       }
@@ -399,17 +403,43 @@ async function handleApi(ctx, state, url, method, bodyText) {
       const ok = result.exitCode === 0 && result.output.includes('DSH_REMOTE_CODEX_OK')
       return jsonResponse(200, { ok, exitCode: result.exitCode, output: result.output })
     }
-    if (pathname === '/dsh-remote-codex/local-project/check') {
+    if (pathname === '/dsh-remote-codex/workspace/folders') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
       const body = parseBody(bodyText)
       if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
-      return jsonResponse(200, await checkLocalProject(ctx, body))
+      return jsonResponse(200, await listWorkspaceFolders(ctx, body))
     }
-    if (pathname === '/dsh-remote-codex/local-project') {
+    if (pathname === '/dsh-remote-codex/mapping') {
+      const body = parseBody(bodyText)
+      if (method !== 'POST' || !body) return jsonResponse(400,{error:'Mapping action required.'})
+      if (body.action === 'add') {
+        return jsonResponse(200, await addWorkspace(ctx, {location:'mapped',serverId:body.serverId,path:body.path}))
+      }
+      const registry = ctx.get('workspaceRegistry')
+      const workspaceIds = new Map()
+      for (const ws of registry.list()) {
+        const dir = workspaceMainDirectory(registry,ws)
+        const mapping = readMapping(dir)
+        if (mapping) workspaceIds.set(mapping.id,ws.id)
+      }
+      const mappings = []
+      for (const mapping of listMappings()) {
+        const workspaceId = workspaceIds.get(mapping.id)
+        if (body.action === 'remove' && body.id === mapping.id && body.workspaceId === workspaceId) {
+          removeMapping(mapping.root, mapping.id)
+          return jsonResponse(200,{ok:true})
+        }
+        mappings.push({workspaceId,id:mapping.id,root:mapping.root,serverId:mapping.serverId,online:mappingOnline(mapping.id)})
+      }
+      if (body.action === 'list') return jsonResponse(200,{ok:true,mappings})
+      return jsonResponse(409,{error:'Mapping unavailable. Refresh the workspace.'})
+    }
+    if (pathname === '/dsh-remote-codex/workspace') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
       const body = parseBody(bodyText)
       if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid JSON body' })
-      return jsonResponse(200, await addLocalProject(ctx, body))
+      if (!['local','remote'].includes(body?.location)) return jsonResponse(400,{error:'Invalid workspace location.'})
+      return jsonResponse(200, await addWorkspace(ctx, body))
     }
     if (pathname === '/dsh-remote-codex/local-project/sync') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
@@ -460,8 +490,8 @@ export function registerServerApi(ctx, rawConfig) {
     '/dsh-remote-codex/session-goal',
     '/dsh-remote-codex/session-approvals',
     '/dsh-remote-codex/test',
-    '/dsh-remote-codex/local-project/check',
-    '/dsh-remote-codex/local-project',
+    '/dsh-remote-codex/workspace/folders',
+    '/dsh-remote-codex/workspace',
     '/dsh-remote-codex/local-project/sync',
     '/dsh-remote-codex/local-project/git-sync',
   ]
@@ -496,7 +526,8 @@ export function registerServerApi(ctx, rawConfig) {
     if (typeof connection?.fetch?.register !== 'function') return
     inner.effect(() => {
       const disposers = []
-      for (const path of apiPaths) {
+      // Folder access is only granted through DSH Connection, never webServer.
+      for (const path of [...apiPaths, '/dsh-remote-codex/mapping']) {
         try {
           disposers.push(connection.fetch.register({
             path: '/api' + path,

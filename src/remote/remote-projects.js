@@ -3,6 +3,7 @@
 // The plugin turns each of them into one DSH workspace.
 
 import { spawn } from 'node:child_process'
+import { projectPathKey, assertProjectDirectory } from '../projects/project-path.js'
 import net from 'node:net'
 import {
   FIRST_PORT as PERSISTENT_APP_SERVER_PORT, createRetirementMonitor, inspectServers, verifyServerVersion,
@@ -55,7 +56,7 @@ function readConfigScript(target) {
 }
 
 function normalizeRemotePath(value) {
-  return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return projectPathKey(value)
 }
 
 function projectName(path) {
@@ -720,9 +721,10 @@ export async function openThreadConnection(target, threadId, options = {}) {
   return openCodexAppServerConnection(target, options)
 }
 
-export async function operateLiveTurn(request, threadId, { action, turnId, text }, signal) {
+export async function operateLiveTurn(request, threadId, { action, turnId, text, cwd }, signal) {
   const { thread } = await request('thread/read', { threadId, includeTurns: true })
   if (thread.id !== threadId) throw new Error('Unexpected remote thread.')
+  assertProjectDirectory(cwd, thread.cwd)
   let turn = thread.turns?.at(-1)
   if (!turn && thread.status?.type === 'active') {
     const page = await request('thread/turns/list', { threadId, sortDirection: 'desc', limit: 1 })
@@ -896,7 +898,7 @@ export async function updateCodexProject(target, projectId, changes, options = {
 }
 
 function rootDirectoryName(value) {
-  return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return projectPathKey(value)
 }
 
 function normalizeThreadSummary(thread) {

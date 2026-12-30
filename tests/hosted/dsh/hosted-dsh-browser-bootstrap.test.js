@@ -35,6 +35,28 @@ test('browser bootstrap only offers native menu for verified host bindings, with
   for(const dispose of cleanup)dispose()
 })
 
+test('native settings navigation selects the requested project and rejects stale menu actions',async t=>{
+  let menu,selection
+  const opened=[]
+  const ctx={effect(fn){const dispose=fn();if(typeof dispose==='function')t.after(dispose)},
+    contextMenus:{register(value){menu=value}},slots:{inject(_,fn){fn()},register(){}},
+    settingsNavigation:{open(input){opened.push(input.section)}}}
+  const first={workspaceId:'one',projectId:'a'},second={workspaceId:'two',projectId:'b'}
+  let bindings=[first,second]
+  const hosted=installHostedDshBrowser(ctx,{createElement(){}},async()=>({ok:true,bindings}))
+  await setImmediate()
+  const stale=menu.resolve(second)[0]
+  stale.run()
+  hosted.subscribe((items,requested)=>{selection=requested})
+  assert.deepEqual(selection,second)
+  menu.resolve(first)[0].run()
+  assert.deepEqual(selection,first)
+  bindings=[first,{...second,projectId:'other'}]
+  await hosted.refresh()
+  stale.run()
+  assert.deepEqual(opened,['remote-codex-tasks','remote-codex-tasks'])
+})
+
 test('transient binding discovery outage clears the menu then recovers without restarting DSH',async t=>{
   const {setTimeout:delay}=await import('node:timers/promises')
   let menu,calls=0

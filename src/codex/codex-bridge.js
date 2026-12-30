@@ -11,7 +11,7 @@ import { submitManaged } from '../managed/managed-client.js'
 import { observedThreadRequest } from './codex-approvals.js'
 import { cliActivity, sessionActivity } from './codex-activity.js'
 import { pendingInterrupt, runAppTurn, turnSnapshot } from './codex-turns.js'
-import { mappedRemoteThread, rememberRemoteTurn } from './codex-sessions.js'
+import { sessionProjectDirectory, mappedRemoteThread, rememberRemoteTurn } from './codex-sessions.js'
 import { openThreadConnection, operateLiveTurn, questionText } from '../remote/remote-projects.js'
 import { sharedThreadStore } from './codex-threads.js'
 import { runSshLines, cmdQuote, posixQuote } from '../remote/remote-ssh.js'
@@ -34,10 +34,10 @@ export async function steerComposerText(target, threadId, text, signal, connect 
     throw error
   }
   try {
-    const { turnId } = await operateLiveTurn(connection.request, threadId, { action: 'status' })
+    const { turnId } = await operateLiveTurn(connection.request, threadId, { action: 'status', cwd: target.remotePath })
     signal?.throwIfAborted()
     if (!turnId || turnId === stoppedId) return false
-    await operateLiveTurn(connection.request, threadId, { action: 'steer', turnId, text }, signal)
+    await operateLiveTurn(connection.request, threadId, { action: 'steer', turnId, text, cwd: target.remotePath }, signal)
     return true
   } finally {
     await connection.close()
@@ -280,7 +280,11 @@ export class RemoteCodexAdapter {
     const ctx = this.ctx
     const sessionId = typeof options.sessionId === 'string' ? options.sessionId : ''
     const sessionCwd = resolveSessionCwd(ctx, sessionId)
-    let target = await resolveRemoteTarget(ctx, { sessionId, sessionCwd })
+    let target = await resolveRemoteTarget(ctx, { sessionId, sessionCwd, requireMount:true })
+    if (target?.mountSignal) {
+      if (taskStatus(sessionId, target)) throw new Error('Mapped workspaces require a direct session.')
+      options = { ...options, signal: AbortSignal.any([target.mountSignal, options.signal].filter(Boolean)) }
+    }
     if (!target) {
       throw llmError('Remote Codex needs a remote workspace or a configured SSH host.', 'MODEL_UNSUPPORTED')
     }
@@ -310,12 +314,13 @@ export class RemoteCodexAdapter {
     if (promptImages.length > 0 && !modelInputModalities(selectedEntry).includes('image')) {
       throw llmError(`Remote Codex model "${options.model}" does not declare image input.`, 'UNSUPPORTED_CONTENT')
     }
-    const mapping = threadId && !promptImages.length && mappedRemoteThread(sessionId)
+    const mapping = threadId && mappedRemoteThread(sessionId)
+    const cwd = sessionProjectDirectory(sessionId, target, mapping, threadId)
     const observed = mapping && observedThreadRequest(sessionId, threadId)
     const managed = sessionId && taskStatus(sessionId, target)?.managed
     if (managed && promptImages.length) throw new Error('Managed tasks currently require text input.')
-    if (!managed && mapping && mapping.threadId === threadId && mapping.serverId === target.serverId &&
-        await steerComposerText(target, threadId, prompt, options.signal, observed
+    if (!managed && !promptImages.length && mapping && mapping.threadId === threadId && mapping.serverId === target.serverId &&
+        await steerComposerText({ ...target, remotePath: cwd }, threadId, prompt, options.signal, observed
           ? async () => ({ request: observed, close() {} }) : undefined, stoppedId)) {
       const text = '已将指令发送到正在运行的远程轮次。'
       yield { type: 'block-start', index: 0, blockType: 'text' }
@@ -404,6 +409,7 @@ export class RemoteCodexAdapter {
           return
         }
         options.signal?.throwIfAborted()
+        if (target.mappingId) throw new Error('Mapped workspaces require Codex app-server with directory verification.')
         const command = await discoverCodexCommand(ctx, target)
         const script = buildCodexRemoteScript(target, command, { json: true, threadId, extraArgs })
         try {
@@ -508,6 +514,9 @@ export class RemoteCodexAdapter {
 
       if (options.signal?.aborted || lineState.aborted) {
         yield* closeOpenBlocks()
+        if (target.mountSignal?.aborted) {
+          throw new Error('Local mapping disconnected. Check the original files and remote turn before retrying.')
+        }
         yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'Remote Codex execution cancelled.', code: 'ABORTED' } } }
         return
       }

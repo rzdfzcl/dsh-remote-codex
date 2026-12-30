@@ -10,6 +10,8 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { projectPathKey } from '../projects/project-path.js'
+import { readMapping, reconcileMappingServers } from '../projects/live-mapping.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -153,6 +155,7 @@ export async function saveServers(ctx, inputs, fallback) {
     servers.push(server)
   }
   validateServers(servers)
+  reconcileMappingServers(servers)
 
   // Passwords: a non-empty password replaces; clearPassword removes; blank keeps.
   for (const input of inputs) {
@@ -199,13 +202,30 @@ export async function deleteServerPassword(ctx, id) {
 
 export async function describeServers(ctx, servers) {
   const credentials = ctx.get?.('credentials')
+  // Some sidebar slots provide only children and layout state, without a
+  // workspace hook. Resolve badge ownership on the host from verified markers.
+  const registry = ctx.get?.('workspaceRegistry')
+  const owners = new Map(servers.map(server => [server.id, {
+    root: normalizeComparePath(serverWorkspaceDir(server)), projectWorkspaceIds: [],
+  }]))
+  for (const workspace of registry?.list?.() || []) {
+    const dir = workspaceMainDirectory(registry, workspace)
+    const key = normalizeComparePath(dir)
+    if (!workspace.id || !key.startsWith(normalizeComparePath(workspaceRoot()) + '/')) continue
+    const marker = readCodexWorkspaceMeta(dir)
+    const owner = owners.get(marker?.serverId)
+    if (!owner) continue
+    if (key === owner.root) owner.serverWorkspaceId = workspace.id
+    else if (marker.remotePath && key.startsWith(owner.root + '/')) owner.projectWorkspaceIds.push(workspace.id)
+  }
   return Promise.all(servers.map(async (server) => {
     let hasPassword = false
     if (credentials && typeof credentials.describeRecord === 'function') {
       const info = await credentials.describeRecord(passwordKey(server.id)).catch(() => undefined)
       hasPassword = Boolean(info?.configured)
     }
-    return { ...server, hasPassword }
+    const {serverWorkspaceId, projectWorkspaceIds} = owners.get(server.id)
+    return { ...server, hasPassword, serverWorkspaceId, projectWorkspaceIds }
   }))
 }
 
@@ -304,6 +324,9 @@ async function doMigrateLegacyServers(ctx, fallback) {
 /** Read our own workspace marker; no dsh-remote metadata is involved. */
 export function readCodexWorkspaceMeta(cwd) {
   if (typeof cwd !== 'string' || !cwd) return undefined
+  // Only the private host registry may grant access to a local folder.
+  const mapping = readMapping(cwd)
+  if (mapping) return { serverId:mapping.serverId, remotePath:mapping.remotePath, mapping }
   try {
     const file = join(cwd, WORKSPACE_META)
     if (!existsSync(file)) return undefined
@@ -311,6 +334,7 @@ export function readCodexWorkspaceMeta(cwd) {
     if (!meta || typeof meta !== 'object' || typeof meta.serverId !== 'string' || !meta.serverId) return undefined
     return {
       serverId: meta.serverId,
+      ...(meta.manualRemote === true ? { manualRemote: true } : {}),
       ...(typeof meta.remotePath === 'string' && meta.remotePath.trim()
         ? { remotePath: meta.remotePath.trim() }
         : {}),
@@ -341,12 +365,13 @@ export function writeWorkspaceMeta(dir, server, project) {
   const meta = { version: project ? 2 : 1, serverId: server.id }
   if (project && project.path) {
     meta.remotePath = project.path
-    const sameRemote = existing && existing.remotePath
+    const sameRemote = existing?.serverId === server.id && existing.remotePath
       && normalizeComparePath(existing.remotePath) === normalizeComparePath(project.path)
     const localPath = typeof project.localPath === 'string' && project.localPath.trim()
       ? project.localPath.trim()
       : (sameRemote && existing.localPath ? existing.localPath : '')
     if (localPath) meta.localPath = localPath
+    if (project.manualRemote || (sameRemote && existing.manualRemote)) meta.manualRemote = true
     if (project.name) meta.projectName = project.name
     else if (sameRemote && existing.projectName) meta.projectName = existing.projectName
     const codexProjectId = typeof project.codexProjectId === 'string' && project.codexProjectId.trim()
@@ -379,15 +404,28 @@ export async function serverTargetFor(ctx, server) {
   }
 }
 
-export function projectDirName(remotePath) {
+export function projectDirName(remotePath, server) {
   const trimmed = String(remotePath || '').replace(/[\\/]+$/, '')
   const base = slug(trimmed.split(/[\\/]/).pop() || '') || 'project'
-  const hash = createHash('sha1').update(normalizeComparePath(remotePath)).digest('hex').slice(0, 8)
-  return `${base}-${hash}`
+  const name = key => base + '-' + createHash('sha1').update(key).digest('hex').slice(0, 8)
+  const key = projectPathKey(remotePath)
+  // Reuse pre-upgrade placeholders only if their actual marker agrees.
+  const legacy = String(remotePath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  if (server && legacy !== key) {
+    const marker = readCodexWorkspaceMeta(join(serverWorkspaceDir(server), name(legacy)))
+    if (marker?.serverId === server.id && projectPathKey(marker.remotePath) === key) return name(legacy)
+  }
+  if (server) {
+    const marker = readCodexWorkspaceMeta(join(serverWorkspaceDir(server), name(key)))
+    if (marker && (marker.serverId !== server.id || projectPathKey(marker.remotePath) !== key)) {
+      return name(JSON.stringify([server.id, key]))
+    }
+  }
+  return name(key)
 }
 
 /** Main directory of a workspace entity (Workspace exposes environments, not path). */
-function workspaceMainDirectory(registry, workspace) {
+export function workspaceMainDirectory(registry, workspace) {
   try {
     if (workspace && typeof workspace.path === 'string' && workspace.path) return workspace.path
     const environmentId = workspace && workspace.defaultEnvironmentId
@@ -403,7 +441,7 @@ function workspaceMainDirectory(registry, workspace) {
  * marker under the server workspace is the durable record, so projects stay
  * listed even when the remote Codex config changes.
  */
-export function listProjectMetas(serverDir) {
+export function listProjectMetas(serverDir, serverId) {
   let entries = []
   try { entries = readdirSync(serverDir, { withFileTypes: true }) } catch { return [] }
   const result = []
@@ -411,9 +449,10 @@ export function listProjectMetas(serverDir) {
     if (!entry || !entry.isDirectory()) continue
     const dir = join(serverDir, entry.name)
     const meta = readCodexWorkspaceMeta(dir)
-    if (!meta || typeof meta.remotePath !== 'string' || !meta.remotePath.trim()) continue
+    if (!meta || (serverId && meta.serverId !== serverId) || typeof meta.remotePath !== 'string' || !meta.remotePath.trim()) continue
     result.push({
       path: meta.remotePath.trim(),
+      manualRemote: meta.manualRemote === true,
       name: meta.projectName || basenameAny(meta.remotePath) || entry.name,
       localPath: typeof meta.localPath === 'string' && meta.localPath.trim() ? meta.localPath.trim() : '',
       dir,
@@ -426,8 +465,8 @@ export function listProjectMetas(serverDir) {
  * Projects that were added from a local DSH folder and map a local directory
  * to a remote directory.
  */
-export function listLocalProjectMetas(serverDir) {
-  return listProjectMetas(serverDir)
+export function listLocalProjectMetas(serverDir, serverId) {
+  return listProjectMetas(serverDir, serverId)
     .filter((meta) => meta.localPath)
     .map((meta) => ({
       path: meta.path,
@@ -478,6 +517,7 @@ async function discoverServerProjects(ctx, server) {
         const project = projectGroup(server, group && group.name, group && group.id, group && group.roots)
         if (!project) continue
         project.roots = project.roots.filter((root) => {
+          if (/[\\/]\.dsh-map-[^\\/]+(?:[\\/]|$)/i.test(root.path)) return false
           const key = normalizeComparePath(root.path)
           if (seenRoots.has(key)) return false
           seenRoots.add(key)
@@ -497,6 +537,7 @@ async function discoverServerProjects(ctx, server) {
     const seen = new Set()
     for (const project of flat) {
       if (!project || typeof project.path !== 'string') continue
+      if (/[\\/]\.dsh-map-[^\\/]+(?:[\\/]|$)/i.test(project.path)) continue
       const pathNorm = normalizeComparePath(project.path)
       if (!pathNorm || pathNorm === rootNorm || seen.has(pathNorm)) continue
       seen.add(pathNorm)
@@ -507,10 +548,10 @@ async function discoverServerProjects(ctx, server) {
     }
   }
 
-  // Projects added from a local folder keep their mapping even when the
-  // Codex app has not listed them yet. Attach the mapping to a matching root
-  // of a Codex project, or keep the local project as its own group.
-  for (const local of listLocalProjectMetas(serverWorkspaceDir(server))) {
+  // Keep manually selected remote directories without changing Codex trust.
+  // Legacy download destinations are retained only for their original roots.
+  for (const local of listProjectMetas(serverWorkspaceDir(server), server.id)) {
+    if (!local.localPath && !local.manualRemote) continue
     const key = normalizeComparePath(local.path)
     if (!key || key === normalizeComparePath(server.remotePath)) continue
     let matched = false
@@ -664,7 +705,7 @@ export function syncCodexWorkspaces(ctx, servers) {
         for (const project of projects) {
           if (!project || !Array.isArray(project.roots) || project.roots.length === 0) continue
           const entries = project.roots.map((root) => {
-            const projectDir = join(dir, projectDirName(root.path))
+            const projectDir = join(dir, projectDirName(root.path, server))
             mkdirSync(projectDir, { recursive: true })
             writeWorkspaceMeta(projectDir, server, {
               path: root.path,
@@ -759,7 +800,7 @@ export function syncCodexWorkspaces(ctx, servers) {
   return syncChain
 }
 export function normalizeComparePath(value) {
-  return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return projectPathKey(value)
 }
 
 /** Workspace ids of the server and project workspaces under the Codex root. */

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { hydrateThread, openCodexAppServerConnection, withCurrentServer, openThreadConnection, readTerminalTurn } from '../remote/remote-projects.js'
+import { assertProjectDirectory } from '../projects/project-path.js'
 import { attachTurnApprovals } from './codex-approvals.js'
 
 const servers = new Map()
@@ -239,6 +240,8 @@ export async function* runAppTurn({
     }
     if (!thread?.id || (threadId && thread.id !== threadId)) throw new Error('Unexpected remote thread.')
     try {
+      if (target.mappingId && !thread.cwd) throw new Error('Cannot verify mapped workspace directory.')
+      assertProjectDirectory(target.remotePath, thread.cwd)
       // Interrupt acknowledgement can precede the thread becoming idle.
       const previous = snapshots.get(sessionId)
       if (previous?.status === 'interrupted' && previous.threadId === thread.id) {
@@ -383,6 +386,7 @@ export async function* runAppTurn({
           // Resume only the original live subscription. Never replay the prompt.
           const result = await next.request('thread/resume', { threadId })
           const resumed = await hydrateThread(next.request, threadId, result)
+          assertProjectDirectory(target.remotePath, resumed.cwd)
           current = resumed.turns?.find(t => t.id === route.id)
         }
         if (!current) throw new Error('Remote turn unavailable after reconnect. Refresh sessions.')

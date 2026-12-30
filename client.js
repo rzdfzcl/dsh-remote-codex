@@ -2,7 +2,7 @@
 // Settings → Codex 服务器: maintain standalone remote Codex servers (no
 // dsh-remote dependency, no timeout/output configuration). Also injects the
 // transparent Codex glyph onto server rows, hides the native row actions, and
-// provides the server-menu add-local-project dialog and the native GoalBar
+// provides the server-menu add-workspace dialog and the native GoalBar
 // for remote Codex goals whose actions are sent back to the remote app-server.
 
 window.__ModuleLoader__.load({
@@ -16,6 +16,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { createPortal } = require('react-dom')
 
+    let primitives = {}
+    try { primitives = require('@deepseek-ai/dsh-client-ui-primitives/client') || {} } catch {}
     let GoalBar = null
     try {
       const goalClient = require('@deepseek-ai/dsh-client-ui-goal/client')
@@ -32,11 +34,11 @@ window.__ModuleLoader__.load({
     const SESSION_GOAL_PATH = '/dsh-remote-codex/session-goal'
     const SESSION_APPROVALS_PATH = '/dsh-remote-codex/session-approvals'
     const TEST_PATH = '/dsh-remote-codex/test'
-    const LOCAL_PROJECT_CHECK_PATH = '/dsh-remote-codex/local-project/check'
-    const LOCAL_PROJECT_PATH = '/dsh-remote-codex/local-project'
+    const WORKSPACE_FOLDERS_PATH = '/dsh-remote-codex/workspace/folders'
+    const ADD_WORKSPACE_PATH = '/dsh-remote-codex/workspace'
     const LOCAL_PROJECT_SYNC_PATH = '/dsh-remote-codex/local-project/sync'
     const LOCAL_PROJECT_GIT_SYNC_PATH = '/dsh-remote-codex/local-project/git-sync'
-    const LOCAL_PROJECT_DIALOG_EVENT = 'remote-codex-local-project-dialog'
+    const WORKSPACE_DIALOG_EVENT = 'remote-codex-workspace-dialog'
     const SESSIONS_SYNCED_EVENT = 'remote-codex-sessions-synced'
     const QUOTA_UPDATED_EVENT = 'remote-codex-quota-updated'
     const QUOTA_POPUP_EVENT = 'remote-codex-quota-popup'
@@ -50,6 +52,17 @@ window.__ModuleLoader__.load({
     let cachedGitProjects = []
     let serverWorkspaceOwners = new Map()
     let projectWorkspaceOwners = new Map()
+    let mappingByWorkspace = new Map()
+    const mappingRequest = body => api('POST',
+      window.location?.protocol === 'dsh-app:' ? '/dsh-remote-codex/mapping' : '/api/dsh-remote-codex/mapping', body)
+    async function disconnectMapping(mapping,t) {
+      if (!window.confirm(t('menu.unmapConfirm'))) return false
+      await mappingRequest({action:'remove',workspaceId:mapping.workspaceId,id:mapping.id})
+      mappingByWorkspace.delete(mapping.workspaceId)
+      window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed'))
+      showRemoteCodexToast(t('toast.unmapped'),'success')
+      return true
+    }
     let runtimeCtx = null
     let runtimeT = (key) => key
 
@@ -190,7 +203,7 @@ window.__ModuleLoader__.load({
       'quota.updated': '更新于',
       'quota.unavailable': '暂无额度数据',
       title: 'Codex 服务器',
-      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，项目的源文件夹会作为该工作区的目录，在 DSH 中编辑工作区的名称或源文件夹会写回远程 Codex 项目，侧栏工作区树显示 服务器 → Codex 项目 → 会话。服务器菜单的“刷新项目工作区”刷新项目工作区；项目工作区的右键菜单提供“刷新会话”，导入 Codex 项目目录下的交互式会话并同步远程新增的可见消息；在 DSH 中继续对话会回写到同一个 Codex 线程。服务器行不显示原生 + 按钮，添加本地项目请用服务器菜单的“添加本地项目…”。点击 Codex 图标打开服务器菜单。远程 Codex 的 Goal 以 DSH 原生目标组件显示，可在 DSH 中继续、暂停、编辑或清除；它由远程 Codex app-server 执行，DSH 不创建本地 Goal。命令、文件修改和权限审批会显示在 DSH 中并回传给远程 app-server。',
+      intro: '在这里维护远程 Codex 服务器。插件不依赖 dsh-remote：每台服务器下的 Codex 项目会各自成为一个工作区，项目的源文件夹会作为该工作区的目录，在 DSH 中编辑工作区的名称或源文件夹会写回远程 Codex 项目，侧栏工作区树显示 服务器 → Codex 项目 → 会话。服务器菜单的“刷新项目工作区”刷新项目工作区；项目工作区的右键菜单提供“刷新会话”，导入 Codex 项目目录下的交互式会话并同步远程新增的可见消息；在 DSH 中继续对话会回写到同一个 Codex 线程。服务器行不显示原生 + 按钮，添加工作区请用服务器菜单的“添加工作区…”。点击 Codex 图标打开服务器菜单。远程 Codex 的 Goal 以 DSH 原生目标组件显示，可在 DSH 中继续、暂停、编辑或清除；它由远程 Codex app-server 执行，DSH 不创建本地 Goal。命令、文件修改和权限审批会显示在 DSH 中并回传给远程 app-server。',
       loading: '正在读取服务器…',
       loadFailed: '读取失败：{msg}',
       empty: '还没有 Codex 服务器。点击“添加服务器”开始。',
@@ -230,8 +243,7 @@ window.__ModuleLoader__.load({
       'menu.testSsh': '测试 SSH 连接',
       'menu.openSettings': '服务器设置',
       'menu.copyServer': '复制服务器信息',
-      'menu.addLocalProject': '添加本地项目…',
-      'menu.uploadLocalProject': '上传本地文件到服务器',
+      'menu.addWorkspace': '添加工作区…',
       'menu.downloadLocalProject': '从服务器同步到本地',
       'menu.gitSync': 'Git 同步',
       'approval.waitingForDecision': '有待处理的审批或问题',
@@ -280,9 +292,6 @@ window.__ModuleLoader__.load({
       'toast.copied': '已复制服务器信息',
       'toast.copyFailed': '复制失败',
       'toast.settingsUnavailable': '请在 设置 → Codex 服务器 中编辑',
-      'toast.uploading': '正在上传本地项目：{name}',
-      'toast.uploaded': '已上传到服务器：{name}',
-      'toast.uploadFailed': '上传失败：{msg}',
       'toast.downloading': '正在从服务器同步：{name}',
       'toast.downloaded': '已同步到本地：{name}',
       'toast.downloadFailed': '下载失败：{msg}',
@@ -293,27 +302,30 @@ window.__ModuleLoader__.load({
       'toast.gitSyncFailed': 'Git 同步失败：{msg}',
       'toast.gitNotSameRepository': '本地和远程目录已不是同一个 Git 仓库，请刷新后重试。',
       'toast.gitBranchMismatch': '本地和远程仓库的当前分支不一致，请先让两端位于同一分支。',
-      'dialog.addTitle': '添加本地项目到 {server}',
-      'dialog.addIntro': '选择这台电脑上的项目文件夹。文件会上传到服务器，并在该服务器下创建一个由远程 Codex 处理的项目工作区。',
+      'dialog.addTitle': '添加工作区',
+      'dialog.local': '本地',
+      'dialog.map': '允许 {server} 上的 Codex 实时读写此文件夹',
+      'dialog.mapHint': '仅授权可信服务器。修改和删除会直接作用于本地原文件，映射期间请保持 DSH 主机在线。',
+      'menu.unmap': '断开本地文件夹映射',
+      'menu.unmapConfirm': '断开后，服务端将无法继续读写此文件夹。正在执行的任务可能中断。确定断开？',
+      'toast.unmapped': '已断开映射，工作区已恢复为本地模式。',
+      'dialog.online': '已挂载',
+      'dialog.offline': '未挂载，下次发送消息时重连',
+      'dialog.remote': '远程',
+      'dialog.addIntro': '直接使用运行 DSH 的设备上的文件夹，文件保留在本地。',
+      'dialog.listFailed': '无法列出远程文件夹，可手动输入路径。',
       'dialog.localPath': '本地项目文件夹',
       'dialog.localPathPlaceholder': '例如 D:\\ai_workspace\\my-project',
       'dialog.chooseFolder': '选择文件夹…',
       'dialog.picking': '正在选择文件夹…',
       'dialog.remotePath': '服务器上的目录',
       'dialog.remotePlaceholder': '例如 C:\\WorkSpace\\my-project',
-      'dialog.remoteHint': '必须位于服务器的远程目录（{root}）下；默认使用本地文件夹名。',
-      'dialog.upload': '上传本地项目文件到服务器',
-      'dialog.overwrite': '允许使用已存在的非空远程目录（合并上传，同名文件会被覆盖）',
-      'dialog.remoteExists': '服务器目录 {path} 已存在且非空。勾选“允许使用已存在的非空远程目录”后才能继续。',
-      'dialog.existing': '这个本地项目已经添加到服务器；再次提交会重新上传本地文件。',
-      'dialog.conflict': '服务器目录已被另一个本地项目使用：{path}',
+      'dialog.remoteHint': '选择 {server} 上 {root} 下的已有目录，或输入完整路径。',
       'dialog.chooseUnavailable': '无法打开系统文件夹选择器，请手动输入路径。',
-      'dialog.invalidLocal': '请选择或输入本地项目文件夹。',
-      'dialog.invalidRemote': '请填写服务器上的项目目录。',
       'dialog.cancel': '取消',
-      'dialog.add': '添加项目',
-      'dialog.adding': '正在上传并登记…',
-      'dialog.added': '已添加项目：{name}',
+      'dialog.add': '添加工作区',
+      'dialog.adding': '正在添加…',
+      'dialog.added': '已添加工作区：{name}',
       'dialog.addFailed': '添加失败：{msg}',
     }
 
@@ -424,7 +436,7 @@ window.__ModuleLoader__.load({
       'quota.updated': 'Updated',
       'quota.unavailable': 'Quota unavailable',
       title: 'Codex servers',
-      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, its source folders become that workspace\'s directories, and editing the workspace name or source folders in DSH is written back to the remote Codex project. The sidebar workspace tree shows server → Codex project → sessions. The server menu\'s Refresh project workspaces action refreshes project workspaces; the project workspace context menu offers Refresh sessions, which imports interactive conversations from the Codex project folders and appends new remote visible messages to the matching DSH sessions. Continuing a conversation in DSH writes to the same Codex thread. Server rows no longer show the native + button; add a local project from the server menu\'s Add local project… action. Click the Codex glyph to open the server menu. Remote Codex goals use DSH\'s native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH never creates a local Goal for them. Command, file-change and permission approvals are shown in DSH and answered back to the remote app-server.',
+      intro: 'Maintain remote Codex servers here. This plugin does not depend on dsh-remote: every Codex project on a server becomes its own workspace, its source folders become that workspace\'s directories, and editing the workspace name or source folders in DSH is written back to the remote Codex project. The sidebar workspace tree shows server → Codex project → sessions. The server menu\'s Refresh project workspaces action refreshes project workspaces; the project workspace context menu offers Refresh sessions, which imports interactive conversations from the Codex project folders and appends new remote visible messages to the matching DSH sessions. Continuing a conversation in DSH writes to the same Codex thread. Server rows no longer show the native + button; add a workspace from the server menu\'s Add workspace… action. Click the Codex glyph to open the server menu. Remote Codex goals use DSH\'s native GoalBar and can be continued, paused, edited or cleared from DSH; a remote Codex app-server executes them and DSH never creates a local Goal for them. Command, file-change and permission approvals are shown in DSH and answered back to the remote app-server.',
       loading: 'Loading servers…',
       loadFailed: 'Failed to load: {msg}',
       empty: 'No Codex servers yet. Choose Add server to begin.',
@@ -464,8 +476,7 @@ window.__ModuleLoader__.load({
       'menu.testSsh': 'Test SSH connection',
       'menu.openSettings': 'Server settings',
       'menu.copyServer': 'Copy server info',
-      'menu.addLocalProject': 'Add local project…',
-      'menu.uploadLocalProject': 'Upload local files to server',
+      'menu.addWorkspace': 'Add workspace…',
       'menu.downloadLocalProject': 'Sync server changes to local',
       'menu.gitSync': 'Git sync',
       'approval.waitingForDecision': 'An approval or question needs your attention',
@@ -514,9 +525,6 @@ window.__ModuleLoader__.load({
       'toast.copied': 'Server info copied',
       'toast.copyFailed': 'Copy failed',
       'toast.settingsUnavailable': 'Edit this server in Settings → Codex Servers',
-      'toast.uploading': 'Uploading local project: {name}',
-      'toast.uploaded': 'Uploaded to server: {name}',
-      'toast.uploadFailed': 'Upload failed: {msg}',
       'toast.downloading': 'Syncing from server: {name}',
       'toast.downloaded': 'Synced to local: {name}',
       'toast.downloadFailed': 'Download failed: {msg}',
@@ -527,27 +535,30 @@ window.__ModuleLoader__.load({
       'toast.gitSyncFailed': 'Git sync failed: {msg}',
       'toast.gitNotSameRepository': 'The local and remote directories are no longer clones of the same Git repository. Refresh and try again.',
       'toast.gitBranchMismatch': 'The local and remote repositories are on different branches. Put both workspaces on the same branch first.',
-      'dialog.addTitle': 'Add local project to {server}',
-      'dialog.addIntro': 'Choose a project folder on this computer. Its files are uploaded to the server, and a project workspace handled by the remote Codex is created under that server.',
+      'dialog.addTitle': 'Add workspace',
+      'dialog.local': 'Local',
+      'dialog.map': 'Allow Codex on {server} to read and write this folder live',
+      'dialog.mapHint': 'Trust this server before enabling access. Edits and deletions affect the original files. Keep the DSH host online.',
+      'menu.unmap': 'Disconnect local folder mapping',
+      'menu.unmapConfirm': 'Disconnect server access to this folder? Active work may be interrupted.',
+      'toast.unmapped': 'Mapping removed. This workspace is local again.',
+      'dialog.online': 'Mounted',
+      'dialog.offline': 'Offline. Reconnects on the next message',
+      'dialog.remote': 'Remote',
+      'dialog.addIntro': 'Use a folder on the device running DSH. Files stay on that device.',
+      'dialog.listFailed': 'Cannot list remote folders. Enter a path manually.',
       'dialog.localPath': 'Local project folder',
       'dialog.localPathPlaceholder': 'For example D:\\ai_workspace\\my-project',
       'dialog.chooseFolder': 'Choose folder…',
       'dialog.picking': 'Choosing folder…',
       'dialog.remotePath': 'Directory on the server',
       'dialog.remotePlaceholder': 'For example C:\\WorkSpace\\my-project',
-      'dialog.remoteHint': 'Must be under the server remote directory ({root}); the local folder name is used by default.',
-      'dialog.upload': 'Upload local project files to the server',
-      'dialog.overwrite': 'Allow using an existing non-empty remote directory (merge upload; same-named files are overwritten)',
-      'dialog.remoteExists': 'The server directory {path} exists and is not empty. Select the option above to continue.',
-      'dialog.existing': 'This local project is already added to the server; submitting again re-uploads the local files.',
-      'dialog.conflict': 'The server directory is already used by another local project: {path}',
+      'dialog.remoteHint': 'Choose an existing folder under {root} on {server}, or enter its full path.',
       'dialog.chooseUnavailable': 'The system folder chooser is unavailable; type the path manually.',
-      'dialog.invalidLocal': 'Choose or type a local project folder.',
-      'dialog.invalidRemote': 'Enter a project directory on the server.',
       'dialog.cancel': 'Cancel',
-      'dialog.add': 'Add project',
-      'dialog.adding': 'Uploading and registering…',
-      'dialog.added': 'Project added: {name}',
+      'dialog.add': 'Add workspace',
+      'dialog.adding': 'Adding…',
+      'dialog.added': 'Workspace added: {name}',
       'dialog.addFailed': 'Failed to add: {msg}',
     }
 
@@ -851,18 +862,14 @@ window.__ModuleLoader__.load({
       return parts[parts.length - 1] || ''
     }
 
-    function joinRemotePath(root, name) {
-      const base = String(root || '').replace(/[\\/]+$/, '')
-      const leaf = String(name || '').replace(/^[\\/]+/, '')
-      if (!base || !leaf) return base
-      const joiner = /^[A-Za-z]:[\\/]/.test(base) || base.includes('\\') ? '\\' : '/'
-      return base + joiner + leaf
+    function joinRemotePath(root,name) {
+      return String(root || '').replace(/[\\/]+$/, '') + (/^[A-Za-z]:/.test(root) ? '\\' : '/') + name
     }
 
-    function openLocalProjectDialog(server) {
+    function openWorkspaceDialog(server) {
       if (!server || !server.id) return
       try {
-        window.dispatchEvent(new CustomEvent(LOCAL_PROJECT_DIALOG_EVENT, { detail: { server } }))
+        window.dispatchEvent(new CustomEvent(WORKSPACE_DIALOG_EVENT, { detail: { server } }))
       } catch {}
     }
 
@@ -910,25 +917,25 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    async function syncLocalProjectFiles(project, direction, t) {
+    async function syncLocalProjectFiles(project, t) {
       if (!project) return
       const name = project.name || basenameAny(project.localPath) || project.remotePath || ''
-      showRemoteCodexToast(t(direction === 'upload' ? 'toast.uploading' : 'toast.downloading', { name }), 'info')
+      showRemoteCodexToast(t('toast.downloading', { name }), 'info')
       try {
         const data = await api('POST', LOCAL_PROJECT_SYNC_PATH, {
           serverId: project.serverId,
           localPath: project.localPath,
           remotePath: project.remotePath,
-          direction,
+          direction: 'download',
         })
         if (!data || data.ok === false) throw new Error((data && data.error) || 'request failed')
-        showRemoteCodexToast(t(direction === 'upload' ? 'toast.uploaded' : 'toast.downloaded', { name }), 'success')
+        showRemoteCodexToast(t('toast.downloaded', { name }), 'success')
         // A tar transfer may include a `.git` directory, which can change
         // whether the two folders are clones of the same repository.
         try { window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed')) } catch {}
       } catch (error) {
         const message = firstLine(error && error.message) || 'request failed'
-        showRemoteCodexToast(t(direction === 'upload' ? 'toast.uploadFailed' : 'toast.downloadFailed', { msg: message }), 'error')
+        showRemoteCodexToast(t('toast.downloadFailed', { msg: message }), 'error')
       }
     }
 
@@ -1088,8 +1095,19 @@ window.__ModuleLoader__.load({
         const key = String('workspace:' + id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
         // Server rows use the Codex glyph as their only trailing action. Hide
         // the native plus button as well as the ellipsis; local projects are
-        // still added from the server menu's "Add local project…" action.
+        // still added from the server menu's "Add workspace…" action.
         return '[data-row-key="' + key + '"] > span:last-child button { display: none !important; }'
+      }).join('\n')
+    }
+
+    function cloudBadgeCss(ids) {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linejoin="round"><path d="M7 19a5 5 0 0 1-1-9.9 7 7 0 0 1 13.4 1.5A4.3 4.3 0 0 1 18 19Z"/></svg>'
+      const mask = 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '") center / 15px 15px no-repeat'
+      return ids.map(id => {
+        const row = '[data-row-key=' + JSON.stringify('workspace:' + id) + ']'
+        return row + ' > span:last-child { order: 3; }' + row +
+          '::after { content: ""; order: 2; flex: none; width: 16px; height: 20px; pointer-events: none;' +
+          'background: var(--dsw-alias-label-secondary); -webkit-mask: ' + mask + '; mask: ' + mask + '; }'
       }).join('\n')
     }
 
@@ -1251,7 +1269,12 @@ window.__ModuleLoader__.load({
         if (fetched.current) return
         fetched.current = true
         let alive = true
+        let revision = 0
         const load = () => {
+          const current = ++revision
+          mappingRequest({action:'list'}).then(data=>{
+            if (alive && current === revision) mappingByWorkspace = new Map(data.mappings.filter(m=>m.workspaceId).map(m=>[m.workspaceId,m]))
+          }).catch(()=>{})
           api('GET', SERVERS_PATH).then((data) => {
             if (!alive) return
             const value = typeof data.workspaceRoot === 'string' ? data.workspaceRoot : ''
@@ -1406,6 +1429,10 @@ window.__ModuleLoader__.load({
       }
       const owners = new Map()
       const projectOwners = new Map()
+      for (const server of servers || []) {
+        if (server.serverWorkspaceId) owners.set(server.serverWorkspaceId, server)
+        for (const id of server.projectWorkspaceIds || []) projectOwners.set(id, server)
+      }
       if (serverByPath.size) {
         for (const workspace of workspaces || []) {
           const item = workspace || {}
@@ -1419,6 +1446,7 @@ window.__ModuleLoader__.load({
           }
           if (!id) continue
           for (const [base, candidate] of serverByPath) {
+            if (Array.isArray(candidate.projectWorkspaceIds)) continue
             if (!path.startsWith(base + '/')) continue
             projectOwners.set(id, candidate)
             break
@@ -1432,6 +1460,7 @@ window.__ModuleLoader__.load({
       // trigger. Project workspaces under a server keep DSH's native look.
       const css = [
         codexLogoCss([...owners.keys()]),
+        cloudBadgeCss([...projectOwners.keys()]),
         accountQuotaCss(accountServer, accountServer ? quotas[accountServer.id] : null),
         codexServerActionCss([...owners.keys()]),
       ].filter(Boolean).join('\n')
@@ -1566,14 +1595,6 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M12 11v5M9.5 13.5h5' }))
     }
 
-    function MenuUploadIcon(props) {
-      const size = props && props.size ? props.size : 16
-      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-        h('path', { d: 'M12 16V4' }),
-        h('path', { d: 'M7 9l5-5 5 5' }),
-        h('path', { d: 'M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3' }))
-    }
-
     function MenuDownloadIcon(props) {
       const size = props && props.size ? props.size : 16
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
@@ -1592,329 +1613,148 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M6 19c0-4 3-6 6-6h1a5 5 0 0 0 5-5' }))
     }
 
-    function LocalProjectDialog(props) {
-      const translate = props && typeof props.t === 'function' ? props.t : runtimeT
-      const [request, setRequest] = React.useState(null)
+    function WorkspaceDialog(props) {
+      const t = props?.t || runtimeT
+      const [server, setServer] = React.useState(null)
+      const [location, setLocation] = React.useState('local')
+      const [mapped, setMapped] = React.useState(false)
+      const [mappings, setMappings] = React.useState([])
       const [localPath, setLocalPath] = React.useState('')
       const [remotePath, setRemotePath] = React.useState('')
-      const [remoteTouched, setRemoteTouched] = React.useState(false)
-      const [upload, setUpload] = React.useState(true)
-      const [overwrite, setOverwrite] = React.useState(false)
+      const [folders, setFolders] = React.useState([])
       const [busy, setBusy] = React.useState(false)
       const [picking, setPicking] = React.useState(false)
-      const [needOverwrite, setNeedOverwrite] = React.useState(false)
-      const [existing, setExisting] = React.useState(false)
-      const [warning, setWarning] = React.useState('')
-      const [message, setMessage] = React.useState('')
-
+      const [error, setError] = React.useState('')
+      const locked = busy || picking
+      const local = location === 'local'
       React.useEffect(() => {
-        const onOpen = (event) => {
-          const server = event && event.detail && event.detail.server
-          if (!server || !server.id) return
-          setRequest({ server })
+        function open(event) {
+          if (!event.detail?.server?.id || server) return
+          setServer(event.detail.server)
+          setLocation('local')
+          setMapped(false)
+          setMappings([])
           setLocalPath('')
           setRemotePath('')
-          setRemoteTouched(false)
-          setUpload(true)
-          setOverwrite(false)
-          setBusy(false)
-          setPicking(false)
-          setNeedOverwrite(false)
-          setExisting(false)
-          setWarning('')
-          setMessage('')
+          setFolders([])
+          setError('')
         }
-        window.addEventListener(LOCAL_PROJECT_DIALOG_EVENT, onOpen)
-        return () => window.removeEventListener(LOCAL_PROJECT_DIALOG_EVENT, onOpen)
-      }, [])
-
+        window.addEventListener(WORKSPACE_DIALOG_EVENT, open)
+        return () => window.removeEventListener(WORKSPACE_DIALOG_EVENT, open)
+      }, [server])
       React.useEffect(() => {
-        if (!request) return undefined
-        const onKey = (event) => {
-          if (event.key !== 'Escape' || busy || picking) return
-          event.stopPropagation()
-          setRequest(null)
-        }
-        window.addEventListener('keydown', onKey, true)
-        return () => window.removeEventListener('keydown', onKey, true)
-      }, [request, busy, picking])
-
-      if (!request || !request.server) return null
-      const server = request.server
-      const root = String(server.remotePath || '')
-      const computedRemote = joinRemotePath(root, basenameAny(localPath))
-      const effectiveRemote = remoteTouched ? remotePath : computedRemote
-
-      const close = () => {
-        if (busy) return
-        setRequest(null)
-      }
-
-      const chooseFolder = async () => {
-        if (busy || picking) return
-        setMessage('')
+        if (!server || local) return
+        const controller = new AbortController()
+        const {signal} = controller
+        api('POST', WORKSPACE_FOLDERS_PATH, {serverId:server.id}, signal).then(data => {
+          if (!signal.aborted) setFolders(data.folders || [])
+        }).catch(() => { if (!signal.aborted) setError(t('dialog.listFailed')) })
+        return () => controller.abort()
+      }, [server, local])
+      React.useEffect(()=>{
+        if(!server || !local)return
+        let active=true
+        mappingRequest({action:'list'}).then(({mappings})=>{
+          if(active)setMappings(mappings.filter(item=>item.serverId===server.id))
+        }).catch(()=>{})
+        return ()=>{active=false}
+      },[server,local])
+      if (!server) return null
+      const close = () => { if (!locked) setServer(null) }
+      const path = (local ? localPath : remotePath).trim()
+      const choose = async () => {
         setPicking(true)
+        setError('')
         try {
           const ctx = runtimeCtx
-          const ui = (ctx && typeof ctx.get === 'function' && ctx.get('uiWorkspace')) || (ctx && ctx.uiWorkspace)
-          let picked
-          if (ui && typeof ui.pickDirectory === 'function') {
-            picked = await ui.pickDirectory()
-          } else {
-            const remote = (ctx && typeof ctx.get === 'function' && ctx.get('remote')) || (ctx && ctx.remote)
-            const picker = (remote && remote.directoryPicker)
-              || (ctx && typeof ctx.get === 'function' && ctx.get('remote:directoryPicker'))
-            if (!picker || typeof picker.pick !== 'function') {
-              setMessage(translate('dialog.chooseUnavailable'))
-              return
-            }
-            const result = await picker.pick()
-            if (result && result.ok === false) {
-              throw new Error((result.error && result.error.message) || 'directory picker failed')
-            }
-            picked = result && result.ok === true ? result.value : result
-          }
-          if (typeof picked === 'string' && picked.trim()) {
-            setLocalPath(picked.trim())
-            setRemoteTouched(false)
-            setOverwrite(false)
-            setNeedOverwrite(false)
-            setExisting(false)
-            setWarning('')
-            setMessage('')
-          }
-        } catch (error) {
-          const text = String((error && error.message) || error || '')
-          if (!/cancel/i.test(text)) setMessage(translate('dialog.chooseUnavailable'))
-        } finally {
-          setPicking(false)
-        }
+          const ui = ctx.get?.('uiWorkspace') || ctx.uiWorkspace
+          const picker = ctx.remote?.directoryPicker || ctx.get?.('remote:directoryPicker')
+          if (!ui?.pickDirectory && !picker?.pick) return setError(t('dialog.chooseUnavailable'))
+          const result = ui?.pickDirectory ? await ui.pickDirectory() : await picker.pick()
+          if (result?.ok === false) throw new Error(result.error?.message || t('dialog.chooseUnavailable'))
+          const picked = result?.ok === true ? result.value : result
+          if (typeof picked === 'string' && picked.trim()) setLocalPath(picked.trim())
+        } catch (e) { setError(firstLine(e.message)) }
+        finally { setPicking(false) }
       }
-
-      const checkProject = async () => {
-        const local = localPath.trim()
-        if (!local) {
-          setMessage(translate('dialog.invalidLocal'))
-          return undefined
-        }
-        const remoteValue = effectiveRemote.trim()
-        if (!remoteValue) {
-          setMessage(translate('dialog.invalidRemote'))
-          return undefined
-        }
-        setMessage('')
-        setWarning('')
-        try {
-          const data = await api('POST', LOCAL_PROJECT_CHECK_PATH, {
-            serverId: server.id,
-            localPath: local,
-            remotePath: remoteValue,
-          })
-          if (!data || data.ok === false) {
-            setMessage(translate('dialog.addFailed', { msg: firstLine((data && data.error) || 'request failed') }))
-            return undefined
-          }
-          if (data.localPath && data.localPath !== localPath) setLocalPath(data.localPath)
-          if (data.conflict) {
-            setMessage(translate('dialog.conflict', {
-              path: data.conflict.localPath || data.conflict.remotePath || '',
-            }))
-            setNeedOverwrite(false)
-            setExisting(false)
-            return data
-          }
-          const checked = { ...data }
-          setExisting(Boolean(data.existing))
-          if (data.existing && data.existing.path) {
-            checked.remotePath = data.existing.path
-            setRemotePath(data.existing.path)
-            setRemoteTouched(true)
-            setWarning(translate('dialog.existing'))
-          }
-          const needsOverwrite = Boolean(data.remoteExists && !data.remoteEmpty && !data.existing)
-          setNeedOverwrite(needsOverwrite)
-          if (!needsOverwrite) setOverwrite(false)
-          if (needsOverwrite) {
-            setWarning(translate('dialog.remoteExists', { path: data.remotePath || remoteValue }))
-          }
-          if (data.remotePath && !(data.existing && data.existing.path)) {
-            setRemotePath(data.remotePath)
-            setRemoteTouched(true)
-          }
-          return checked
-        } catch (error) {
-          setMessage(translate('dialog.addFailed', { msg: firstLine(error && error.message) || 'request failed' }))
-          return undefined
-        }
-      }
-
       const submit = async () => {
-        if (busy || picking) return
+        if (locked || !path) return
         setBusy(true)
+        setError('')
         try {
-          const checked = await checkProject()
-          if (!checked || checked.conflict) return
-          if (checked.remoteExists && !checked.remoteEmpty && !checked.existing && !overwrite) {
-            setWarning(translate('dialog.remoteExists', { path: checked.remotePath || effectiveRemote.trim() }))
-            return
-          }
-          const payload = {
-            serverId: server.id,
-            localPath: checked.localPath || localPath.trim(),
-            remotePath: checked.remotePath || effectiveRemote.trim(),
-            upload,
-            overwrite: overwrite || Boolean(checked.existing),
-          }
-          const data = await api('POST', LOCAL_PROJECT_PATH, payload)
-          if (!data || data.ok === false) throw new Error((data && data.error) || 'request failed')
-          const added = {
-            serverId: data.serverId || server.id,
-            serverName: data.serverName || server.name || server.host,
-            name: data.name || basenameAny(checked.localPath || localPath),
-            localPath: data.localPath || checked.localPath,
-            remotePath: data.remotePath || checked.remotePath,
-            workspacePath: data.workspacePath,
-            ...(data.git ? { git: data.git } : {}),
-            ...(data.workspaceId ? { workspaceId: data.workspaceId } : {}),
-          }
-          cachedLocalProjects = (cachedLocalProjects || []).filter((entry) => {
-            if (!entry) return false
-            return !(entry.serverId === added.serverId
-              && normalizeWorkspacePath(entry.localPath) === normalizeWorkspacePath(added.localPath))
-          })
-          cachedLocalProjects.push(added)
-          setRequest(null)
-          try { window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed')) } catch {}
-          showRemoteCodexToast(translate('dialog.added', { name: added.name }), 'success')
-          if (added.workspaceId) {
-            setTimeout(() => {
-              try {
-                const ctx = runtimeCtx
-                const ui = (ctx && typeof ctx.get === 'function' && ctx.get('uiWorkspace')) || (ctx && ctx.uiWorkspace)
-                if (ui && typeof ui.startSession === 'function') ui.startSession(added.workspaceId)
-              } catch {}
-            }, 250)
-          }
-        } catch (error) {
-          if (error && error.code === 'REMOTE_EXISTS') {
-            setNeedOverwrite(true)
-            setWarning(translate('dialog.remoteExists', { path: effectiveRemote.trim() }))
-          } else {
-            setMessage(translate('dialog.addFailed', { msg: firstLine(error && error.message) || 'request failed' }))
-          }
-        } finally {
-          setBusy(false)
-        }
+          const body = local ? {location, path} : {location, path, serverId: server.id}
+          const added = local && mapped
+            ? await mappingRequest({action:'add',path,serverId:server.id})
+            : await api('POST', ADD_WORKSPACE_PATH, body)
+          if (!added?.workspaceId) throw new Error(added?.error || 'Workspace unavailable')
+          setServer(null)
+          if (!local || mapped) window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed'))
+          showRemoteCodexToast(t('dialog.added', {name:added.name}), 'success')
+          try {
+            const ui = runtimeCtx.get?.('uiWorkspace') || runtimeCtx.uiWorkspace
+            ui?.startSession?.(added.workspaceId)
+          } catch {}
+        } catch (e) { setError(t('dialog.addFailed', {msg:firstLine(e.message)})) }
+        finally { setBusy(false) }
       }
-
-      return h('div', {
-        style: D.overlay,
-        onMouseDown: (event) => { if (event.target === event.currentTarget) close() },
-      },
-        h('div', {
-          style: D.panel,
-          role: 'dialog',
-          'aria-modal': 'true',
-          'aria-label': translate('dialog.addTitle', { server: server.name || server.host }),
-        },
-          h('div', { style: D.header },
-            h('h2', { style: D.title }, translate('dialog.addTitle', { server: server.name || server.host })),
-            h('button', {
-              type: 'button',
-              style: D.close,
-              disabled: busy,
-              onClick: close,
-              'aria-label': translate('dialog.cancel'),
-            }, '×')),
-          h('p', { style: D.hint }, translate('dialog.addIntro')),
-          h('div', { style: D.field },
-            h('span', { style: D.label }, translate('dialog.localPath')),
-            h('div', { style: D.row },
-              h('input', {
-                style: { ...S.input, flex: '1 1 auto', width: 'auto' },
-                type: 'text',
-                value: localPath,
-                spellCheck: false,
-                autoComplete: 'off',
-                placeholder: translate('dialog.localPathPlaceholder'),
-                autoFocus: true,
-                disabled: busy || picking,
-                onChange: (event) => {
-                  setLocalPath(event.target.value)
-                  setMessage('')
-                  setWarning('')
-                  setNeedOverwrite(false)
-                  setExisting(false)
-                  setOverwrite(false)
-                },
-              }),
-              h('button', {
-                type: 'button',
-                style: { ...S.secondary, opacity: busy || picking ? 0.55 : 1 },
-                disabled: busy || picking,
-                onClick: () => { void chooseFolder() },
-              }, picking ? translate('dialog.picking') : translate('dialog.chooseFolder')))),
-          h('div', { style: D.field },
-            h('span', { style: D.label }, translate('dialog.remotePath')),
-            h('input', {
-              style: S.input,
-              type: 'text',
-              value: effectiveRemote,
-              spellCheck: false,
-              autoComplete: 'off',
-              placeholder: translate('dialog.remotePlaceholder'),
-              disabled: busy || picking,
-              onChange: (event) => {
-                setRemotePath(event.target.value)
-                setRemoteTouched(true)
-                setMessage('')
-                setWarning('')
-                setNeedOverwrite(false)
-                setExisting(false)
-                setOverwrite(false)
-              },
+      const title = t('dialog.addTitle')
+      const items = ['local','remote'].map(value => ({
+        value, label:t('dialog.'+value), id:'rc-tab-'+value, panelId:'rc-panel-'+value,
+      }))
+      const change = value => { if (!locked) { setLocation(value); setError('') } }
+      const { Modal, SegmentedTabs, Input, Button, Checkbox } = primitives
+      const mapLabel = t('dialog.map',{server:server.name||server.host})
+      const changeMapping = value => {setMapped(value);setError('')}
+      const button = (label,onClick,primary=false,disabled=locked) => h(Button || 'button', {
+        type:'button', disabled, onClick,
+        ...(Button ? {variant:primary?'primary':'outline'} : {style:primary?S.button:S.secondary}),
+      },label)
+      const tabs = SegmentedTabs ? h(SegmentedTabs,{items,value:location,onChange:change,label:title})
+        : h('div',{role:'tablist','aria-label':title,style:D.row},items.map(item=>h('button',{
+          key:item.value,type:'button',role:'tab',id:item.id,'aria-controls':item.panelId,
+          'aria-selected':location===item.value,disabled:locked,onClick:()=>change(item.value),
+          style:location===item.value?S.button:S.secondary,
+        },item.label)))
+      const content = h('div',{style:{...A.stack,gap:14}},
+        tabs,
+        h('div',{role:'tabpanel',id:'rc-panel-'+location,'aria-labelledby':'rc-tab-'+location,style:A.stack},
+          h('p',{style:D.hint},local?t('dialog.addIntro'):t('dialog.remoteHint',{server:server.name||server.host,root:server.remotePath})),
+          h('label',{htmlFor:'rc-folder',style:D.label},t(local?'dialog.localPath':'dialog.remotePath')),
+          h('div',{style:D.row},
+            h(Input || 'input',{id:'rc-folder',disabled:locked,value:local?localPath:remotePath,
+              style:{...(Input?{}:S.input),flex:1,minWidth:0},autoComplete:'off',
+              placeholder:local?t('dialog.localPathPlaceholder'):joinRemotePath(server.remotePath,'my-project'),
+              onChange:e=>{(local?setLocalPath:setRemotePath)(e.target.value);setError('')},
+              onKeyDown:e=>{if(e.key==='Enter'&&!e.nativeEvent?.isComposing){e.preventDefault();void submit()}},
             }),
-            h('span', { style: D.hint }, translate('dialog.remoteHint', { root }))),
-          h('label', { style: D.checkRow },
-            h('input', {
-              type: 'checkbox',
-              checked: upload,
-              disabled: busy || picking,
-              onChange: (event) => {
-                setUpload(event.target.checked)
-                setMessage('')
-                setWarning('')
-                setNeedOverwrite(false)
-                setOverwrite(false)
-              },
-            }),
-            h('span', null, translate('dialog.upload'))),
-          needOverwrite ? h('label', { style: D.checkRow },
-            h('input', {
-              type: 'checkbox',
-              checked: overwrite,
-              disabled: busy || picking,
-              onChange: (event) => {
-                setOverwrite(event.target.checked)
-                setMessage('')
-              },
-            }),
-            h('span', null, translate('dialog.overwrite'))) : null,
-          warning ? h('p', { style: D.warning }, warning) : null,
-          message ? h('p', { style: D.error }, message) : null,
-          h('div', { style: D.footer },
-            h('button', {
-              type: 'button',
-              style: S.secondary,
-              disabled: busy,
-              onClick: close,
-            }, translate('dialog.cancel')),
-            h('button', {
-              type: 'button',
-              style: { ...S.button, opacity: busy ? 0.55 : 1 },
-              disabled: busy || picking,
-              onClick: () => { void submit() },
-            }, busy ? translate('dialog.adding') : translate('dialog.add')))))
+            local && button(t(picking?'dialog.picking':'dialog.chooseFolder'),choose)),
+          local && (Checkbox
+            ? h(Checkbox,{checked:mapped,label:mapLabel,disabled:locked,onChange:changeMapping})
+            : h('label',{style:D.checkRow},h('input',{type:'checkbox',checked:mapped,disabled:locked,
+                onChange:e=>changeMapping(e.target.checked)}),mapLabel)),
+          local && mapped && h('p',{style:D.warning},t('dialog.mapHint')),
+          local && mappings.map(item=>h('div',{key:item.id,style:D.row},
+            h('div',{style:{...D.hint,flex:1,overflowWrap:'anywhere'}},
+              h('div',null,item.root),t(item.online?'dialog.online':'dialog.offline')),
+            button(t('menu.unmap'),async()=>{
+              setBusy(true)
+              try {
+                if(await disconnectMapping(item,t))setMappings(list=>list.filter(m=>m.id!==item.id))
+              } catch(e) { setError(firstLine(e.message)) }
+              finally { setBusy(false) }
+            }))),
+          !local && folders.length>0 && h('select',{style:S.input,disabled:locked,
+            'aria-label':t('dialog.chooseFolder'),value:folders.includes(remotePath)?remotePath:'',
+            onChange:e=>{setRemotePath(e.target.value);setError('')}},
+            h('option',{value:'',disabled:true},t('dialog.chooseFolder')),
+            folders.map(folder=>h('option',{key:folder,value:folder},folder))),
+          error && h('p',{role:'alert',style:D.error},error)))
+      const footer = h('div',{style:D.footer},button(t('dialog.cancel'),close),
+        button(t(busy?'dialog.adding':'dialog.add'),submit,true,locked||!path))
+      if (Modal) return h(Modal,{open:true,title,closeLabel:t('dialog.cancel'),onClose:close,footer},content)
+      return h('div',{style:D.overlay,onMouseDown:e=>{if(e.target===e.currentTarget)close()}},
+        h('div',{role:'dialog','aria-modal':true,'aria-label':title,style:D.panel,onKeyDown:e=>{if(e.key==='Escape')close()}},
+          h('h2',{style:D.title},title),content,footer))
     }
 
     function remoteGoalSnapshot(goal, sessionId) {
@@ -2170,9 +2010,10 @@ window.__ModuleLoader__.load({
         }).catch(err=>{if (!signal.aborted){setError(err.message);setProjects([])}})
         return ()=>controller.abort()
       },[revision])
-      React.useEffect(()=>hosted?.subscribe(items=>{
+      React.useEffect(()=>hosted?.subscribe((items,requested)=>{
         setBindings(items)
-        if(items.length)setKey(old=>old || JSON.stringify([items[0].workspaceId,items[0].projectId]))
+        if(requested)setKey(JSON.stringify([requested.workspaceId,requested.projectId]))
+        else if(items.length)setKey(old=>old || JSON.stringify([items[0].workspaceId,items[0].projectId]))
       }),[hosted])
       const choices=[
         ...bindings.map(item=>({...item,hosted:true,key:JSON.stringify([item.workspaceId,item.projectId]),
@@ -3113,7 +2954,7 @@ window.__ModuleLoader__.load({
             { key: event.sequence },
             h("span", null, "#" + event.sequence + " " + (event.itemType || event.type) + (event.status ? " \xB7 " + event.status : "")),
             event.item?.text ? h("p", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, event.item.text) : null
-          )), approvalNodes = approvals.map((item) => h(
+          )), approvalNodes = approvals.map((item) => item.state && item.state !== "live" ? h("li", { key: item.requestId }, item.state === "awaitingConfirmation" ? (item.decision === "allowOnce" ? "\u5DF2\u5141\u8BB8\u4E00\u6B21" : "\u5DF2\u62D2\u7EDD") + "\uFF0C\u7B49\u5F85\u8FDC\u7AEF\u786E\u8BA4" + (item.decidedAt ? " \xB7 " + new Date(item.decidedAt).toLocaleString() : "") : "\u5BA1\u6279\u8BF7\u6C42\u5DF2\u5931\u8054\uFF0C\u8BF7\u7B49\u5F85\u91CD\u65B0\u8FDE\u63A5\u5E76\u6838\u5BF9\u8FDC\u7AEF\u72B6\u6001") : h(
             "li",
             { key: item.requestId },
             h("p", null, item.method === "item/fileChange/requestApproval" ? "\u6587\u4EF6\u4FEE\u6539\u5BA1\u6279" : "\u547D\u4EE4\u5BA1\u6279"),
@@ -3307,7 +3148,7 @@ window.__ModuleLoader__.load({
       }
 
       // src/hosted/dsh/hosted-dsh-panel-registration.js
-      function registerHostedDshPanel({ ctx, React, invoke, resolveProject, readCursor, applyEvents }) {
+      function registerHostedDshPanel({ ctx, React, invoke, resolveProject, readCursor, applyEvents, openSettings }) {
         if (typeof ctx?.effect != "function" || typeof resolveProject != "function" || typeof invoke != "function" || typeof readCursor != "function" || typeof applyEvents != "function") throw new Error("Configured DSH task panel required");
         let h = React.createElement, Panel = createHostedTaskPanel(React), listeners = /* @__PURE__ */ new Set(), selected = null, show = (project) => {
           selected = project;
@@ -3339,7 +3180,9 @@ window.__ModuleLoader__.load({
           order: 146,
           resolve(target) {
             let project = resolveProject(target);
-            return !project?.workspaceId || !project.projectId ? [] : [{ id: "hostedTasks", label: "\u6258\u7BA1\u4EFB\u52A1", run: () => show(project) }];
+            return !project?.workspaceId || !project.projectId ? [] : [{ id: "hostedTasks", label: "\u6258\u7BA1\u4EFB\u52A1", run: () => {
+              resolveProject(project)?.projectId === project.projectId && (openSettings?.(project) || show(project));
+            } }];
           }
         }), "remote-codex: hosted task project menu"), ctx.effect(() => ctx.slots.inject("shell.overlay", () => ctx.slots.register({
           name: "shell.overlay",
@@ -3412,9 +3255,23 @@ window.__ModuleLoader__.load({
       function installHostedDshBrowser(ctx, React, request, { indexedDB = globalThis.indexedDB, pollMs = 3e4 } = {}) {
         if (typeof request != "function") throw new Error("Authenticated DSH browser request required");
         let bindings = /* @__PURE__ */ new Map(), cache = createHostedBrowserEventCache(indexedDB), listeners = /* @__PURE__ */ new Set(), snapshot = [], refreshNow = () => {
-        }, panel = registerHostedDshPanel({
+        }, requested = null, panel = registerHostedDshPanel({
           ctx,
           React,
+          openSettings(project) {
+            try {
+              let nav = ctx.get?.("settingsNavigation") || ctx.settingsNavigation;
+              if (typeof nav?.open != "function") return !1;
+              requested = project, nav.open({ section: "remote-codex-tasks" });
+            } catch {
+              return requested = null, !1;
+            }
+            if (requested && listeners.size) {
+              for (let listener of listeners) listener(snapshot, requested);
+              requested = null;
+            }
+            return !0;
+          },
           invoke: async (input) => {
             let result = await request("POST", "/dsh-remote-codex/hosted-task", input);
             if (result?.ok !== !0) throw new Error("Hosted operation not confirmed");
@@ -3425,7 +3282,7 @@ window.__ModuleLoader__.load({
           applyEvents: (...args) => cache.applyEvents(...args)
         });
         function publish() {
-          panel.checkSelection();
+          panel.checkSelection(), requested && bindings.get(requested.workspaceId)?.projectId !== requested.projectId && (requested = null);
           let next = [...bindings.values()];
           if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
             snapshot = next;
@@ -3456,7 +3313,7 @@ window.__ModuleLoader__.load({
         }, "remote-codex: hosted binding discovery"), {
           Panel: panel.Panel,
           subscribe(listener) {
-            return listeners.add(listener), listener(snapshot), () => listeners.delete(listener);
+            return listeners.add(listener), listener(snapshot, requested), requested = null, () => listeners.delete(listener);
           },
           refresh: () => refreshNow()
         };
@@ -3520,10 +3377,10 @@ window.__ModuleLoader__.load({
       }, (props) => h(CodexLogoStyleLayer, props))), 'remote-codex: workspace logo layer')
       ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
-        id: 'remote-codex-local-project-dialog',
+        id: 'remote-codex-workspace-dialog',
         order: 200,
         locale: NS,
-      }, LocalProjectDialog)), 'remote-codex: local project dialog')
+      }, WorkspaceDialog)), 'remote-codex: workspace dialog')
       ctx.slots.inject('contextMenu.icon', function* () {
         for (const [key, Icon] of Object.entries({
           'remote-codex.refresh': MenuRefreshIcon,
@@ -3531,7 +3388,6 @@ window.__ModuleLoader__.load({
           'remote-codex.settings': MenuSettingsIcon,
           'remote-codex.copy': MenuCopyIcon,
           'remote-codex.addProject': MenuAddProjectIcon,
-          'remote-codex.upload': MenuUploadIcon,
           'remote-codex.download': MenuDownloadIcon,
           'remote-codex.gitSync': MenuGitSyncIcon,
         })) yield ctx.slots.register({ name: 'contextMenu.icon', key }, Icon)
@@ -3540,10 +3396,10 @@ window.__ModuleLoader__.load({
         const serverId = server.id
         return [
           {
-            id: 'addLocalProject',
-            label: t('menu.addLocalProject'),
+            id: 'addWorkspace',
+            label: t('menu.addWorkspace'),
             icon: { key: 'remote-codex.addProject' },
-            run: () => openLocalProjectDialog(server),
+            run: () => openWorkspaceDialog(server),
           },
           {
             id: 'refresh',
@@ -3622,6 +3478,15 @@ window.__ModuleLoader__.load({
         target: 'workspace',
         order: 145,
         resolve: (target) => {
+          const mapping = mappingByWorkspace.get(target?.workspaceId)
+          if (mapping) return [{
+            id:'unmap',label:t('menu.unmap'),separatorBefore:true,
+            run:async()=>{
+              try {
+                await disconnectMapping(mapping,t)
+              } catch(e) { showRemoteCodexToast(firstLine(e.message),'error') }
+            },
+          }]
           const server = codexProjectServerForTarget(target)
           const gitProject = gitSyncProjectForTarget(target)
           if (!server && !gitProject) return []
@@ -3658,17 +3523,10 @@ window.__ModuleLoader__.load({
           if (gitSyncProjectForTarget(target)) return []
           return [
             {
-              id: 'upload',
-              label: t('menu.uploadLocalProject'),
-              icon: { key: 'remote-codex.upload' },
-              separatorBefore: true,
-              run: () => { void syncLocalProjectFiles(project, 'upload', t) },
-            },
-            {
               id: 'download',
               label: t('menu.downloadLocalProject'),
               icon: { key: 'remote-codex.download' },
-              run: () => { void syncLocalProjectFiles(project, 'download', t) },
+              run: () => { void syncLocalProjectFiles(project, t) },
             },
           ]
         },

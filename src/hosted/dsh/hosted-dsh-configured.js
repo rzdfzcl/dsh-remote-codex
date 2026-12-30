@@ -78,7 +78,7 @@ export function installConfiguredHostedDsh(ctx,{
       if(!binding||!workspace)return null
       const cwd=registry.environments?.mainDirectory?.(workspace.defaultEnvironmentId)
       const meta=readMeta(cwd)
-      if(!meta||meta.serverId!==binding.serverId||!exactRemotePath(meta.remotePath,binding.remotePath))return null
+      if(!meta||meta.mapping||meta.serverId!==binding.serverId||!exactRemotePath(meta.remotePath,binding.remotePath))return null
       return {binding,cwd}
     }
     inner.effect(()=>{

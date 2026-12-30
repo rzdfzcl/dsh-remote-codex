@@ -4,7 +4,7 @@
 import { createHostedTaskPanel } from '../ui/hosted-task-panel.js'
 import { createHostedDshBrowserClient } from './hosted-dsh-browser-client.js'
 
-export function registerHostedDshPanel({ ctx, React, invoke, resolveProject, readCursor, applyEvents }) {
+export function registerHostedDshPanel({ ctx, React, invoke, resolveProject, readCursor, applyEvents, openSettings }) {
   if (typeof ctx?.effect !== 'function' || typeof resolveProject !== 'function' || typeof invoke !== 'function' ||
       typeof readCursor !== 'function' || typeof applyEvents !== 'function') throw new Error('Configured DSH task panel required')
   const h = React.createElement
@@ -35,7 +35,10 @@ export function registerHostedDshPanel({ ctx, React, invoke, resolveProject, rea
     resolve(target) {
       const project = resolveProject(target)
       if (!project?.workspaceId || !project.projectId) return []
-      return [{id:'hostedTasks',label:'托管任务',run:()=>show(project)}]
+      return [{id:'hostedTasks',label:'托管任务',run:()=>{
+        if (resolveProject(project)?.projectId !== project.projectId) return
+        if (!openSettings?.(project)) show(project)
+      }}]
     },
   }),'remote-codex: hosted task project menu')
   ctx.effect(()=>ctx.slots.inject('shell.overlay',()=>ctx.slots.register({

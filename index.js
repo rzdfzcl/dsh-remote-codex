@@ -19,6 +19,7 @@ import {
   syncDshPermissions,
 } from './src/server/dsh-sync.js'
 import { registerServerApi } from './src/server/server-api.js'
+import { stopMappings } from './src/projects/live-mapping.js'
 import { installConfiguredHostedDsh } from './src/hosted/dsh/hosted-dsh-configured.js'
 import { closeTurnConnections } from './src/codex/codex-turns.js'
 import { stopServerRetirement } from './src/remote/remote-projects.js'
@@ -63,7 +64,7 @@ export async function apply(ctx, config) {
   registerServerApi(ctx, config)
   installConfiguredHostedDsh(ctx)
   registerCodexWorkspaceWriteBack(ctx, config)
-  ctx.effect(() => () => { stopServerRetirement(); closeTurnConnections(); closeAllApprovalBridges() }, 'dsh-remote-codex: approval bridges')
+  ctx.effect(() => () => { stopMappings(); stopServerRetirement(); closeTurnConnections(); closeAllApprovalBridges() }, 'dsh-remote-codex: approval bridges')
 
   let restoreTimer
   const scheduleDefaultRestore = () => {

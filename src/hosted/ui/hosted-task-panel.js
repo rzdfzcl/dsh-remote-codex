@@ -135,7 +135,12 @@ export function createHostedTaskPanel(React) {
     const eventNodes=recentEvents.map(event=>h('li',{key:event.sequence},
       h('span',null,'#'+event.sequence+' '+(event.itemType||event.type)+(event.status?' · '+event.status:'')),
       event.item?.text?h('p',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},event.item.text):null))
-    const approvalNodes = approvals.map(item => h('li', { key: item.requestId },
+    const approvalNodes = approvals.map(item => item.state && item.state !== 'live'
+      ? h('li', { key: item.requestId }, item.state === 'awaitingConfirmation'
+        ? (item.decision === 'allowOnce' ? '已允许一次' : '已拒绝') + '，等待远端确认' +
+          (item.decidedAt ? ' · ' + new Date(item.decidedAt).toLocaleString() : '')
+        : '审批请求已失联，请等待重新连接并核对远端状态')
+      : h('li', { key: item.requestId },
       h('p', null, item.method === 'item/fileChange/requestApproval' ? '文件修改审批' : '命令审批'),
       item.review || item.command ? h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, item.review || item.command) : h('p', null, '缺少可核实详情'),
       h('button', { type: 'button', disabled: busy || !snapshot.connected || !capability('decideApproval') || item.allowOnce !== true,
