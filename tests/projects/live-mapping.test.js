@@ -27,6 +27,8 @@ const ssh2SftpInternalsCompatible=Boolean(SFTP)&&/^1\./.test(ssh2Version)
 test('SSHFS-Win takes a Cygwin mount path while the probe uses the Windows path',()=>{
   const {start,probe}=mappingCommands({remotePath:'D:\\My Projects\\mount\\workspace'},true)
   const decode=command=>Buffer.from(command.split(' ').at(-1),'base64').toString('utf16le')
+  assert.match(decode(start),/slave,uid=-1,gid=-1,/)
+  assert.match(decode(probe),/GetBaseException/)
   assert.ok(decode(start).includes(Buffer.from('/cygdrive/d/My Projects/mount').toString('base64')))
   assert.ok(decode(probe).includes(Buffer.from('D:\\My Projects\\mount\\proof').toString('base64')))
 })

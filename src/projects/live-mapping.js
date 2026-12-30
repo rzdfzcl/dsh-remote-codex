@@ -70,11 +70,13 @@ export function mappingCommands(m,windows){
         '$info=New-Object Diagnostics.ProcessStartInfo',
         '$info.FileName=$exe',
         '$info.UseShellExecute=$false',
-        '$info.Arguments=\' -f -o slave,cache=no,sshfs_sync localhost:/ "\'+$cygwin+\'"\'',
+        // Map SFTP ownership to the mounting Windows account. Otherwise WinFsp
+        // can deny access to the owner-only virtual root and proof before OPEN.
+        '$info.Arguments=\' -f -o slave,uid=-1,gid=-1,cache=no,sshfs_sync localhost:/ "\'+$cygwin+\'"\'',
         '$child=[Diagnostics.Process]::Start($info)',
         '$child.WaitForExit();exit $child.ExitCode',
       ].join('\n')),
-      probe:ps("$ErrorActionPreference='Stop';$p="+psPath(proof)+";[IO.File]::ReadAllText($p)"),
+      probe:ps("$ErrorActionPreference='Stop';$p="+psPath(proof)+";try{[IO.File]::ReadAllText($p)}catch{[Console]::Error.WriteLine($_.Exception.GetBaseException().GetType().Name);exit 1}"),
     }
   }
   return {
@@ -97,7 +99,8 @@ async function startTransport(target,m,signal,proof,authorized){
     signal.throwIfAborted()
     const child=spawn(target.sshBinary||'ssh',['-T','-o','ServerAliveInterval=10','-o','ServerAliveCountMax=3',
       ...sshArguments(target,commands.start)],{env:auth.env,windowsHide:true,stdio:'pipe'})
-    let detail=''
+    let detail='',receivedData=false
+    child.stdout.once('readable',()=>{receivedData=true})
     child.stderr.on('data',b=>{detail=(detail+b).slice(-500)})
     const close=()=>{child.stdin.destroy();child.stdout.destroy();child.kill();void auth.cleanup()}
     signal.addEventListener('abort',close,{once:true})
@@ -107,9 +110,14 @@ async function startTransport(target,m,signal,proof,authorized){
       child.stdin.on('error',resolve)
       serveMappedFiles(child.stdout,child.stdin,{...m,access:mappingAccess(m),proof,signal,authorized}).catch(resolve)
     })
-    return {done,probe:async()=>{
+    let probeError=''
+    const diagnostic=()=>receivedData ? probeError||detail.trim() :
+      'No SFTP response from the SSHFS command. Check the SSH client and remote SSHFS startup. '+detail.trim()
+    return {done,diagnostic,probe:async()=>{
       const r=await runSshCollect(target,commands.probe,{signal,timeoutMs:6000})
-      return r.exitCode===0 && r.stdout.trim()===proof
+      if(r.exitCode===0 && r.stdout.trim()===proof)return true
+      probeError=r.exitCode===0?'Mount verification token mismatch':r.stderr.trim().slice(-500)||`Probe exited with code ${r.exitCode}`
+      return false
     }}
   }catch(e){await auth.cleanup();throw e}
 }
@@ -155,9 +163,14 @@ export async function connectMapping(server,target,m,start=startTransport){
   const state={id:m.id,serverId:m.serverId,endpoint:m.endpoint,controller:new AbortController()}
   active.set(m.id,state)
   const {signal}=state.controller
-  const timer=setTimeout(()=>stop(state,new Error('SSHFS mount timed out. Check the remote SSHFS installation.')),30000)
+  let diagnostic
+  const timer=setTimeout(()=>{
+    const detail=diagnostic?.() || 'Check the remote SSHFS installation and mount permissions.'
+    stop(state,new Error('SSHFS mount timed out. '+detail))
+  },30000)
   state.readyPromise=(async()=>{
     const transport=await start(target,m,signal,randomUUID(),()=>state.ready && !signal.aborted)
+    diagnostic=transport.diagnostic
     state.probe=transport.probe
     transport.done.then(error=>stop(state,error),error=>stop(state,error))
     do{
