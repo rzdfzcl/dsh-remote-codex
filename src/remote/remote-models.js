@@ -67,7 +67,7 @@ function effortName(id) {
   return names[key] || (key ? key[0].toUpperCase() + key.slice(1) : String(id || ''))
 }
 
-function makeModel(id, name, description, priority, inputModalities = ['text']) {
+function makeModel(id, name, description, priority) {
   return {
     id,
     name: name || id,
@@ -75,7 +75,6 @@ function makeModel(id, name, description, priority, inputModalities = ['text']) 
     priority: Number.isFinite(Number(priority)) ? Number(priority) : 9999,
     contextWindow: 200000,
     defaultMaxTokens: 16384,
-    inputModalities: [...inputModalities],
     efforts: [],
     defaultEffort: '',
   }
@@ -115,7 +114,8 @@ function parseModelCatalog(text) {
       : (Array.isArray(item.inputModalities) ? item.inputModalities : [])
     const inputModalities = [...new Set(rawModalities.filter((value) => value === 'text' || value === 'image'))]
     if (rawModalities.length === 0 && item.supports_image_detail_original === true) inputModalities.push('image')
-    if (!inputModalities.includes('text')) inputModalities.unshift('text')
+    // DSH treats an omitted declaration as unknown, but ['text'] blocks attachments.
+    if (inputModalities.length && !inputModalities.includes('text')) inputModalities.unshift('text')
     models.push({
       id,
       name: typeof item.display_name === 'string' && item.display_name ? item.display_name : id,
@@ -123,7 +123,7 @@ function parseModelCatalog(text) {
       priority: Number(item.priority),
       contextWindow: Number(item.max_context_window) || Number(item.context_window) || 200000,
       defaultMaxTokens: Number(item.max_output_tokens) || 16384,
-      inputModalities,
+      ...(inputModalities.length ? { inputModalities } : {}),
       efforts,
       defaultEffort,
     })

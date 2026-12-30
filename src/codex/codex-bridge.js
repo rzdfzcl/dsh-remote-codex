@@ -87,10 +87,9 @@ const PROMPT_SOURCE_KINDS = new Set([
 ])
 
 function modelInputModalities(model) {
-  const values = Array.isArray(model?.inputModalities) ? model.inputModalities : []
-  const modalities = values.filter((value) => value === 'text' || value === 'image')
-  if (!modalities.includes('text')) modalities.unshift('text')
-  return [...new Set(modalities)]
+  // Some DSH clients require an explicit image declaration. When discovery
+  // is incomplete, expose the bridge's inputs and let Codex validate them.
+  return [...(model?.inputModalities ?? ['text', 'image'])]
 }
 
 export function isPromptMessage(message) {
@@ -318,7 +317,7 @@ export class RemoteCodexAdapter {
     if (permissions.approval) extraArgs.push('-c', `approval_policy='${permissions.approval}'`)
     const promptImages = collectPromptImages(options.messages, Boolean(threadId))
     if (promptImages.length > 0 && !modelInputModalities(selectedEntry).includes('image')) {
-      throw llmError(`Remote Codex model "${options.model}" does not declare image input.`, 'UNSUPPORTED_CONTENT')
+      throw llmError(`Remote Codex model "${options.model}" does not support image input.`, 'UNSUPPORTED_CONTENT')
     }
     const mapping = threadId && mappedRemoteThread(sessionId)
     const cwd = sessionProjectDirectory(sessionId, target, mapping, threadId)

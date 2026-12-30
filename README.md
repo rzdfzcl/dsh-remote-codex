@@ -16,7 +16,7 @@ DeepSeek Harness (DSH) plugin for using **Codex CLI on remote servers as the con
 - **Remote Codex mode only in Codex workspaces**: selecting a server or project workspace enters remote Codex mode; ordinary local workspaces keep the normal DSH model and behavior, and a Remote Codex selection is reverted there.
 - **Real remote Codex state**:
   - model list from remote `codex debug models` (for example GPT-6.3-Astra, GPT-6.2-Sol, ...);
-  - image input from DSH attachments: models whose remote catalog entry reports `image` in `input_modalities` accept pictures, which are uploaded to the server and sent as app-server `localImage` inputs or CLI `--image` arguments;
+  - image input from DSH attachments: direct sessions upload pictures to the server as app-server `localImage` inputs or CLI `--image` arguments. An explicit text-only catalog entry blocks pictures. If input capabilities are missing, remote Codex validates the request;
   - reasoning depth (`low`, `medium`, `high`, ...) from remote model metadata and config, passed as `--effort`;
   - DSH session permissions applied on each new Codex turn, including resumed threads. Changes take effect on the next turn. Auto uses workspace-write with on-request approval because DSH's local reviewer cannot inspect remote tool calls. Remote defaults apply when DSH session permissions are unavailable;
   - working directory is the project workspace's main remote directory (the first source folder; a server workspace without a project uses the remote user's home directory internally).
