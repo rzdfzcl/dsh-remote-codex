@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, mkdirSync, realpathSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -240,7 +240,87 @@ test('only undispatched work is requeued on restart, lost acknowledgement stays 
   await waitFor(id,'unknown')
   assert.equal(q.get(next.id).phase,'queued')
   assert.equal(calls.length,0)
+  assert.equal(q.get(id).receiptIssue,'legacy')
 })
+
+test('process exits at turn/start before saving a receipt and recovers without replay',async t=>{
+  const {dir,q,submit,start,waitFor}=setup(t)
+  const {id,cwd}=submit()
+  const child=spawnSync(process.execPath,['--input-type=module','-e',`
+    import { startWorker } from '../../src/managed/managed-worker.mjs'
+    import { writeSync } from 'node:fs'
+    startWorker(process.argv[1],{verify(){},connect:cwd=>({
+      send(){}, close(){},
+      async request(method,params){
+        if(method==='thread/start') return {thread:{id:'th',cwd}}
+        if(method==='turn/start'){
+          writeSync(1,params.clientUserMessageId)
+          process.exit(9)
+        }
+      }
+    })})
+  `,dir],{cwd:new URL('.',import.meta.url),encoding:'utf8',timeout:10000})
+  assert.equal(child.status,9,child.stderr)
+  assert.equal(q.get(id).phase,'submitting')
+  const calls=[]
+  start({connect:()=>({
+    send(){},close(){},
+    async request(method){
+      calls.push(method)
+      if(method==='thread/read') return {thread:{id:'th',cwd,turns:[
+        {id:'actual',status:'completed',items:[{type:'userMessage',clientId:child.stdout}]},
+      ]}}
+    },
+  })})
+  await waitFor(id,'completed')
+  assert.equal(q.get(id).turn,'actual')
+  assert.deepEqual(calls,['initialize','thread/read'])
+})
+
+for (const scenario of ['unique','none','duplicate','wrongDirectory','wrongThread']) {
+  test('lost managed acknowledgement after restart: ' + scenario, async t => {
+    const {q,submit,start,stop,waitFor,command}=setup(t)
+    const {id,cwd}=submit()
+    const calls=[]
+    let marker
+    const connect=()=>({
+      close(){}, send(){},
+      async request(method,params) {
+        calls.push(method)
+        if (method==='thread/start') return {thread:{id:'th',cwd}}
+        if (method==='turn/start') {
+          marker=params.clientUserMessageId
+          throw new Error('lost reply')
+        }
+        if (method==='thread/read') {
+          const message={type:'userMessage',clientId:marker}
+          const items=scenario==='none'?[]:scenario==='duplicate'?[message,message]:[message]
+          return {thread:{id:scenario==='wrongThread'?'other':'th',cwd:scenario==='wrongDirectory'?join(cwd,'other'):cwd,
+            turns:[{id:'matched',status:'completed',items},{id:'latest',status:'completed',items:[]}]}}
+        }
+      },
+    })
+    start({connect})
+    await waitFor(id,'unknown')
+    stop()
+    assert.match(marker,/^[a-f0-9-]{36}$/)
+    start({connect})
+    await sleep(50)
+    assert.equal(calls.filter(m=>m==='turn/start').length,1)
+    assert.equal(calls.filter(m=>m==='thread/read').length,1)
+    assert.ok(!calls.includes('thread/resume'))
+    const {job}=command({op:'read',id})
+    if (scenario==='unique') {
+      assert.equal(job.phase,'completed')
+      assert.equal(job.turn,'matched')
+    } else {
+      assert.equal(job.phase,'unknown')
+      assert.equal(job.turn,null)
+      assert.equal(job.receiptIssue,scenario.startsWith('wrong')?'mismatch':scenario)
+      assert.equal(command({op:'overview'}).rows[0].receiptIssue,job.receiptIssue)
+    }
+  })
+}
 
 test('a separate submitting process exits before a verified Git task runs and another client recovers its receipt',async t => {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()),'dsh managed-'))

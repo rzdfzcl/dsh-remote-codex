@@ -35,6 +35,9 @@ export function openQueue(dir = join(homedir(), '.dsh-remote-codex')) {
       kind TEXT NOT NULL, data TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS replay ON events(job,seq);
+    CREATE TABLE IF NOT EXISTS submission_markers (
+      job TEXT PRIMARY KEY, marker TEXT UNIQUE NOT NULL, issue TEXT NOT NULL DEFAULT 'pending'
+    );
     CREATE TABLE IF NOT EXISTS job_profiles (
       job TEXT PRIMARY KEY, digest TEXT NOT NULL, sandbox TEXT NOT NULL, cacheKey TEXT NOT NULL
     );
@@ -54,10 +57,17 @@ export function openQueue(dir = join(homedir(), '.dsh-remote-codex')) {
     }
   }
   const mapping = db.prepare('SELECT taskId,base,branch FROM worktrees WHERE project=? AND cwd=?')
+  const submission = db.prepare('SELECT marker,issue FROM submission_markers WHERE job=?')
+  function withReceipt(job) {
+    if (job?.phase === 'unknown' && !job.turn) {
+      job.receiptIssue = submission.get(job.id)?.issue ?? 'legacy'
+    }
+    return job
+  }
   function get(id) {
     const job = db.prepare('SELECT ' + fields + ' FROM jobs WHERE id=?').get(id)
     if (job) Object.assign(job,mapping.get(job.project,job.cwd))
-    return job
+    return withReceipt(job)
   }
   function online() {
     const lock = new DatabaseSync(join(dir,'worker.lock.sqlite'))
@@ -78,6 +88,7 @@ export function openQueue(dir = join(homedir(), '.dsh-remote-codex')) {
     if (more) rows.pop()
     const latest = db.prepare('SELECT at,data FROM events WHERE job=? AND kind=? ORDER BY seq DESC LIMIT 1')
     for (const row of rows) {
+      withReceipt(row)
       Object.assign(row,mapping.get(project,row.cwd))
       const progress = {}
       const delivery = latest.get(row.id,'delivery')
@@ -179,7 +190,7 @@ export function openQueue(dir = join(homedir(), '.dsh-remote-codex')) {
         }
         return get(id)
       }
-      if (op === 'list') return db.prepare('SELECT ' + fields + ' FROM jobs WHERE project=? ORDER BY rowid DESC LIMIT 100').all(project)
+      if (op === 'list') return db.prepare('SELECT ' + fields + ' FROM jobs WHERE project=? ORDER BY rowid DESC LIMIT 100').all(project).map(withReceipt)
       if (op === 'overview') return overview(project,before,grant?.taskId ?? null)
       if (nonce && !id) id = db.prepare('SELECT id FROM jobs WHERE nonce=? AND project=?').get(nonce,project)?.id
       if (!id) throw new Error('Task unavailable')

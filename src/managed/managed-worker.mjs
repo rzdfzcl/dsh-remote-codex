@@ -148,7 +148,15 @@ export function startWorker(dir, { limit = 2, connect = openServer, verify = ver
     }
     function lost() {
       if (finished || stopped || testing) return
+      if (recovering && !job.turn) return unresolved('unavailable')
       finish(['preparing','setup'].includes(q.get(id).phase) ? 'failed' : 'unknown')
+    }
+    function unresolved(issue) {
+      // Polling an ambiguous submission must not append duplicate status events.
+      q.db.prepare('UPDATE submission_markers SET issue=? WHERE job=? AND issue<>?').run(issue,id,issue)
+      finished = true
+      sessions.delete(id)
+      connection?.close()
     }
     function pollStep() {
       if (!stopped && q.get(id).cancel) controller.abort()
@@ -276,6 +284,23 @@ export function startWorker(dir, { limit = 2, connect = openServer, verify = ver
       await connection.request('initialize',{ clientInfo:{ name:'dsh-managed-worker',version:'1.0.0' },capabilities:{ experimentalApi:true } })
       if (finished) return
       connection.send({ method:'initialized' })
+      if (recovering && !job.turn) {
+        // Inspect passively. Never resume a thread or interrupt a turn on a guess.
+        const { marker } = q.db.prepare('SELECT marker FROM submission_markers WHERE job=?').get(id)
+        const { thread } = await connection.request('thread/read',{threadId:job.thread,includeTurns:true})
+        if (finished) return
+        if (thread?.id !== job.thread || !thread.cwd || resolve(thread.cwd) !== resolve(cwd)) return unresolved('mismatch')
+        const matches = thread.turns.flatMap(turn => (turn.items ?? [])
+          .filter(item => item.type === 'userMessage' && item.clientId === marker).map(() => turn))
+        if (!matches.length) return unresolved('none')
+        if (matches.length !== 1) return unresolved('duplicate')
+        const [match] = matches
+        if (typeof match.id !== 'string' || !match.id.trim()) return unresolved('unavailable')
+        job.turn = match.id
+        if (terminal.has(match.status)) return finish(match.status,match)
+        q.atomic(() => q.change(id,'unknown',job.thread,job.turn))
+        if (match.status !== 'inProgress') return lost()
+      }
       const config = recovering ? { cwd } : { cwd, model:job.model || undefined,
         sandbox:job.sandbox || 'workspace-write', approvalPolicy:job.approval || 'on-request' }
       const { thread } = job.thread
@@ -287,19 +312,22 @@ export function startWorker(dir, { limit = 2, connect = openServer, verify = ver
       if (recovering) {
         const result = await connection.request('thread/read',{ threadId:job.thread,includeTurns:true })
         if (finished) return
+        if (result.thread?.cwd && resolve(result.thread.cwd) !== resolve(cwd)) return lost()
         const turn = result.thread?.id === job.thread && result.thread.turns?.find(t => t.id === job.turn)
         if (!turn) return lost()
         if (terminal.has(turn.status)) return finish(turn.status,turn)
         if (turn.status !== 'inProgress') return lost()
       } else {
         if (thread.status?.type === 'active' || thread.turns?.at(-1)?.status === 'inProgress') return finish('failed')
+        const clientUserMessageId = randomUUID()
         const submit = q.atomic(() => {
           if (q.get(id).cancel) return false
+          q.db.prepare('INSERT INTO submission_markers(job,marker) VALUES(?,?)').run(id,clientUserMessageId)
           q.change(id,'submitting',job.thread)
           return true
         })
         if (!submit) return finish('cancelled')
-        const { turn } = await connection.request('turn/start',{ threadId:job.thread,
+        const { turn } = await connection.request('turn/start',{ threadId:job.thread,clientUserMessageId,
           input:[{ type:'text',text:job.prompt }],effort:job.effort || undefined })
         if (finished) return
         if (!turn?.id) return lost()
@@ -319,7 +347,8 @@ export function startWorker(dir, { limit = 2, connect = openServer, verify = ver
     for (const session of sessions.values()) session.poll()
     if (Date.now() >= retryAt) {
       retryAt = Date.now() + 15000
-      for (const job of q.db.prepare("SELECT id FROM jobs WHERE phase='unknown' AND turn IS NOT NULL").all()) {
+      for (const job of q.db.prepare(`SELECT id FROM jobs WHERE phase='unknown' AND thread IS NOT NULL
+        AND (turn IS NOT NULL OR EXISTS (SELECT 1 FROM submission_markers WHERE job=jobs.id))`).all()) {
         if (!sessions.has(job.id)) void run(q.get(job.id),true)
       }
     }

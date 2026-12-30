@@ -80,7 +80,7 @@ test('restore and publication have independent confirmations and respect a runni
 
 test('project activity requires a second click for the exact approval or cancellation and drops stale approvals',async ()=>{
   const code=readFileSync(new URL('../../client.js',import.meta.url),'utf8')
-  const panel=code.slice(code.indexOf('    function ProjectActivity('),code.indexOf('    function ProjectTasks('))
+  const panel=code.slice(code.indexOf('    function ReceiptIssue('),code.indexOf('    function ProjectTasks('))
   const hooks=[]
   let index,refreshes=0
   const React={

@@ -187,6 +187,13 @@ window.__ModuleLoader__.load({
       'task.clean': '相对基线暂无变更',
       'task.loading': '正在读取变更…',
       'task.unknown': '状态待确认',
+      'task.receipt.pending': '尚未收到轮次回执，等待执行器核查。',
+      'task.receipt.legacy': '旧任务缺少消息标记，请手动核对原线程。',
+      'task.receipt.none': '原线程中暂未找到匹配消息，执行器会再次核查。',
+      'task.receipt.duplicate': '多条消息使用同一标记，请手动核对原线程。',
+      'task.receipt.mismatch': '线程或工作目录不匹配，请检查任务绑定。',
+      'task.receipt.unavailable': '暂时无法核实回执，请检查执行器和原线程。',
+      'task.receipt.thread': '线程',
       'task.unconfirmed': '远端状态待确认，请先刷新会话',
       'task.interrupted': '远端已停止',
       'task.failed': '远端执行失败',
@@ -434,6 +441,13 @@ window.__ModuleLoader__.load({
       'task.clean': 'No changes from base',
       'task.loading': 'Loading changes…',
       'task.unknown': 'Status unconfirmed',
+      'task.receipt.pending': 'Missing turn receipt. Waiting for the worker to check.',
+      'task.receipt.legacy': 'This older job has no message marker. Check the original thread manually.',
+      'task.receipt.none': 'No matching message yet. The worker will check again.',
+      'task.receipt.duplicate': 'Multiple messages share this marker. Check the original thread manually.',
+      'task.receipt.mismatch': 'Thread or working directory mismatch. Check the task binding.',
+      'task.receipt.unavailable': 'Receipt unavailable. Check the worker and original thread.',
+      'task.receipt.thread': 'Thread',
       'task.unconfirmed': 'Remote status unknown. Refresh sessions first.',
       'task.interrupted': 'Stopped remotely',
       'task.failed': 'Remote turn failed',
@@ -2228,6 +2242,13 @@ window.__ModuleLoader__.load({
           row('task.setup',progress.setup),row('task.check',progress.test)))
     }
 
+    function ReceiptIssue({job}) {
+      if (!job?.receiptIssue) return null
+      return h('div',{role:'status',style:{...D.warning,overflowWrap:'anywhere'}},
+        runtimeT('task.receipt.'+job.receiptIssue),
+        job.thread && h('div',null,runtimeT('task.receipt.thread'),' ',h('code',null,job.thread)))
+    }
+
     function ProjectActivity({ path,row,refresh }) {
       const t=runtimeT
       const url=path+'&overview=1&job='+encodeURIComponent(row.id)+'&task='+encodeURIComponent(row.taskId)
@@ -2304,6 +2325,7 @@ window.__ModuleLoader__.load({
             button('refresh',()=>setRevision(n=>n+1)),
             canAct && !pending && button('cancelTurn',()=>setPending({op:'cancel'}))),
           !data.workerOnline && active && h('p',{style:D.warning},t('task.offline')),
+          h(ReceiptIssue,{job}),
           canAct && !pending && data.workerOnline && data.approvals.map(a=>h('div',{key:a.token},
             description(a),h('div',{style:group},a.choices.map(decision=>
               button(decision,()=>setPending({op:'answer',token:a.token,decision})))))),
@@ -2407,6 +2429,7 @@ window.__ModuleLoader__.load({
     }
 
     function TaskDock({ sessionId, revision }) {
+      const [receiptRevision,setReceiptRevision] = React.useState(0)
       const path = '/dsh-remote-codex/task?sessionId=' + encodeURIComponent(sessionId)
       const [state, setState] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
@@ -2452,7 +2475,7 @@ window.__ModuleLoader__.load({
         }
         refresh()
         return () => { controller.abort(); clearTimeout(timer) }
-      }, [path, revision, saving])
+      }, [path, revision, saving, receiptRevision])
 
       async function toggle(event, managed = false) {
         const enabled = event.target.checked
@@ -2518,7 +2541,9 @@ window.__ModuleLoader__.load({
           active && !job.cancel && !unknown && button('cancel', () => control('cancel')),
           task?.ready && button(review ? 'hide' : 'review', review ? () => setReview(null) : inspect),
           state.canManage && button('overview',()=>setOverview(true)),
+          job?.receiptIssue && !review && button('refresh',()=>setReceiptRevision(n=>n+1)),
           review && button('refresh', inspect)),
+        h(ReceiptIssue,{job}),
         overview && state.canManage && h(ProjectTasks,{key:path,path,current:job?.id,close:()=>setOverview(false)}),
         receipt && h('div',{role:'status'},t('task.receipt'),' · ',receipt.sha || receipt.restored),
         remote?.deliveryPending && h('div',{role:'status'},t('task.deliveryPending')),
