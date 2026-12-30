@@ -8,6 +8,7 @@ import { discoverCodexCommand, resolveDefaultRemoteTarget } from './remote-conte
 import { runSshCollect, cmdQuote, posixQuote } from './remote-ssh.js'
 
 const CACHE_TTL_MS = 30 * 60 * 1000
+const RETRY_MS = 30 * 1000
 
 function endpointKey(target) {
   return `${target.host}:${target.port || 22}:${target.username || ''}`
@@ -37,17 +38,18 @@ function shellCommand(target, command, args) {
   return prefix + words.join(' ')
 }
 
-function readConfigScript(target) {
+function readCodexFileScript(target, filename) {
   if (target.isWindows) {
     const ps = [
       '$codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }',
-      '$file = Join-Path $codexHome "config.toml"',
-      'if (Test-Path -LiteralPath $file) { [Console]::Out.Write((Get-Content -Raw -LiteralPath $file)) }',
+      `$file = Join-Path $codexHome "${filename}"`,
+      '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+      'if (Test-Path -LiteralPath $file) { [Console]::Out.Write([IO.File]::ReadAllText($file)) }',
     ].join('; ')
     const encoded = Buffer.from(ps, 'utf16le').toString('base64')
     return `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`
   }
-  const inner = 'cat "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null || true'
+  const inner = 'cat "${CODEX_HOME:-$HOME/.codex}/' + filename + '" 2>/dev/null || true'
   return `sh -lc ${posixQuote(inner)}`
 }
 
@@ -81,7 +83,7 @@ function makeModel(id, name, description, priority, inputModalities = ['text']) 
 
 function parseModelCatalog(text) {
   let parsed
-  try { parsed = JSON.parse(String(text || '')) } catch { return [] }
+  try { parsed = JSON.parse(String(text || '').trim()) } catch { return [] }
   const raw = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.models) ? parsed.models : []
   const seen = new Set()
   const models = []
@@ -184,39 +186,46 @@ function catalogSignature(models, defaultModel, fallback, permissions) {
 }
 
 /** Discover and cache the remote Codex catalog for one target. */
-export async function discoverCodexModelCatalog(ctx, target) {
+export async function discoverCodexModelCatalog(ctx, target, collect = runSshCollect) {
   const command = await discoverCodexCommand(ctx, target)
   target.command = command
   const endpoint = endpointKey(target)
   const [modelsResult, configResult] = await Promise.all([
-    runSshCollect(target, shellCommand(target, command, ['debug', 'models']), {
+    collect(target, shellCommand(target, command, ['debug', 'models']), {
       timeoutMs: 20000,
       maxOutputChars: 5_000_000,
+    }).catch(error => {
+      if (error.code !== 'TIMEOUT') throw error
+      return { exitCode: -1, stdout: '' }
     }),
-    runSshCollect(target, readConfigScript(target), {
+    collect(target, readCodexFileScript(target, 'config.toml'), {
       timeoutMs: 10000,
       maxOutputChars: 200000,
     }),
   ])
 
   const config = parseCodexConfig(configResult.stdout)
-  let models = parseModelCatalog(modelsResult.stdout)
-  let fallback = false
+  let models = modelsResult.exitCode === 0 ? parseModelCatalog(modelsResult.stdout) : []
+  const degraded = models.length === 0
 
-  if (models.length === 0) {
-    if (config.model) {
-      models = [makeModel(config.model, config.model, 'Configured on the remote host', -1)]
-    } else if (catalog.endpoint === endpoint && catalog.models.length > 0) {
-      models = catalog.models
-    } else {
-      // Do not invent a synthetic "Codex" model when remote discovery fails;
-      // an unreachable/unauthorized server should expose no remote models.
-      models = []
-      fallback = true
+  if (degraded) {
+    // A config entry alone has no reasoning metadata. Prefer Codex's own
+    // on-disk catalog on cold start, or retain the last successful query.
+    if (catalog.endpoint === endpoint && catalog.sourceModels?.length) {
+      models = catalog.sourceModels
+    } else if (configResult.exitCode === 0) {
+      const cached = await collect(target, readCodexFileScript(target, 'models_cache.json'), {
+        timeoutMs: 10000, maxOutputChars: 5_000_000,
+      }).catch(() => undefined)
+      if (cached?.exitCode === 0) models = parseModelCatalog(cached.stdout)
     }
-  } else if (config.model && !models.some((model) => model.id === config.model)) {
+  }
+  const sourceModels = models
+  models = sourceModels.map(model => ({ ...model }))
+  if (config.model && !models.some((model) => model.id === config.model)) {
     models.unshift(makeModel(config.model, config.model, 'Configured on the remote host', -1))
   }
+  const fallback = models.length === 0
 
   let defaultModel = ''
   if (config.model && models.some((model) => model.id === config.model)) defaultModel = config.model
@@ -236,6 +245,8 @@ export async function discoverCodexModelCatalog(ctx, target) {
   const changed = signature !== catalog.signature
   catalog = {
     at: Date.now(),
+    degraded,
+    sourceModels,
     endpoint,
     signature,
     models,
@@ -252,12 +263,13 @@ export async function discoverCodexModelCatalog(ctx, target) {
 
 /** Return the active remote Codex catalog, discovering it when needed. */
 export async function getCodexModelCatalog(ctx, target) {
+  if (!target && !catalog.models.length && inflight) return inflight.promise
   const resolvedTarget = target || await resolveDefaultRemoteTarget(ctx)
   if (!resolvedTarget) return undefined
   const endpoint = endpointKey(resolvedTarget)
   if (catalog.endpoint === endpoint && catalog.models.length > 0) {
     catalog.changed = false
-    if (Date.now() - catalog.at < CACHE_TTL_MS) return catalog
+    if (Date.now() - catalog.at < (catalog.degraded ? RETRY_MS : CACHE_TTL_MS)) return catalog
     if (!inflight || inflight.endpoint !== endpoint) {
       const promise = discoverCodexModelCatalog(ctx, resolvedTarget)
         .catch(() => catalog)

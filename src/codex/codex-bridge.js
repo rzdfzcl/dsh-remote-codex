@@ -232,13 +232,16 @@ export class RemoteCodexAdapter {
     return images
   }
 
-  async listModels(provider) {
-    let current
+  async loadCatalog() {
     try {
-      current = await getCodexModelCatalog(this.ctx)
+      return await getCodexModelCatalog(this.ctx)
     } catch {
-      current = getActiveModelCatalog()
+      return getActiveModelCatalog()
     }
+  }
+
+  async listModels(provider) {
+    const current = await this.loadCatalog()
     if (!current || current.models.length === 0) return []
     return current.models.map((model) => ({
       provider,
@@ -250,7 +253,10 @@ export class RemoteCodexAdapter {
   }
 
   async resolveModel(provider, model) {
-    const entry = getActiveModelCatalog().models.find((candidate) => candidate.id === model)
+    // DSH can resolve a restored selection before opening the model picker.
+    const active = getActiveModelCatalog()
+    const current = active.models.length ? active : await this.loadCatalog()
+    const entry = current?.models.find((candidate) => candidate.id === model)
     const reasoning = entry && entry.efforts && entry.efforts.length > 0
       ? {
           efforts: entry.efforts,
