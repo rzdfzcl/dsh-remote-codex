@@ -107,10 +107,12 @@ export function createHostedAppServerTransport({
     subscriptions.add(task.threadId)
   }
   return {
-    async prepare(task) {
+    preparationCheckpoints: true,
+    async prepare(task, checkpoint = () => {}) {
       const request = validInput(await loadRequest(task.requestId, task), task)
       if (task.environmentVersion) {
         if (typeof prepareEnvironment !== 'function') throw new Error('Configured task environment not available')
+        checkpoint('environment')
         const initialized = await prepareEnvironment(task)
         if (initialized?.cacheKey !== task.environmentVersion) throw new Error('Task environment snapshot mismatch')
       }
@@ -123,6 +125,7 @@ export function createHostedAppServerTransport({
           throw new Error('Remote thread is already active')
         }
       }
+      checkpoint('thread')
       const result = task.threadId
         ? await conn.request('thread/resume', { threadId: task.threadId })
         : await conn.request('thread/start', { cwd: task.workspace, model: request.model })

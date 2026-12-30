@@ -7,7 +7,8 @@
 ## 已实现
 
 - `src/hosted/hosted-task-store.js`：远端可部署的 SQLite 元数据队列，Node.js 22.13+（此轮在 Node 24.24.0 验证）。任务 UUID、请求去重、按服务器 FIFO 与并发名额、同一远程线程互斥、原子状态与游标事件记录。提交意图和取消意图先落库。回执丢失保留名额；必须使用匹配线程/轮次的权威终态释放。审批决定只记录一次，不自动重放；数据库不接收原始提示词、密码或完整环境变量。
-- `src/hosted/hosted-task-worker.js`：面向真实远端 transport 的调度及重连对账器。适配器必须实现 `prepare(task)`（不发起轮次）、`startTurn(task)`（返回精确 threadId/turnId）、`readTurn(task)`（返回精确身份和权威状态）及 `interrupt(task)`。没有回执不能猜测或重放；只有封闭的 `completed/failed/cancelled` 终态会释放真实轮次的名额。若准备阶段崩溃，保留认领记录，需明确核对后处理。
+- `src/hosted/hosted-task-worker.js` 负责调度及重连对账。适配器实现 `prepare(task, checkpoint)`（不发起轮次）、`startTurn(task)`（返回精确 threadId/turnId）、`readTurn(task)`（返回精确身份和权威状态）及 `interrupt(task)`。没有回执时禁止猜测或重放。
+- 准备租约有效期为 60 秒，每 20 秒续租。声明 `preparationCheckpoints: true` 的适配器必须在执行环境命令和修改线程前分别调用 `checkpoint('environment')`、`checkpoint('thread')`，调用失败立即停止。只有尚未进入这些步骤且没有提交意图的过期任务可以自动重排，取消请求优先。未声明该能力的适配器、旧记录和结果不明的操作保留名额，面板显示人工核查原因。升级前停止使用同一数据库的旧版 worker，避免旧代码绕过租约校验。
 - `src/hosted/hosted-task-service.js`：可驻留的服务循环，连续轮次不依赖 DSH 界面，防止并发 tick；关闭服务不会向远端发起中断。连接和输入载荷由可信适配器负责，记录只使用 requestId 引用。外层服务需要提供可恢复且经授权的请求载荷存储。
 
 - `src/hosted/hosted-app-server.js`：通过宿主机已有的回环 app-server 连接实现准备、精确轮次提交、重连读取、取消。原线程先核对工作区，不改变既有线程的目录，不另开备用线程以重放。适配器要求可信输入加载器和审批处理器；不会自动批准任何请求。

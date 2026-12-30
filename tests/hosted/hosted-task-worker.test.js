@@ -129,3 +129,60 @@ test('lost acknowledgement reconciles exact correlated turn after restart withou
   status='cancelled'
   assert.equal((await f.worker.recover('server'))[0].status,'cancelled')
 })
+
+test('expired claim before preparation recovers after restart and fences the old worker', async t => {
+  const f = setup(t)
+  t.mock.method(Date, 'now', () => 1000)
+  const stale = f.store.claimNext('server', 1)
+  f.restart()
+  await f.worker.recover('server')
+  assert.equal(f.store.getTask(stale.id).status, 'preparing')
+  Date.now.mock.mockImplementation(() => 101000)
+  await f.worker.recover('server')
+  assert.equal(f.store.getTask(stale.id).status, 'queued')
+  const fresh = f.store.claimNext('server', 1)
+  assert.throws(() => f.store.submissionIntent(stale.id, 'thread', stale.lease), /lease/)
+  assert.throws(() => f.store.finishPreparation(stale.id, 'failed', stale.lease), /lease/)
+  assert.throws(() => f.store.requeueBeforeSubmission(stale.id, stale.lease), /lease/)
+  f.store.finishPreparation(fresh.id, 'failed', fresh.lease)
+  assert.equal((await f.worker.dispatchOne('server', 1)).id, f.second.id)
+})
+
+test('renewal extends the deadline and expired cancelled claims never restart', async t => {
+  const f = setup(t)
+  let now = 1000
+  t.mock.method(Date, 'now', () => now)
+  const { id, lease } = f.store.claimNext('server', 1)
+  now += 40000
+  f.store.renewPreparation(id, lease)
+  now += 40000
+  assert.equal((await f.worker.recover('server'))[0].status, 'preparing')
+  await f.worker.cancel(id)
+  now += 40000
+  assert.equal((await f.worker.recover('server'))[0].status, 'cancelled')
+  assert.equal((await f.worker.dispatchOne('server', 1)).id, f.second.id)
+})
+
+for (const phase of ['environment', 'thread', 'adapter']) {
+  test('expired ' + phase + ' preparation requires review and rejects late results', async t => {
+    let now = 1000
+    t.mock.method(Date, 'now', () => now)
+    const pending = Promise.withResolvers()
+    const f = setup(t, {
+      preparationCheckpoints: phase !== 'adapter',
+      async prepare(task, checkpoint) {
+        if (phase !== 'adapter') checkpoint(phase)
+        return pending.promise
+      },
+    })
+    const dispatch = f.worker.dispatchOne('server', 1)
+    now += 61000
+    const [review] = await f.worker.recover('server')
+    assert.equal(review.preparationReview, phase)
+    assert.equal((await f.worker.recover('server'))[0].sequence, review.sequence)
+    pending.resolve({ threadId: 'late' })
+    assert.deepEqual(await dispatch, review)
+    assert.deepEqual(f.calls, [])
+    assert.equal(await f.worker.dispatchOne('server', 1), null)
+  })
+}

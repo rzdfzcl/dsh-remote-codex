@@ -12,8 +12,8 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-approval-router-'))
   const store = openHostedTaskStore(join(root, 'tasks.sqlite'))
   const task = store.enqueue('request', { projectId: 'repo', serverId: 'remote', workspace: '/repo' })
-  store.claimNext('remote', 1)
-  store.submissionIntent(task.id, 'thread')
+  const lease = store.claimNext('remote', 1).lease
+  store.submissionIntent(task.id, 'thread', lease)
   store.acknowledge(task.id, 'thread', 'turn')
   const router = createHostedApprovalRouter({ store, serverId: 'remote' })
   let closed = false

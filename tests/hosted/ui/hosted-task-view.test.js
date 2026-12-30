@@ -2,6 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHostedTaskView, hostedStatusLabel } from '../../../src/hosted/ui/hosted-task-view.js'
 
+test('expired preparation explains which operation needs review', () => {
+  assert.match(hostedStatusLabel('preparing', true, 'environment'), /环境命令/)
+  assert.match(hostedStatusLabel('cancelling', true, 'thread'), /远程线程/)
+  assert.match(hostedStatusLabel('preparing', true, 'legacy'), /缺少准备记录/)
+})
+
 const row = (projectId, status = 'running', sequence = 2) => ({ id: 'task-' + projectId, projectId, status, sequence })
 
 test('events are processed once and cursor survives reconnect; offline never means failure', async () => {

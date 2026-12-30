@@ -12,7 +12,7 @@ test('canonical tool and encrypted visible message events survive restart withou
   let store=openHostedTaskStore(path,{eventKey:key})
   t.after(()=>{store.close();rmSync(root,{recursive:true,force:true})})
   const task=store.enqueue('req',{serverId:'remote',projectId:'repo',workspace:'/repo'})
-  store.claimNext('remote',1);store.submissionIntent(task.id,'thread')
+  const lease = store.claimNext('remote',1).lease;store.submissionIntent(task.id, 'thread', lease)
   let recorder=createHostedItemRecorder({store,serverId:'remote'})
   recorder.notify({method:'item/started',params:{threadId:'thread',turnId:'turn',item:{id:'cmd',type:'commandExecution',command:'secret=hidden-command'}}})
   store.acknowledge(task.id,'thread','turn')

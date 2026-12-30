@@ -4,8 +4,13 @@ const valid = v => typeof v === 'string' && v.trim()
 const validSeq = v => Number.isSafeInteger(v) && v >= 0
 const statuses = new Set(['queued','preparing','submitting','running','waitingApproval','unconfirmed','cancelling','completed','failed','cancelled'])
 
-export const hostedStatusLabel = (status, connected) => {
+export const hostedStatusLabel = (status, connected, review) => {
   if (!connected && !['completed', 'failed', 'cancelled'].includes(status)) return '连接中断，状态待确认'
+  if (review) return ({
+    environment: '环境命令结果未知，请人工核查',
+    thread: '远程线程准备结果未知，请人工核查',
+    legacy: '旧任务缺少准备记录，请人工核查',
+  })[review] || '准备结果未知，请人工核查'
   return ({
     queued: '排队中', preparing: '准备环境', submitting: '已提交，等待回执',
     running: '远端运行中', waitingApproval: '等待审批', unconfirmed: '状态待确认',
@@ -20,7 +25,7 @@ export function createHostedTaskView({
       !Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 100) throw new Error('Invalid hosted view config')
   let project = null, generation = 0, inFlight, connected = false, rows = []
   const cursors = new Map()
-  const snapshot = () => ({ project, connected, tasks: rows.map(row => ({ ...row, displayStatus: hostedStatusLabel(row.status, connected) })) })
+  const snapshot = () => ({ project, connected, tasks: rows.map(row => ({ ...row, displayStatus: hostedStatusLabel(row.status, connected, row.preparationReview) })) })
   const emit = () => { onChange(snapshot()); return snapshot() }
   const check = (epoch, id) => epoch === generation && project === id
   async function syncTask(id, task, epoch) {

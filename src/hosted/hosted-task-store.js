@@ -6,6 +6,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 const terminal = new Set(['completed', 'failed', 'cancelled'])
+export const preparationLeaseMs = 60000
 const active = ['preparing', 'submitting', 'running', 'waitingApproval', 'unconfirmed', 'cancelling']
 const activeSql = active.map(() => '?').join(',')
 const allowed = ['serverId', 'projectId', 'workspace', 'branch', 'baseSha', 'environmentVersion', 'threadId']
@@ -34,6 +35,7 @@ const parse = row => row ? {
   status: row.status, turnId: row.turn_id, threadId: row.thread_id,
   connection: row.connection, cancelRequested: Boolean(row.cancel_requested),
   sequence: row.sequence, round: row.round,
+  ...(row.preparation_review ? { preparationReview: row.preparation_review } : {}),
 } : null
 
 export function openHostedTaskStore(path, { eventKey } = {}) {
@@ -95,7 +97,12 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
     // discarding task identity or event history.
     db.exec('BEGIN IMMEDIATE')
     try {
-      if (!db.prepare('PRAGMA table_info(hosted_tasks)').all().some(column => column.name === 'round')) {
+      const columns = new Set(db.prepare('PRAGMA table_info(hosted_tasks)').all().map(c => c.name))
+      for (const definition of ['lease_owner TEXT', 'lease_generation INTEGER NOT NULL DEFAULT 0',
+        'lease_until INTEGER', 'preparation_phase TEXT', 'preparation_review TEXT']) {
+        if (!columns.has(definition.split(' ')[0])) db.exec('ALTER TABLE hosted_tasks ADD COLUMN ' + definition)
+      }
+      if (!columns.has('round')) {
         db.exec('ALTER TABLE hosted_tasks ADD COLUMN round INTEGER NOT NULL DEFAULT 1')
       }
       if (!db.prepare('PRAGMA table_info(hosted_task_approvals)').all().some(column => column.name === 'decided_at')) {
@@ -137,6 +144,9 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
     return task
   }
   const transition = (task, next, type, options = {}) => {
+    if (next !== 'preparing' && next !== 'cancelling' && ['preparing', 'cancelling'].includes(task.status)) {
+      db.prepare('UPDATE hosted_tasks SET lease_owner=NULL, lease_until=NULL, preparation_phase=NULL, preparation_review=NULL WHERE id=?').run(task.id)
+    }
     // IDs are set by the worker after an authoritative response, never guessed.
     db.prepare('UPDATE hosted_tasks SET status=?, thread_id=?, turn_id=?, connection=?, cancel_requested=? WHERE id=?')
       .run(next, options.threadId ?? task.threadId, options.turnId ?? task.turnId,
@@ -145,6 +155,14 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
     db.prepare('UPDATE hosted_task_rounds SET status=?, thread_id=?, turn_id=? WHERE request_id=?')
       .run(updated.status, updated.threadId, updated.turnId, updated.requestId)
     return event(task.id, type, { status: next, round: updated.round })
+  }
+  const requireLease = (id, lease) => {
+    const row = select.get(id)
+    if (!row?.lease_owner || row.lease_owner !== lease?.owner || row.lease_generation !== lease.generation ||
+        row.lease_until <= Date.now()) {
+      throw Object.assign(new Error('Lost preparation lease'), { code: 'LEASE_LOST' })
+    }
+    return row
   }
   const requireState = (task, states) => {
     if (!states.includes(task.status)) throw new Error('Unexpected task state: ' + task.status)
@@ -190,6 +208,7 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
   return {
     close: () => { try { db.close() } finally { secret?.fill(0) } },
     getTask: get,
+    hasSubmissionIntent: hasIntent,
     getTaskByRequest(requestId) {
       return parse(db.prepare('SELECT task.* FROM hosted_tasks task JOIN hosted_task_rounds round ON task.id=round.task_id WHERE round.request_id=?').get(str(requestId, 'request id')))
     },
@@ -297,14 +316,47 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
           "SELECT 1 FROM hosted_tasks busy WHERE busy.server_id=queued.server_id AND busy.thread_id=queued.thread_id AND busy.status IN (" + activeSql + ")) AND NOT EXISTS ("+
           "SELECT 1 FROM hosted_task_delivery_locks locks JOIN hosted_tasks delivering ON delivering.id=locks.task_id WHERE delivering.server_id=queued.server_id AND delivering.thread_id=queued.thread_id) ORDER BY current.rowid LIMIT 1")
           .get(serverId, ...active)
-        return row ? transition(parse(row), 'preparing', 'claimed') : null
+        if (!row) return null
+        const lease = { owner: randomUUID(), generation: row.lease_generation + 1 }
+        db.prepare("UPDATE hosted_tasks SET lease_owner=?, lease_generation=?, lease_until=?, preparation_phase='claimed' WHERE id=?")
+          .run(lease.owner, lease.generation, Date.now() + preparationLeaseMs, row.id)
+        return { ...transition(parse(row), 'preparing', 'claimed'), lease }
+      })
+    },
+    renewPreparation(id, lease, phase) {
+      return transaction(() => {
+        const row = requireLease(id, lease)
+        if (phase !== undefined) {
+          if (!['environment', 'thread', 'adapter'].includes(phase)) throw new Error('Invalid preparation phase')
+          if (row.cancel_requested) throw new Error('Preparation cancelled')
+        }
+        db.prepare('UPDATE hosted_tasks SET lease_until=?, preparation_phase=? WHERE id=?')
+          .run(Date.now() + preparationLeaseMs, phase ?? row.preparation_phase, id)
+      })
+    },
+    recoverPreparation(id) {
+      return transaction(() => {
+        const task = requireTask(id)
+        const row = select.get(id)
+        if (!['preparing', 'cancelling'].includes(task.status) || task.turnId || hasIntent(id) ||
+            task.preparationReview || row.lease_until > Date.now()) return task
+        // Only the read-only prefix of preparation is safe to repeat.
+        if (row.lease_owner && row.lease_until && row.preparation_phase === 'claimed') {
+          return task.cancelRequested
+            ? transition(task, 'cancelled', 'cancelledBeforeSubmission')
+            : transition(task, 'queued', 'preparationLeaseExpired')
+        }
+        const reason = row.preparation_phase || 'legacy'
+        db.prepare('UPDATE hosted_tasks SET preparation_review=?, lease_owner=NULL, lease_until=NULL WHERE id=?').run(reason, id)
+        return event(id, 'preparationReviewRequired', { reason })
       })
     },
     // Persist before sending turn/start. A crash here MUST NOT replay a prompt.
-    submissionIntent(id, threadId) {
+    submissionIntent(id, threadId, lease) {
       return transaction(() => {
         const task = requireTask(id)
         requireState(task, ['preparing'])
+        requireLease(id, lease)
         threadId = str(threadId, 'thread id')
         if (task.threadId && task.threadId !== threadId) throw new Error('Remote thread mismatch')
         ensureThreadAvailable(task, threadId)
@@ -381,19 +433,21 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
     },
     // Only a known pre-submission connection failure may safely requeue.
     // No turn/start intent (and no ambiguous thread mutation) may exist.
-    requeueBeforeSubmission(id) {
+    requeueBeforeSubmission(id, lease) {
       return transaction(() => {
         const task = requireTask(id)
         requireState(task, ['preparing'])
+        requireLease(id, lease)
         if (hasIntent(id) || task.turnId || task.cancelRequested) throw new Error('Cannot safely requeue task')
         return transition(task, 'queued', 'preSubmissionConnectionUnavailable', { connection: 'disconnected' })
       })
     },
     // A worker may confirm no submission was attempted ONLY before intent.
-    finishPreparation(id, status) {
+    finishPreparation(id, status, lease) {
       return transaction(() => {
         const task = requireTask(id)
         requireState(task, ['preparing', 'cancelling'])
+        requireLease(id, lease)
         if (hasIntent(id) || task.turnId || !['failed', 'cancelled'].includes(status)) throw new Error('Cannot confirm pre-submission terminal state')
         if (status === 'cancelled' && !task.cancelRequested) throw new Error('Cancellation was not requested')
         return transition(task, status, 'preparationEnded')
