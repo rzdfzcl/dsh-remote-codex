@@ -187,6 +187,8 @@ export function attachTurnApprovals(sessionId, threadId, request, ctx) {
   const bridge = {
     sessionId, threadId, ctx, live: true, connected: true, generation: 1,
     pending: new Map(), connection: { request, close() {} },
+    // The running turn owns this connection and its thread subscription.
+    ownsSubscription: false,
   }
   bridges.set(sessionId, bridge)
   return {
@@ -492,7 +494,16 @@ function disposeBridge(bridge, key) {
   bridge.connected = false
   bridge.connecting = false
   if (connection) {
-    try { void connection.close() } catch {}
+    if (bridge.ownsSubscription && typeof connection.request === 'function') {
+      // Release this client's subscription before closing so the app-server can
+      // unload the thread and hand its writer back to another Codex client.
+      void Promise.resolve()
+        .then(() => connection.request('thread/unsubscribe', { threadId: bridge.threadId }))
+        .catch(() => {})
+        .finally(() => { try { connection.close() } catch {} })
+    } else {
+      try { void connection.close() } catch {}
+    }
   }
   if (bridges.get(key) === bridge) bridges.delete(key)
 }
@@ -520,6 +531,7 @@ export function ensureApprovalBridge(sessionId, target, threadId, existingOnly =
     existingOnly, connect, onThread,
     target,
     threadId: id,
+    ownsSubscription: true,
     connection: null,
     generation: 0,
     connecting: false,

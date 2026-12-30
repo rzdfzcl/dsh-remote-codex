@@ -69,7 +69,10 @@ for (const phase of ['thread/goal/set', 'thread/resume']) {
     })), { code: 'APPROVAL_BRIDGE_CLOSED' })
     t.mock.timers.tick(120000)
     await tick()
-    assert.deepEqual(calls, phase === 'thread/resume' ? ['thread/goal/set', phase] : [phase])
+    const expected = phase === 'thread/resume' ? ['thread/goal/set', phase] : [phase]
+    // Disposing the failed bridge releases its thread subscription.
+    expected.push('thread/unsubscribe')
+    assert.deepEqual(calls, expected)
     assert.equal(approvalBridgeStatus('s').threadId, '')
   })
 }
