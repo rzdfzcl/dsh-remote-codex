@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, mkdirSync, readdirSync, realpathSync, writeFileSyn
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
-import { describeServers, listProjectMetas, projectDirName, readCodexWorkspaceMeta, serverWorkspaceDir, writeWorkspaceMeta } from '../../src/server/server-config.js'
+import { describeServers, listProjectMetas, projectDirName, readCodexWorkspaceMeta, readServers, saveServers, serverWorkspaceDir, writeWorkspaceMeta } from '../../src/server/server-config.js'
 import { normalizeThreadCwd, parseCodexProjects } from '../../src/remote/remote-projects.js'
 import { resolveRemoteTarget } from '../../src/remote/remote-context.js'
 import { sessionProjectDirectory, verifySessionProject } from '../../src/codex/codex-sessions.js'
@@ -42,6 +42,72 @@ function fixture(t) {
   return { server, root, cwd, ctx, registered, home }
 }
 
+test('server settings save without a remote directory and drop the legacy field', async () => {
+  const entry = { options: { config: { servers: [{ id: 'keep', name: 'Kept', host: 'old.example', remotePath: '/legacy' }] } } }
+  const ctx = {
+    fiber: { entry },
+    get(name) {
+      if (name === 'configEditor') {
+        return { async edit(_entry, mutate) { entry.options.config = mutate(entry.options.config) } }
+      }
+      return undefined
+    },
+  }
+  assert.equal('remotePath' in readServers(ctx)[0], false)
+  const saved = await saveServers(ctx, [
+    { name: 'TencentCloud', host: '81.70.45.215', port: 22, username: 'rzdfzcl' },
+  ])
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].host, '81.70.45.215')
+  assert.equal(saved[0].remotePath, undefined)
+  assert.equal('remotePath' in saved[0], false)
+  assert.equal('remotePath' in entry.options.config.servers[0], false)
+  await assert.rejects(saveServers(ctx, [
+    { name: 'Bad', host: 'm;<xGF#d*k&UYsXr5-EC', port: 22, username: 'Administrator' },
+  ]), /主机地址格式不正确/)
+  await assert.rejects(saveServers(ctx, [
+    { name: 'Secret-password-value', host: '81.70.45.215', port: 22, username: 'Administrator', password: 'Secret-password-value' },
+  ]), /不能填写或包含 SSH 密码/)
+})
+
+test('a new server stores its password under the id assigned during save', async () => {
+  const entry = { options: { config: { servers: [] } } }
+  const records = new Map()
+  const ctx = {
+    fiber: { entry },
+    get(name) {
+      if (name === 'configEditor') {
+        return { async edit(_entry, mutate) { entry.options.config = mutate(entry.options.config) } }
+      }
+      if (name === 'credentials') {
+        return {
+          async readRecord(key) { return records.get(key) },
+          async modifyRecord(key, mutate) {
+            const record = await mutate(records.get(key))
+            records.set(key, record)
+            return record
+          },
+          async deleteRecord(key) { records.delete(key) },
+          async describeRecord(key) { return { configured: records.has(key) } },
+        }
+      }
+      return undefined
+    },
+  }
+  const saved = await saveServers(ctx, [{
+    name: 'NewServer',
+    host: '81.70.45.215',
+    port: 22,
+    username: 'Administrator',
+    password: 'S3cret-pass',
+  }])
+  assert.equal(saved.length, 1)
+  const key = `dsh-remote-codex/server-${saved[0].id}`
+  assert.equal(records.has(key), true)
+  assert.equal(records.get(key).payload.password, 'S3cret-pass')
+  assert.equal('password' in entry.options.config.servers[0], false)
+})
+
 test('local workspace uses the existing folder unchanged and never checks SSH', async t => {
   const { ctx, registered, home } = fixture(t)
   const path = join(home, 'App')
@@ -73,7 +139,7 @@ test('remote workspace references only its selected server folder and survives m
   const input = { location: 'remote', serverId: server.id, path: '/home/App' }
   const check = async (target, path) => {
     assert.equal(target.serverId, server.id)
-    assert.equal(path, input.path)
+    assert.ok([input.path, '/other/App'].includes(path))
     return { exists:true }
   }
   const first = await addWorkspace(ctx, input, check)
@@ -84,15 +150,20 @@ test('remote workspace references only its selected server folder and survives m
   assert.equal(readCodexWorkspaceMeta(dir).localPath, undefined)
   assert.equal((await resolveRemoteTarget(ctx,{sessionCwd:dir})).remotePath, input.path)
   await assert.rejects(addWorkspace(ctx,{location:'local',path:dir}), /outside/)
-  await assert.rejects(addWorkspace(ctx,{...input,path:'/other/App'}, check), /under/)
+  await assert.rejects(addWorkspace(ctx,{...input,path:'relative/app'}, check), /absolute/)
   await assert.rejects(addWorkspace(ctx,input,async()=>({exists:false})), /does not exist/)
   assert.equal(registered.size,1)
+  const other = await addWorkspace(ctx,{...input,path:'/other/App'}, check)
+  assert.notEqual(other.workspaceId, first.workspaceId)
+  assert.equal(registered.size,2)
 })
 
 test('remote picker lists safe directories and legacy upload requests are refused', async t => {
   const {ctx,server} = fixture(t)
   const input = {serverId:server.id}
   const result = await listWorkspaceFolders(ctx,input,async (target,script)=>{
+    if (script === 'cmd /c echo %USERPROFILE%') return {exitCode:1,stdout:'',stderr:''}
+    if (script === 'echo $HOME') return {exitCode:0,stdout:'/home\n',stderr:''}
     assert.equal(target.remotePath, '/home')
     assert.doesNotMatch(script,/tar |mkdir|config.toml/)
     return {exitCode:0,stdout:'./App\0./My Project\0./../outside\0'}
@@ -103,14 +174,17 @@ test('remote picker lists safe directories and legacy upload requests are refuse
   }
 })
 
-test('native directory probes handle spaces, Unicode, missing folders and outside paths',async t=>{
+test('native directory probes use the remote home and handle spaces, Unicode and missing folders',async t=>{
   const {home,server,ctx}=fixture(t)
   const root=join(realpathSync.native(home),'server root')
-  server.remotePath=root
   const path=join(root,"App's 项目")
   mkdirSync(path,{recursive:true})
+  const outside=join(realpathSync.native(home),'outside')
+  mkdirSync(outside)
   const target={isWindows:process.platform==='win32'}
   const run=async (_,command)=>{
+    if(command==='cmd /c echo %USERPROFILE%')return target.isWindows?{exitCode:0,stdout:root+'\r\n',stderr:''}:{exitCode:1,stdout:'',stderr:''}
+    if(command==='echo $HOME')return target.isWindows?{exitCode:1,stdout:'',stderr:''}:{exitCode:0,stdout:root+'\n',stderr:''}
     const [exe,...args]=target.isWindows ? command.split(' ') : ['sh','-c',command]
     const result=spawnSync(exe,args,{encoding:'utf8',windowsHide:true})
     return {exitCode:result.status,stdout:result.stdout,stderr:result.stderr}
@@ -121,8 +195,7 @@ test('native directory probes handle spaces, Unicode, missing folders and outsid
   for (const name of ['..','a/b','a\\b','.dsh-map-private','']) {
     await assert.rejects(createWorkspaceFolder(ctx,{...input,name},run),/Invalid folder|mapped workspace/)
   }
-  await assert.rejects(createWorkspaceFolder(ctx,{...input,parent:home},run),/must be under/)
-  await assert.rejects(listWorkspaceFolders(ctx,{...input,parent:home},run),/must be under/)
+  assert.deepEqual((await listWorkspaceFolders(ctx,{serverId:server.id,parent:outside},run)).folders,[])
   const created=await createWorkspaceFolder(ctx,input,run)
   assert.equal(created.path,join(path,input.name))
   assert.deepEqual((await listWorkspaceFolders(ctx,input,run)).folders,[created.path])

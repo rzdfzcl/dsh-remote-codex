@@ -5,6 +5,7 @@
 
 export { discoverCodexCommand } from './remote-projects.js'
 import { connectMapping } from '../projects/live-mapping.js'
+import { resolveRemoteHome } from './remote-home.js'
 import {
   findServer,
   readCodexWorkspaceMeta,
@@ -44,7 +45,7 @@ async function targetFromServer(ctx, server, meta) {
   const remotePath = meta && typeof meta.remotePath === 'string' && meta.remotePath.trim()
     ? meta.remotePath.trim()
     : (server.remotePath || '')
-  return {
+  const target = {
     host: server.host,
     port: server.port || 22,
     username: server.username,
@@ -61,6 +62,14 @@ async function targetFromServer(ctx, server, meta) {
     serverId: server.id,
     isWindows: /^[A-Za-z]:[\\/]/.test(remotePath),
   }
+  if (!target.remotePath) {
+    const home = await resolveRemoteHome(target)
+    if (home) {
+      target.remotePath = home.path
+      target.isWindows = home.isWindows
+    }
+  }
+  return target
 }
 
 /**

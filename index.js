@@ -30,6 +30,7 @@ import {
   registerCodexWorkspaceWriteBack,
   syncCodexWorkspaces,
 } from './src/server/server-config.js'
+import { registerScheduleAutomation } from './src/schedule/automation.js'
 
 export const inject = ['llm']
 
@@ -95,30 +96,66 @@ export async function apply(ctx, config) {
     syncDshPermissions(ctx, agent.session, catalog.permissions)
   }
 
+  // Enter Remote Codex mode for a remote workspace session. Strict mode is
+  // used before an automation delivery: the reminder must not fall back to a
+  // local model or the placeholder directory when the remote is unavailable.
+  const configureRemoteAgent = async (agent, { strict = false } = {}) => {
+    const header = agent?.session?.header
+    if (!header) {
+      if (strict) throw new Error('the scheduled session has no header')
+      return
+    }
+    if (header.origin === 'subagent' || (header.delegationDepth ?? 0) > 0) return
+    if (!isRemoteWorkspaceCwd(header.cwd)) {
+      if (await selectLocalFallback(agent)) scheduleDefaultRestore()
+      return
+    }
+    const target = await resolveRemoteTarget(ctx, { sessionCwd: header.cwd })
+    if (!target) {
+      const message = 'no configured Codex server matches the remote workspace'
+      if (strict) throw new Error(message)
+      ctx.logger?.warn?.(`remote-codex: ${message}`)
+      return
+    }
+    let catalog
+    try {
+      catalog = await getCodexModelCatalog(ctx, target)
+    } catch (error) {
+      if (strict) throw new Error(`remote model discovery failed: ${error?.message || error}`)
+      ctx.logger?.warn?.(`remote-codex: remote model discovery failed: ${error?.message || error}`)
+      return
+    }
+    if (!catalog || catalog.models.length === 0) {
+      const message = 'the remote Codex model catalog is empty'
+      if (strict) throw new Error(message)
+      ctx.logger?.warn?.(`remote-codex: ${message}`)
+      return
+    }
+    applyRemoteCatalog(agent, catalog)
+    if (strict) {
+      const current = agent?.model?.current?.()
+      if (!current || current.provider !== REMOTE_CODEX_PROVIDER) {
+        throw new Error('the session could not enter Remote Codex mode')
+      }
+    }
+  }
+
   // Our own Codex workspaces enter Codex mode; every other (local) workspace
   // stays off it. The workspace marker is this plugin's, not dsh-remote's.
   ctx.on('agent/created', async (payload) => {
     try {
       const agent = payload && payload.agent
-      const header = agent?.session?.header
-      if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) return
-      if (!isRemoteWorkspaceCwd(header?.cwd)) {
-        if (await selectLocalFallback(agent)) scheduleDefaultRestore()
-        return
-      }
-      const target = await resolveRemoteTarget(ctx, { sessionCwd: header.cwd })
-      if (!target) return
-      let catalog
-      try {
-        catalog = await getCodexModelCatalog(ctx, target)
-      } catch (error) {
-        ctx.logger?.warn?.(`remote-codex: remote model discovery failed: ${error?.message || error}`)
-      }
-      if (catalog) applyRemoteCatalog(agent, catalog)
+      await configureRemoteAgent(agent)
     } catch (error) {
       ctx.logger?.warn?.(`remote-codex: failed to configure remote Codex mode: ${error?.message || error}`)
     }
   })
+
+  // DSH's Automation tasks resolve the target Session before enqueueing the
+  // reminder. A task whose Workspace is a remote Codex project enters Remote
+  // Codex mode first; an unreachable server fails the delivery instead of
+  // running the instruction against the local placeholder.
+  registerScheduleAutomation(ctx, configureRemoteAgent)
 
   // DSH saves a model picked in the selector as the deployment default. Keep
   // Remote Codex from leaking into local workspaces, and never let a local

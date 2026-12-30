@@ -19,6 +19,7 @@ import {
   discoverCodexProjects,
   updateCodexProject,
 } from '../remote/remote-projects.js'
+import { resolveRemoteHome } from '../remote/remote-home.js'
 
 export const WORKSPACE_META = '.codex-workspace.json'
 
@@ -92,7 +93,6 @@ function normalizeServer(raw, existing) {
     port: Number.isFinite(port) && port >= 1 && port <= 65535 ? Math.trunc(port) : 22,
     username: String(source.username ?? '').trim(),
     privateKeyPath: String(source.privateKeyPath ?? '').trim(),
-    remotePath: String(source.remotePath ?? '').trim(),
   }
   server.dirName = typeof source.dirName === 'string' && source.dirName.trim()
     ? source.dirName.trim()
@@ -127,7 +127,9 @@ export function findServer(ctx, id, fallback) {
 export function validateServers(servers) {
   for (const server of servers) {
     if (!server.host) throw new Error(`服务器「${server.name || server.id}」缺少主机地址。`)
-    if (!server.remotePath) throw new Error(`服务器「${server.name || server.id}」缺少远程目录。`)
+    if (!/^[A-Za-z0-9._:\[\]%-]+$/.test(server.host)) {
+      throw new Error(`服务器「${server.name || server.id}」的主机地址格式不正确，请检查是否把 SSH 密码粘贴或自动填充到了主机地址。`)
+    }
   }
   return servers
 }
@@ -145,24 +147,48 @@ export async function saveServers(ctx, inputs, fallback) {
   if (!Array.isArray(inputs)) throw new Error('servers must be an array')
   const existing = readRawServers(ctx, fallback)
   const existingById = new Map(existing.map((server) => [server.id, server]))
+  const secrets = []
+  for (const input of inputs) {
+    if (!input || typeof input !== 'object') continue
+    const newPassword = typeof input.password === 'string' ? input.password.trim() : ''
+    const storedPassword = !newPassword && typeof input.id === 'string' && input.id
+      ? String(await readServerPassword(ctx, input.id) || '').trim()
+      : ''
+    const secret = newPassword || storedPassword
+    if (secret) secrets.push(secret)
+  }
+  for (const input of inputs) {
+    if (!input || typeof input !== 'object') continue
+    for (const value of [input.name, input.host, input.username, input.privateKeyPath]) {
+      if (typeof value !== 'string') continue
+      const field = value.trim()
+      if (field && secrets.some((secret) => field === secret)) {
+        throw new Error('服务器名称、主机地址、用户名或私钥路径不能填写或包含 SSH 密码，请检查是否粘贴或自动填充到了错误的输入框。')
+      }
+    }
+  }
   const servers = []
   const seen = new Set()
+  const passwordInputs = []
   for (const input of inputs) {
     const existingServer = input && typeof input.id === 'string' ? existingById.get(input.id) : undefined
     const server = normalizeServer(input, existingServer)
     if (!server || seen.has(server.id)) continue
     seen.add(server.id)
     servers.push(server)
+    passwordInputs.push({ input, id: server.id })
   }
   validateServers(servers)
   reconcileMappingServers(servers)
 
   // Passwords: a non-empty password replaces; clearPassword removes; blank keeps.
-  for (const input of inputs) {
-    if (!input || typeof input.id !== 'string' || !input.id) continue
-    if (input.clearPassword === true) await deleteServerPassword(ctx, input.id)
+  // A new server gets its id while normalizing, so pair the input with that
+  // resolved id instead of the empty id sent by the browser.
+  for (const { input, id } of passwordInputs) {
+    if (!input) continue
+    if (input.clearPassword === true) await deleteServerPassword(ctx, id)
     else if (typeof input.password === 'string' && input.password.length > 0) {
-      await setServerPassword(ctx, input.id, input.password)
+      await setServerPassword(ctx, id, input.password)
     }
   }
   for (const old of existing) {
@@ -229,15 +255,6 @@ export async function describeServers(ctx, servers) {
   }))
 }
 
-function legacyRemoteCwd() {
-  try {
-    const parsed = JSON.parse(readFileSync(join(dshHome(), 'remote-codex', 'session-options.json'), 'utf8'))
-    const value = parsed?.defaults?.remoteCwd
-    return typeof value === 'string' ? value.trim() : ''
-  } catch {
-    return ''
-  }
-}
 /** Find an ~/.ssh/config Host alias whose HostName matches the given host. */
 function findSshConfigAlias(host) {
   const target = String(host || '').trim().toLowerCase()
@@ -302,7 +319,6 @@ async function doMigrateLegacyServers(ctx, fallback) {
     port: raw.port,
     username: raw.username,
     privateKeyPath: raw.privateKeyPath,
-    remotePath: raw.remoteCwd || legacyRemoteCwd(),
   })
   if (!server) return []
   try {
@@ -390,7 +406,8 @@ function envPassword() {
 
 export async function serverTargetFor(ctx, server) {
   const password = (await readServerPassword(ctx, server.id)) || envPassword()
-  return {
+  const configuredRoot = typeof server.remotePath === 'string' ? server.remotePath.trim() : ''
+  const target = {
     host: server.host,
     port: server.port || 22,
     username: server.username,
@@ -399,9 +416,17 @@ export async function serverTargetFor(ctx, server) {
     passphrase: '',
     sshBinary: '',
     sshOptions: [],
-    remotePath: server.remotePath || '',
-    isWindows: /^[A-Za-z]:[\\/]/.test(server.remotePath || ''),
+    remotePath: configuredRoot,
+    isWindows: /^[A-Za-z]:[\\/]/.test(configuredRoot),
   }
+  if (!target.remotePath) {
+    const home = await resolveRemoteHome(target)
+    if (home) {
+      target.remotePath = home.path
+      target.isWindows = home.isWindows
+    }
+  }
+  return target
 }
 
 export function projectDirName(remotePath, server) {
@@ -477,14 +502,14 @@ export function listLocalProjectMetas(serverDir, serverId) {
 }
 
 function normalizeProjectRoots(server, roots) {
-  const rootNorm = normalizeComparePath(server.remotePath)
+  const rootNorm = server.remotePath ? normalizeComparePath(server.remotePath) : ''
   const seen = new Set()
   const result = []
   for (const raw of roots || []) {
     const path = typeof raw === 'string' ? raw : (raw && typeof raw.path === 'string' ? raw.path : '')
     const value = String(path || '').trim()
     const key = normalizeComparePath(value)
-    if (!value || !key || key === rootNorm || seen.has(key)) continue
+    if (!value || !key || (rootNorm && key === rootNorm) || seen.has(key)) continue
     seen.add(key)
     const localPath = raw && typeof raw === 'object' && typeof raw.localPath === 'string'
       ? raw.localPath.trim()
@@ -508,6 +533,7 @@ async function discoverServerProjects(ctx, server) {
   const target = await serverTargetFor(ctx, server)
 
   let projects
+  let groupsError
   try {
     const groups = await discoverCodexProjectGroups(target)
     if (Array.isArray(groups) && groups.length > 0) {
@@ -527,19 +553,25 @@ async function discoverServerProjects(ctx, server) {
       }
       if (projects.length === 0) projects = undefined
     }
-  } catch {
-    // Older Codex builds have no project/list method; fall back to config.toml.
+  } catch (error) {
+    groupsError = error
   }
   if (!projects) {
+    // Only older Codex builds without project/list should use config.toml.
+    // A transient app-server failure must keep the existing workspaces
+    // instead of re-importing every historical config.toml entry.
+    if (groupsError && !/project\/list|method not found|unknown method|not supported|unsupported/i.test(String(groupsError?.message || groupsError))) {
+      throw groupsError
+    }
     const flat = await discoverCodexProjects(target)
     projects = []
-    const rootNorm = normalizeComparePath(server.remotePath)
+    const rootNorm = server.remotePath ? normalizeComparePath(server.remotePath) : ''
     const seen = new Set()
     for (const project of flat) {
       if (!project || typeof project.path !== 'string') continue
       if (/[\\/]\.dsh-map-[^\\/]+(?:[\\/]|$)/i.test(project.path)) continue
       const pathNorm = normalizeComparePath(project.path)
-      if (!pathNorm || pathNorm === rootNorm || seen.has(pathNorm)) continue
+      if (!pathNorm || (rootNorm && pathNorm === rootNorm) || seen.has(pathNorm)) continue
       seen.add(pathNorm)
       projects.push({
         name: project.name || basenameAny(project.path) || 'Codex',
@@ -553,7 +585,7 @@ async function discoverServerProjects(ctx, server) {
   for (const local of listProjectMetas(serverWorkspaceDir(server), server.id)) {
     if (!local.localPath && !local.manualRemote) continue
     const key = normalizeComparePath(local.path)
-    if (!key || key === normalizeComparePath(server.remotePath)) continue
+    if (!key || (server.remotePath && key === normalizeComparePath(server.remotePath))) continue
     let matched = false
     for (const project of projects) {
       for (const root of project.roots) {
@@ -656,7 +688,7 @@ export function syncCodexWorkspaces(ctx, servers) {
     if (!registry || typeof registry.create !== 'function' || typeof registry.resolveByPath !== 'function') {
       return undefined
     }
-    const ready = (servers || []).filter((server) => server && server.host && server.remotePath)
+    const ready = (servers || []).filter((server) => server && server.host)
     if (ready.length === 0) return undefined
     const root = workspaceRoot()
     mkdirSync(root, { recursive: true })

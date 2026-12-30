@@ -65,25 +65,9 @@ export function installHostedDshBrowser(ctx,React,request,{indexedDB=globalThis.
   const bindings=new Map()
   const cache=createHostedBrowserEventCache(indexedDB)
   const listeners=new Set()
-  let snapshot=[],refreshNow=()=>{},requested=null
+  let snapshot=[],refreshNow=()=>{}
   const panel=registerHostedDshPanel({
     ctx,React,
-    openSettings(project) {
-      try {
-        const nav=ctx.get?.('settingsNavigation') || ctx.settingsNavigation
-        if(typeof nav?.open!=='function')return false
-        requested=project
-        nav.open({section:'remote-codex-tasks'})
-      } catch {
-        requested=null
-        return false
-      }
-      if(requested && listeners.size){
-        for(const listener of listeners)listener(snapshot,requested)
-        requested=null
-      }
-      return true
-    },
     invoke:async input=>{
       const result=await request('POST','/dsh-remote-codex/hosted-task',input)
       if(result?.ok!==true)throw new Error('Hosted operation not confirmed')
@@ -94,7 +78,6 @@ export function installHostedDshBrowser(ctx,React,request,{indexedDB=globalThis.
   })
   function publish(){
     panel.checkSelection()
-    if(requested && bindings.get(requested.workspaceId)?.projectId!==requested.projectId)requested=null
     const next=[...bindings.values()]
     if (JSON.stringify(next)===JSON.stringify(snapshot)) return
     snapshot=next
@@ -131,7 +114,7 @@ export function installHostedDshBrowser(ctx,React,request,{indexedDB=globalThis.
   },'remote-codex: hosted binding discovery')
   return {
     Panel:panel.Panel,
-    subscribe(listener){listeners.add(listener);listener(snapshot,requested);requested=null;return ()=>listeners.delete(listener)},
+    subscribe(listener){listeners.add(listener);listener(snapshot);return ()=>listeners.delete(listener)},
     refresh:()=>refreshNow(),
   }
 }

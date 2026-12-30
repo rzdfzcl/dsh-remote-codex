@@ -115,6 +115,49 @@ match($0, /${pattern}/) {
   return 'sh -lc ' + posixQuote(script)
 }
 
+// When the remote account endpoint is unreachable, Codex session rollouts
+// still contain the last rate_limits snapshot emitted by token_count events.
+export function quotaScript(windows) {
+  if (windows) {
+    const ps = `
+$root = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }
+$dir = Join-Path $root "sessions"
+$file = Get-ChildItem -LiteralPath $dir -Recurse -File -Filter "rollout-*.jsonl" -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+if (!$file) { exit 1 }
+$line = Get-Content -LiteralPath $file.FullName -Tail 4000 -ErrorAction SilentlyContinue | Where-Object { $_ -match '"type":"token_count"' -and $_ -match '"rate_limits"' } | Select-Object -Last 1
+if ($line) { [Console]::Out.Write($line) } else { exit 1 }`
+    return 'powershell -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(ps, 'utf16le').toString('base64')
+  }
+  const script = `
+root="\${CODEX_HOME:-$HOME/.codex}"
+file=$(ls -t "$root"/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 1)
+[ -f "$file" ] || exit 1
+line=$(tail -n 4000 "$file" | grep '"type":"token_count"' | grep '"rate_limits"' | tail -n 1)
+[ -n "$line" ] || exit 1
+printf '%s\\n' "$line"`
+  return 'sh -lc ' + posixQuote(script)
+}
+
+async function readCachedRolloutQuota(target) {
+  try {
+    const result = await runSshCollect(target, quotaScript(target.isWindows), {
+      timeoutMs: 12000,
+      maxOutputChars: 24000,
+    })
+    if (result.exitCode !== 0) return undefined
+    for (const raw of String(result.stdout || '').trim().split(/\r?\n/).reverse()) {
+      let event
+      try { event = JSON.parse(raw) } catch { continue }
+      if (event?.type !== 'event_msg' || event.payload?.type !== 'token_count') continue
+      const windows = quotaWindows(event.payload.rate_limits)
+      if (!windows.length) continue
+      const time = Date.parse(event.timestamp)
+      return { windows, time: Number.isFinite(time) ? time : Date.now() }
+    }
+  } catch {}
+  return undefined
+}
+
 async function update(entry, target, id) {
   const offset = entry.offset || 0
   const result = await runSshCollect(target, statsScript(target.isWindows, id, offset), { timeoutMs: 12000 })
@@ -144,7 +187,10 @@ function beginAccountRefresh(target, key) {
     account.pending = readAccountLimits(target).then(limits => {
       const windows = quotaWindows(limits)
       if (windows.length) account.quota = { windows, time: Date.now() }
-    }).catch(() => {}).finally(() => { account.pending = null })
+    }).catch(async () => {
+      const fallback = await readCachedRolloutQuota(target)
+      if (fallback) account.quota = fallback
+    }).finally(() => { account.pending = null })
   }
   return account
 }

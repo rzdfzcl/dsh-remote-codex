@@ -23,12 +23,10 @@ try {
   const intro=page.getByRole('dialog',{name:'预览版说明'})
   try{await intro.waitFor({timeout:3000})}catch{}
   if(await intro.isVisible())await intro.getByRole('button',{name:'继续'}).click()
-  await page.getByRole('button',{name:'账号菜单'}).click()
-  await page.getByRole('menuitem',{name:'设置',exact:true}).click()
-  await page.getByRole('button',{name:'远程任务',exact:true}).click()
-  const selector=page.getByRole('combobox',{name:'服务器与项目'})
-  await selector.waitFor()
-  assert.match(await selector.innerText(),/smoke-project/)
+  // The standalone Remote tasks settings page was removed. Open the hosted
+  // project panel from the bound workspace's native context menu instead.
+  await page.getByRole('treeitem',{name:'synthetic-workspace'}).click({button:'right'})
+  await page.getByRole('menuitem',{name:'托管任务',exact:true}).click()
   const pane=page.getByRole('region',{name:'托管任务'})
   await pane.getByText('尚未确认远端状态').waitFor()
   await pane.getByRole('textbox').fill('Do not submit')
@@ -39,7 +37,7 @@ try {
   assert.ok(requests.some(r=>r.action==='list'))
   assert.ok(requests.every(r=>r.expectedProjectId==='smoke-project' && ['settings','list'].includes(r.action)))
   assert.deepEqual(failures,[])
-  console.log('PASS: DSH settings rendered the hosted workspace and blocked submission with no remote connection.')
+  console.log('PASS: the workspace menu opened the hosted panel and blocked submission with no remote connection.')
   // Replace only the task transport with synthetic responses. There is no
   // publisher in this fixture and no request can reach an external service.
   const projectId='smoke-project'

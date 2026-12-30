@@ -4,6 +4,7 @@ import { constants as flags } from 'node:fs'
 import { lstat, open, opendir, mkdir, rename, unlink, rmdir, utimes, chmod, truncate } from 'node:fs/promises'
 import { join } from 'node:path'
 import { once } from 'node:events'
+import { mappingAccess } from './mapping-access.js'
 
 const u32 = n => { const b=Buffer.alloc(4); b.writeUInt32BE(n>>>0); return b }
 const u64 = n => { const b=Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b }
@@ -19,7 +20,12 @@ const safe = name => name && !/[\\:\x00-\x1f/]/.test(name) && name!=='.' && name
   !/^\.codex-workspace\.json$/i.test(name) &&
   (process.platform!=='win32'||(!/[. ]$/.test(name)&&!/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)))
 
-export async function serveMappedFiles(input,output,{root,identity,proof,signal,authorized=()=>true}) {
+export async function serveMappedFiles(input,output,{root,identity,proof,signal,authorized=()=>true,access}) {
+  // Missing access is the legacy/direct-caller default (full); an unknown
+  // stored value degrades to read-only.
+  const level=mappingAccess({access})
+  const canWrite=level!=='read'
+  const canDelete=level==='full'
   const handles=new Map()
   let next=1,initialized=false
   async function inspect(path) {
@@ -89,6 +95,7 @@ export async function serveMappedFiles(input,output,{root,identity,proof,signal,
         const f=number()
         if(p==='/proof'&&f===1)return register({proof:true})
         const write=!!(f&2)
+        if(write&&!canWrite)deny()
         if(!write&&(f&60))deny()
         const {path,st}=await resolve(p,!!(f&8))
         if(st&&!st.isFile())deny()
@@ -139,7 +146,7 @@ export async function serveMappedFiles(input,output,{root,identity,proof,signal,
       }
       if(type===6){
         const h=handle(),at=size(),data=bytes()
-        if(!h.write)deny()
+        if(!h.write||!canWrite)deny()
         for(let i=0;i<data.length;){
           signal?.throwIfAborted()
           const {bytesWritten}=await h.file.write(data,i,data.length-i,at+i)
@@ -149,6 +156,7 @@ export async function serveMappedFiles(input,output,{root,identity,proof,signal,
         return status(0)
       }
       if(type===9||type===10){
+        if(!canWrite)deny()
         const h=type===10?handle():null
         if(h&&!h.write)deny()
         const path=h?null:(await resolve(name())).path
@@ -163,8 +171,9 @@ export async function serveMappedFiles(input,output,{root,identity,proof,signal,
         return status(0)
       }
       const ext=type===200?text():''
-      if(ext==='fsync@openssh.com'){await handle().file.sync();return status(0)}
+      if(ext==='fsync@openssh.com'){if(!canWrite)deny();await handle().file.sync();return status(0)}
       if(type===18||ext==='posix-rename@openssh.com'){
+        if(!canDelete)deny()
         const from=await resolve(name()),to=await resolve(name(),true)
         if(type===18&&to.st)deny()
         signal?.throwIfAborted()
@@ -172,6 +181,7 @@ export async function serveMappedFiles(input,output,{root,identity,proof,signal,
         return status(0)
       }
       if([13,14,15].includes(type)){
+        if(type===14?!canWrite:!canDelete)deny()
         const {path}=await resolve(name(),type===14)
         signal?.throwIfAborted()
         if(type===14)await mkdir(path)

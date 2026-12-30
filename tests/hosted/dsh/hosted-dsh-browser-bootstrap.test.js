@@ -35,26 +35,23 @@ test('browser bootstrap only offers native menu for verified host bindings, with
   for(const dispose of cleanup)dispose()
 })
 
-test('native settings navigation selects the requested project and rejects stale menu actions',async t=>{
-  let menu,selection
+test('hosted task menu stays in the page overlay and never targets the removed settings section',async t=>{
+  let menu
   const opened=[]
   const ctx={effect(fn){const dispose=fn();if(typeof dispose==='function')t.after(dispose)},
     contextMenus:{register(value){menu=value}},slots:{inject(_,fn){fn()},register(){}},
     settingsNavigation:{open(input){opened.push(input.section)}}}
   const first={workspaceId:'one',projectId:'a'},second={workspaceId:'two',projectId:'b'}
-  let bindings=[first,second]
+  const bindings=[first,second]
   const hosted=installHostedDshBrowser(ctx,{createElement(){}},async()=>({ok:true,bindings}))
   await setImmediate()
-  const stale=menu.resolve(second)[0]
-  stale.run()
-  hosted.subscribe((items,requested)=>{selection=requested})
-  assert.deepEqual(selection,second)
+  menu.resolve(second)[0].run()
   menu.resolve(first)[0].run()
-  assert.deepEqual(selection,first)
-  bindings=[first,{...second,projectId:'other'}]
-  await hosted.refresh()
-  stale.run()
-  assert.deepEqual(opened,['remote-codex-tasks','remote-codex-tasks'])
+  assert.deepEqual(opened,[])
+  let snapshot
+  const stop=hosted.subscribe(items=>{snapshot=items})
+  assert.deepEqual(snapshot,[first,second])
+  stop()
 })
 
 test('transient binding discovery outage clears the menu then recovers without restarting DSH',async t=>{

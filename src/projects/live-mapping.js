@@ -4,8 +4,10 @@ import { homedir, tmpdir } from 'node:os'
 import { join, dirname, resolve, win32, posix } from 'node:path'
 import { mkdirSync, readFileSync, readdirSync, realpathSync, lstatSync, writeFileSync, unlinkSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createSshAuth, sshArguments, runSshCollect, posixQuote } from '../remote/remote-ssh.js'
+import { createSshAuth, ensureHostKey, sshArguments, runSshCollect, posixQuote } from '../remote/remote-ssh.js'
+import { resolveRemoteHome } from '../remote/remote-home.js'
 import { serveMappedFiles } from './mapped-sftp.js'
+import { mappingAccess } from './mapping-access.js'
 import { projectPathKey } from './project-path.js'
 
 const active=new Map()
@@ -13,7 +15,7 @@ const pending=new Set()
 const home=()=>resolve(process.env.DSH_HOME || join(homedir(),'.dsh'))
 const key=path=>projectPathKey(resolve(path))
 const file=root=>join(home(),'remote-codex','mappings',createHash('sha256').update(key(root)).digest('hex')+'.json')
-const endpoint=s=>JSON.stringify([s.host,s.port||22,s.username||'',s.remotePath])
+const endpoint=s=>JSON.stringify([s.host,s.port||22,s.username||''])
 const ps=script=>'powershell -NoProfile -NonInteractive -EncodedCommand '+Buffer.from(script,'utf16le').toString('base64')
 const psPath=p=>"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+Buffer.from(p).toString('base64')+"'))"
 
@@ -89,6 +91,7 @@ exec sshfs -f -o slave,auto_unmount,dir_cache=no,direct_io,sshfs_sync,attr_timeo
 
 async function startTransport(target,m,signal,proof,authorized){
   const commands=mappingCommands(m,target.isWindows)
+  await ensureHostKey(target)
   const auth=await createSshAuth(target)
   try{
     signal.throwIfAborted()
@@ -102,7 +105,7 @@ async function startTransport(target,m,signal,proof,authorized){
       child.once('error',e=>resolve(e))
       child.once('close',()=>resolve(new Error('SSHFS disconnected. '+detail.trim())))
       child.stdin.on('error',resolve)
-      serveMappedFiles(child.stdout,child.stdin,{...m,proof,signal,authorized}).catch(resolve)
+      serveMappedFiles(child.stdout,child.stdin,{...m,access:mappingAccess(m),proof,signal,authorized}).catch(resolve)
     })
     return {done,probe:async()=>{
       const r=await runSshCollect(target,commands.probe,{signal,timeoutMs:6000})
@@ -130,6 +133,9 @@ export function mappingOnline(id){return !!active.get(id)?.ready}
 
 export async function connectMapping(server,target,m,start=startTransport){
   if(!pending.has(key(m.root)) && readMapping(m.root)?.id!==m.id)throw new Error('Mapping revoked.')
+  // Legacy mapping files have no access field and keep full access; an
+  // unreadable stored value degrades to read-only before the transport starts.
+  m={...m,access:mappingAccess(m)}
   let identity
   try{identity=folderId(m.root)}catch{}
   if(m.endpoint!==endpoint(server)||m.serverId!==server.id||identity!==m.identity){
@@ -173,7 +179,7 @@ export async function connectMapping(server,target,m,start=startTransport){
   }finally{clearTimeout(timer)}
 }
 
-export async function registerMapping(server,target,root,register,start){
+export async function registerMapping(server,target,root,register,start,run,access){
   const dir=key(root),stateRoot=key(home())
   if(dir===stateRoot||dir.startsWith(stateRoot+'/')||stateRoot.startsWith(dir+'/')||
       dir===key(homedir())||dir===key(tmpdir())||key(tmpdir()).startsWith(dir+'/')){
@@ -181,10 +187,29 @@ export async function registerMapping(server,target,root,register,start){
   }
   if(pending.has(dir)||readMapping(root))throw new Error('Folder already mapped. Disconnect it first.')
   const id=randomUUID()
-  const path=target.isWindows?win32:posix
-  if(!path.isAbsolute(server.remotePath)||/["\r\n]/.test(server.remotePath))throw new Error('Absolute SSH mount root required.')
+  const rootPath=value=>/^[A-Za-z]:[\\/]/.test(value)?win32:posix
+  const validRoot=value=>{
+    const text=typeof value==='string'?value.trim():''
+    return Boolean(text)&&rootPath(text).isAbsolute(text)&&!/["\r\n]/.test(text)
+  }
+  let mountRoot=[server.remotePath,target.remotePath]
+    .map(value=>typeof value==='string'?value.trim():'')
+    .find(validRoot)||''
+  if(!mountRoot){
+    const home=await resolveRemoteHome(target,run)
+    if(home&&validRoot(home.path)){
+      target={...target,remotePath:home.path,isWindows:home.isWindows}
+      mountRoot=home.path.trim()
+    }
+  }
+  if(!mountRoot)throw Object.assign(new Error(
+    'Could not resolve a valid SSH mount root from the remote home directory. Check the SSH connection and retry.',
+  ),{code:'REMOTE_HOME_REQUIRED'})
+  const path=rootPath(mountRoot)
+  target={...target,isWindows:path===win32}
+  const effectiveAccess=mappingAccess({access})
   const m={id,root,identity:folderId(root),serverId:server.id,endpoint:endpoint(server),
-    remotePath:path.join(server.remotePath,'.dsh-map-'+id,'workspace')}
+    remotePath:path.join(mountRoot,'.dsh-map-'+id,'workspace'),access:effectiveAccess}
   pending.add(dir)
   try{
     const signal=await connectMapping(server,target,m,start)

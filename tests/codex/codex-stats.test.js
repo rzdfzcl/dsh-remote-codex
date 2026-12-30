@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { newestQuota, quotaWindows, reduceStats, statsScript } from '../../src/codex/codex-stats.js'
+import { newestQuota, quotaScript, quotaWindows, reduceStats, statsScript } from '../../src/codex/codex-stats.js'
 
 const id = '00000000-0000-0000-0000-000000000001'
 const event = (type, payload, n = 1) => JSON.stringify({
@@ -74,5 +74,32 @@ for (const windows of [true, false]) {
     assert.ok(!lines.join('').includes('private'))
     assert.deepEqual(read(Buffer.byteLength(start)).slice(1), lines.slice(2))
     assert.equal(read(Buffer.byteLength(data)).length, 1)
+  })
+}
+
+for (const windows of [true, false]) {
+  test((windows ? 'PowerShell' : 'POSIX') + ' quota fallback reads the newest rollout snapshot', {
+    skip: windows ? !win : win && !existsSync(bash),
+  }, t => {
+    const home = mkdtempSync(join(tmpdir(), 'quota-'))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const dir = join(home, 'sessions', '2026', '12', '29')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'rollout-date-' + id + '.jsonl')
+    const newer = event('token_count', {
+      info: null,
+      rate_limits: { primary: { used_percent: 40, window_minutes: 300, resets_at: 456 } },
+    }, 3)
+    writeFileSync(file, [usage, 'not-json', newer, event('task_complete', {}, 4)].join('\n') + '\n')
+    const script = quotaScript(windows)
+    const args = windows ? script.split(' ').slice(1) : ['-c', script]
+    const env = { ...process.env, CODEX_HOME: home.replaceAll('\\', '/') }
+    const output = execFileSync(windows ? 'powershell' : win ? bash : 'sh', args, {
+      env, encoding: 'utf8', stdio: 'pipe',
+    }).trim()
+    const parsed = JSON.parse(output)
+    assert.equal(parsed.payload.type, 'token_count')
+    assert.equal(parsed.payload.rate_limits.primary.used_percent, 40)
+    assert.equal(parsed.ordinal, 3)
   })
 }

@@ -3,6 +3,7 @@
 
 import { runSshCollect } from '../remote/remote-ssh.js'
 import { listMappings, mappingOnline, readMapping, removeMapping } from '../projects/live-mapping.js'
+import { mappingAccess } from '../projects/mapping-access.js'
 import { workspaceMainDirectory } from './server-config.js'
 import { createHash } from 'node:crypto'
 import {
@@ -58,6 +59,68 @@ function parseBody(bodyText) {
   }
 }
 
+const EXTRAS_TTL_MS = 30000
+
+function serverExtrasKey(servers) {
+  return JSON.stringify((servers || []).map((server) => [
+    server?.id, server?.name, server?.host, server?.port, server?.username, server?.privateKeyPath, server?.dirName,
+  ]))
+}
+
+function startWorkspaceSync(ctx, state, servers, force = false) {
+  const now = Date.now()
+  if (state.syncPending) {
+    if (force) state.syncAgain = true
+    return
+  }
+  if (!force && now - state.lastWorkspaceSync < 30000) return
+  state.lastWorkspaceSync = now
+  state.syncPending = true
+  void syncCodexWorkspaces(ctx, servers)
+    .catch(() => {})
+    .finally(() => {
+      state.syncPending = false
+      if (state.syncAgain) {
+        state.syncAgain = false
+        startWorkspaceSync(ctx, state, readServers(ctx, state.rawConfig), true)
+      }
+    })
+}
+
+// Local-project and Git-binding scans need SSH per project. Settings cards do
+// not need them to render, so serve cached values immediately and refresh in
+// the background. The client retries while extrasPending is true.
+function serverExtras(ctx, state, servers) {
+  const key = serverExtrasKey(servers)
+  const cache = state.extras
+  if (!cache) return { localProjects: [], gitProjects: [], extrasPending: false }
+  const now = Date.now()
+  if ((cache.key !== key || now - cache.at >= EXTRAS_TTL_MS) && !cache.pending) {
+    const pendingKey = key
+    cache.pending = (async () => {
+      try {
+        const [localProjects, gitProjects] = await Promise.all([
+          listLocalProjects(ctx, servers),
+          listProjectGitBindings(ctx, servers),
+        ])
+        cache.key = pendingKey
+        cache.at = Date.now()
+        cache.localProjects = localProjects
+        cache.gitProjects = gitProjects
+      } catch {
+        cache.at = Date.now()
+      } finally {
+        cache.pending = null
+      }
+    })()
+  }
+  return {
+    localProjects: cache.key === key ? cache.localProjects : [],
+    gitProjects: cache.key === key ? cache.gitProjects : [],
+    extrasPending: Boolean(cache.pending),
+  }
+}
+
 function isWindowsPath(value) {
   return /^[A-Za-z]:[\\/]/.test(value || '')
 }
@@ -98,20 +161,19 @@ async function handleApi(ctx, state, url, method, bodyText) {
       if (method === 'GET') {
         try { await migrateLegacyServers(ctx, state.rawConfig) } catch {}
         const servers = readServers(ctx, state.rawConfig)
-        // Self-heal: recreate the Codex parent/child workspaces if they were
-        // removed from DSH's workspace registry while the directories remain.
-        try { await syncCodexWorkspaces(ctx, servers) } catch {}
-        const [localProjects, gitProjects] = await Promise.all([
-          listLocalProjects(ctx, servers),
-          listProjectGitBindings(ctx, servers),
-        ])
+        // Return settings immediately. Workspace self-healing and the
+        // local/Git binding scans run in the background.
+        startWorkspaceSync(ctx, state, servers)
+        const extras = serverExtras(ctx, state, servers)
         return jsonResponse(200, {
           ok: true,
           servers: await describeServers(ctx, servers),
           workspaceRoot: workspaceRoot(),
           workspaceIds: await listCodexWorkspaceIds(ctx),
-          localProjects,
-          gitProjects,
+          localProjects: extras.localProjects,
+          gitProjects: extras.gitProjects,
+          extrasPending: extras.extrasPending,
+          syncing: Boolean(state.syncPending),
         })
       }
       if (method === 'POST') {
@@ -120,24 +182,24 @@ async function handleApi(ctx, state, url, method, bodyText) {
           return jsonResponse(400, { ok: false, error: 'servers must be an array' })
         }
         const servers = await saveServers(ctx, body.servers, state.rawConfig)
-        await syncCodexWorkspaces(ctx, servers)
+        state.extras = { key: '', at: 0, localProjects: [], gitProjects: [], pending: null }
+        startWorkspaceSync(ctx, state, servers, true)
+        const extras = serverExtras(ctx, state, servers)
         void (async () => {
           try {
             const target = await resolveDefaultRemoteTarget(ctx)
             if (target) await getCodexModelCatalog(ctx, target)
           } catch {}
         })()
-        const [localProjects, gitProjects] = await Promise.all([
-          listLocalProjects(ctx, servers),
-          listProjectGitBindings(ctx, servers),
-        ])
         return jsonResponse(200, {
           ok: true,
           servers: await describeServers(ctx, servers),
           workspaceRoot: workspaceRoot(),
           workspaceIds: await listCodexWorkspaceIds(ctx),
-          localProjects,
-          gitProjects,
+          localProjects: extras.localProjects,
+          gitProjects: extras.gitProjects,
+          extrasPending: extras.extrasPending,
+          syncing: Boolean(state.syncPending),
         })
       }
       return jsonResponse(405, { ok: false, error: 'method not allowed' })
@@ -420,7 +482,10 @@ async function handleApi(ctx, state, url, method, bodyText) {
       const body = parseBody(bodyText)
       if (method !== 'POST' || !body) return jsonResponse(400,{error:'Mapping action required.'})
       if (body.action === 'add') {
-        return jsonResponse(200, await addWorkspace(ctx, {location:'mapped',serverId:body.serverId,path:body.path}))
+        return jsonResponse(200, await addWorkspace(ctx, {
+          location:'mapped', serverId:body.serverId, path:body.path,
+          permissions:body.permissions, access:body.access,
+        }))
       }
       const registry = ctx.get('workspaceRegistry')
       const workspaceIds = new Map()
@@ -436,7 +501,8 @@ async function handleApi(ctx, state, url, method, bodyText) {
           removeMapping(mapping.root, mapping.id)
           return jsonResponse(200,{ok:true})
         }
-        mappings.push({workspaceId,id:mapping.id,root:mapping.root,serverId:mapping.serverId,online:mappingOnline(mapping.id)})
+        mappings.push({workspaceId,id:mapping.id,root:mapping.root,serverId:mapping.serverId,
+          access:mappingAccess(mapping),online:mappingOnline(mapping.id)})
       }
       if (body.action === 'list') return jsonResponse(200,{ok:true,mappings})
       return jsonResponse(409,{error:'Mapping unavailable. Refresh the workspace.'})
@@ -486,7 +552,13 @@ function readNodeBody(req) {
 }
 
 export function registerServerApi(ctx, rawConfig) {
-  const state = { rawConfig }
+  const state = {
+    rawConfig,
+    extras: { key: '', at: 0, localProjects: [], gitProjects: [], pending: null },
+    syncPending: false,
+    syncAgain: false,
+    lastWorkspaceSync: 0,
+  }
   const apiPaths = [
     '/dsh-remote-codex/servers',
     '/dsh-remote-codex/sync',

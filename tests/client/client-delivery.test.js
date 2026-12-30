@@ -41,6 +41,12 @@ function panel() {
   return { find,requests,props }
 }
 
+test('settings no longer exposes a standalone Remote tasks page',()=>{
+  const code=readFileSync(new URL('../../client.js',import.meta.url),'utf8')
+  assert.doesNotMatch(code,/remote-codex-tasks|task\.center|function RemoteTaskCenter/)
+  assert.match(code,/id: 'remote-codex',/)
+})
+
 test('commit needs a selection, a message, and a separate confirmation',async ()=>{
   const { find,requests } = panel()
   assert.equal(find('task.commit').disabled,true)
@@ -149,9 +155,9 @@ test('project activity requires a second click for the exact approval or cancell
   assert.deepEqual(posts[1],{request:url,body:{op:'cancel',confirmed:true}})
 })
 
-test('standalone task center switches the mounted project without requiring a dialog or session',async ()=>{
+test('project task overview still renders managed queue rows from the task dock',async ()=>{
   const code=readFileSync(new URL('../../client.js',import.meta.url),'utf8')
-  const source=code.slice(code.indexOf('    function RemoteTaskCenter('),code.indexOf('    function TaskDock('))
+  const source=code.slice(code.indexOf('    function ProjectTasks('),code.indexOf('    function TaskDock('))
   let hooks=[],cursor=0
   const effects=[]
   const React={
@@ -167,51 +173,20 @@ test('standalone task center switches the mounted project without requiring a di
   const requests=[]
   const api=async(method,url)=>{
     requests.push(url)
-    if(url.endsWith('projects=1'))return {projects:['one','two'].map(key=>({key,name:key,server:'server',remotePath:'/repo/'+key}))}
-    return {rows:[],workerOnline:true}
+    return {rows:[{id:'job-a',taskId:'task-b',phase:'completed',branch:'dsh/task-a',cwd:'/repo',created:Date.now(),progress:{}}],workerOnline:true,next:2}
   }
-  const [center,list]=Function('React','h','runtimeT','api','S','D','setTimeout',source+'\nreturn [RemoteTaskCenter,ProjectTasks]')(
-    React,h,x=>x,api,{},{},()=>0)
-  let updateBindings
-  const hosted={Panel(){},subscribe(listener){updateBindings=listener}}
+  const list=Function('React','h','runtimeT','api','S','D','createPortal','TaskChecks','ProjectActivity','setTimeout',source+'\nreturn ProjectTasks')(
+    React,h,x=>x,api,{},{},()=>{},()=>null,()=>null,()=>0)
   function render(){
     cursor=0
     effects.length=0
-    return center({hosted})
+    return list({path:'/dsh-remote-codex/task?projectKey=k'})
   }
   render()
-  const cleanup=effects[0]()
   effects[1]()
   await new Promise(resolve=>setImmediate(resolve))
-  const initial=render()
-  const first=initial.children.find(el=>el.type===list)
-  assert.equal(first.props.key,'one')
-  const select=initial.children.find(el=>el.type==='label').children.find(el=>el.type==='select')
-  select.props.onChange({target:{value:'two'}})
-  const second=render().children.find(el=>el.type===list)
-  assert.equal(second.props.key,'two')
-  updateBindings([{projectId:'repo',workspaceId:'ws'}])
-  const mixed=render()
-  assert.equal(mixed.children.find(el=>el.type===list).props.key,'two')
-  const choices=mixed.children.find(el=>el.type==='label').children.find(el=>el.type==='select')
-  const binding=choices.children.find(el=>el.children[0].includes('repo / ws'))
-  choices.props.onChange({target:{value:binding.props.value}})
-  const active=render()
-  const panel=active.children.flatMap(el=>el.children).find(el=>el.type===hosted.Panel)
-  assert.equal(panel.props.projectId,'repo')
-  assert.equal(panel.props.workspaceId,'ws')
-  assert.equal(active.children.some(el=>el.type===list),false)
-  updateBindings([{projectId:'replacement',workspaceId:'ws'}])
-  const changed=render()
-  assert.equal(changed.children.flatMap(el=>el.children).some(el=>el.type===hosted.Panel),false)
-  assert.equal(changed.children.some(el=>el.type===list),false)
-  cleanup()
-  cursor=0
-  hooks=[]
-  effects.length=0
-  assert.equal(list(second.props).type,'section')
-  const stops=effects.map(fn=>fn())
-  await new Promise(resolve=>setImmediate(resolve))
-  stops.forEach(stop=>stop?.())
-  assert.deepEqual(requests,['/dsh-remote-codex/task?projects=1','/dsh-remote-codex/task?projectKey=two&overview=1&before=0'])
+  const view=render()
+  assert.equal(view.type,'section')
+  assert.deepEqual(requests,['/dsh-remote-codex/task?projectKey=k&overview=1&before=0'])
+  assert.ok(JSON.stringify(view).includes('dsh/task-a'))
 })

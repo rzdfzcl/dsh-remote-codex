@@ -17,6 +17,12 @@
   },
   "homepage": "https://github.com/rzdfzcl/dsh-remote-codex#readme",
   "license": "MIT",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "ssh2": "1.17.0"
+  },
   "engines": {
     "dsh": ">=0.3.0-rc.5"
   },

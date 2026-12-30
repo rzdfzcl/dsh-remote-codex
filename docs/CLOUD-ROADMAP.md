@@ -20,7 +20,7 @@
 - 补丁基线与当前 HEAD 相同。反向应用原补丁并比较合并前副本，确认四个已有文件的原内容保留。交接包的 Linux 记录为隔离环境测试，未计入远端验收。
 - Windows 本机已验证官方 DSH 0.4.0-rc.2 隔离安装、访客拒绝、所有者绑定、客户端资源和重启后工作区恢复。验证通过的 Node 版本为 26.13.1。已验证真实 Codex WebSocket 轮次、托管进程重启后回复补读及重复请求去重，模型响应来自回环测试服务。
 - 本机 Windows OpenSSH 测试使用临时密钥、固定主机公钥和回环 SSH 测试服务，覆盖隧道断开、重连、状态读取和取消。没有修改用户 SSH 配置。未覆盖 Windows 与 Linux 异机网络、真实模型供应商、跨设备界面、Docker 及真实 GitHub 交付。
-- 复验时，测试依赖包含 React、React DOM、ws、fake-indexeddb、官方 DSH 0.4.0-rc.2 与 ssh2。将依赖目录加入 NODE_PATH，设置 DSH_TEST_CODEX=1 和 DSH_TEST_SSH=1，执行 `node --test --test-reporter=spec`。SSH 测试需要 OpenSSH 和 ssh-keygen。Windows 的宿主验证可向 `scripts/hosted-dsh-runtime-smoke.py` 传入官方 DSH 的 `lib/bin.js` 和本地打包的 tgz。
+- 复验时，测试依赖包含 React、React DOM、ws、fake-indexeddb、官方 DSH 0.4.0-rc.2 与 ssh2 1.17.0。本仓库已用 `devDependencies` 固定 `ssh2@1.17.0`，不要换用改动内部 SFTP 接口的 ssh2 2.x。将其余依赖目录加入 NODE_PATH，设置 DSH_TEST_CODEX=1 和 DSH_TEST_SSH=1，执行 `node --test --test-reporter=spec`。SSH 测试需要 OpenSSH 和 ssh-keygen。Windows 的宿主验证可向 `scripts/hosted-dsh-runtime-smoke.py` 传入官方 DSH 的 `lib/bin.js` 和本地打包的 tgz。
 
 - 在源码目录设置 DSH_TEST_BROWSER=1，再运行上述宿主验证可加测真实浏览器。需要 Python、playwright-core，以及 Windows 上的 Edge 或 Linux 上的 Chrome。脚本使用临时工作区和回环服务，不向真实服务器提交请求。
 
@@ -56,4 +56,4 @@
 
 - 项目环境配置版本化，包含运行时、setup、测试命令、缓存目录和网络策略。缓存键包含平台、运行时、配置摘要及 lockfile 哈希。用冷缓存、热缓存和依赖变化三组测试验证。
 - 凭据通过系统凭据服务按项目授权，配置只存引用。setup 和任务执行分别授予最小权限。对日志、diff 和产物应用访问控制与脱敏。worktree 共享宿主权限，运行不受信任代码时使用容器或虚拟机。
-- DSH「设置 → 远程任务」独立页和项目任务弹窗已支持按轮次查看执行记录、审批、取消、用量和交付链接。已在本地队列验证跨任务拒绝、审批过期、防重放、倒序分页和断线补读。独立页已接入两类项目，复用工作区菜单和聊天任务栏各自的队列。切换绑定时校验项目并关闭失效面板。Windows Edge 已在官方 DSH 0.4.0-rc.2 Web 宿主中验证设置入口、托管项目显示和无连接时阻止提交。仍需异机在线任务与移动端权限撤销验收。
+- 已移除 DSH「设置 → 远程任务」独立页。远程任务现在通过 DSH 原生「自动化任务」配置：在运行位置选择服务器下的远程 Codex 项目工作区，投递前插件会先让会话进入 Remote Codex 模式，远程不可用时拒绝投递而不是回退到本地模型。托管任务面板改由工作区菜单的「托管任务」以内嵌弹窗打开，会话托管队列仍在聊天任务栏的「项目任务」查看，按轮次查看执行记录、审批、取消、用量和交付链接的能力不变。已在本地队列验证跨任务拒绝、审批过期、防重放、倒序分页和断线补读。切换绑定时校验项目并关闭失效面板。仍需异机在线任务、真实 DSH 界面中的自动化任务投递与移动端权限撤销验收。

@@ -127,12 +127,6 @@ window.__ModuleLoader__.load({
       'task.synced': '答复已同步',
       'task.recent': '近期活动',
       'task.overview': '项目任务',
-      'task.center': '远程任务',
-      'task.hostedQueue': '工作区托管',
-      'task.managedQueue': '会话托管',
-      'task.chooseProject': '请选择项目',
-      'task.project': '服务器与项目',
-      'task.noProjects': '尚无托管项目。请在远程 Codex 设置中同步项目，并在 DSH 服务端启用对应服务器的任务托管。',
       'task.activity': '执行记录',
       'task.olderEvents': '更早的记录',
       'task.latest': '返回最新',
@@ -218,26 +212,32 @@ window.__ModuleLoader__.load({
       testOk: '连接成功。',
       testFailed: '连接失败：{msg}',
       newServer: '新服务器',
-      removeNote: '删除服务器不会删除已创建的工作区和会话；点击“保存”后生效。',
+      edit: '编辑',
+      cancel: '取消',
+      removeConfirm: '确定删除服务器「{name}」？已创建的工作区和会话不会被删除。',
+      'status.unknown': '未检测',
+      'status.testing': '检测中…',
+      'status.ok': '连接正常',
+      'status.err': '连接失败',
+      removeNote: '删除服务器不会删除已创建的工作区和会话；删除会立即保存。',
       'field.name': '服务器名称',
       'field.host': '主机地址',
       'field.port': '端口',
       'field.username': '用户名',
       'field.privateKeyPath': '私钥路径（可选）',
-      'field.remotePath': '远程目录',
       'field.password': 'SSH 密码',
       'hint.name': '显示为侧栏中的 Codex 服务器名称。',
       'hint.host': 'SSH 主机地址，或 ~/.ssh/config 中定义的 Host 别名。',
       'hint.port': 'SSH 端口，默认 22。',
       'hint.username': 'SSH 登录用户名。',
       'hint.privateKeyPath': '不填则使用密码或本机 SSH agent。',
-      'hint.remotePath': '远程 Codex 项目所在的根目录（项目及其源文件夹从远程 Codex 项目设置读取），例如 C:\\WorkSpace。',
       'hint.password': '保存在 DSH 凭据存储中；留空表示不修改。',
       'password.configured': '✓ 密码已保存',
       'password.notConfigured': '尚未保存密码',
       'password.clear': '清除密码',
       'password.clearPending': '保存后将清除密码',
       'password.placeholder': '输入新的 SSH 密码（留空不修改）',
+      'password.inServerFields': '服务器名称、主机地址、用户名或私钥路径不能填写 SSH 密码，请检查输入框。',
       'menu.refreshProjects': '刷新项目工作区',
       'menu.refreshSessions': '刷新会话',
       'menu.testSsh': '测试 SSH 连接',
@@ -303,9 +303,19 @@ window.__ModuleLoader__.load({
       'toast.gitNotSameRepository': '本地和远程目录已不是同一个 Git 仓库，请刷新后重试。',
       'toast.gitBranchMismatch': '本地和远程仓库的当前分支不一致，请先让两端位于同一分支。',
       'dialog.addTitle': '添加工作区',
+      'dialog.close': '关闭',
       'dialog.local': '本地',
-      'dialog.map': '允许 {server} 上的 Codex 实时读写此文件夹',
-      'dialog.mapHint': '仅授权可信服务器。修改和删除会直接作用于本地原文件，映射期间请保持 DSH 主机在线。',
+      'dialog.permissions': '本地文件夹权限',
+      'dialog.permsNone': '仅本地',
+      'dialog.permsHint': '可多选，按最高权限生效',
+      'dialog.permsRead': '只读',
+      'dialog.permsWrite': '读写',
+      'dialog.permsFull': '完全访问',
+      'dialog.permsClear': '不授权（仅本地）',
+      'dialog.accessHint.read': '只读：可查看和读取本地文件和文件夹，不能修改、删除或重命名。',
+      'dialog.accessHint.write': '读写：可读取、新建和修改本地文件和文件夹，不能删除或重命名。',
+      'dialog.accessHint.full': '完全访问：可读取、新建、修改、删除和重命名本地文件和文件夹。',
+      'dialog.mapHint': '仅授权可信服务器。授权操作会直接作用于本地原文件，映射期间请保持 DSH 主机在线。',
       'menu.unmap': '断开本地文件夹映射',
       'menu.unmapConfirm': '断开后，服务端将无法继续读写此文件夹。正在执行的任务可能中断。确定断开？',
       'toast.unmapped': '已断开映射，工作区已恢复为本地模式。',
@@ -321,7 +331,8 @@ window.__ModuleLoader__.load({
       'dialog.up': '上一级',
       'dialog.createFailed': '新建失败，请检查名称和写入权限。',
       'dialog.listFailed': '无法列出远程文件夹，可手动输入路径。',
-      'dialog.localPath': '本地项目文件夹',
+      'dialog.localPath': '本地文件夹地址',
+      'dialog.chooseFolder': '选择文件夹',
       'dialog.picking': '正在选择文件夹…',
       'dialog.remotePath': '服务器上的目录',
       'dialog.chooseUnavailable': '无法打开系统文件夹选择器，请手动输入路径。',
@@ -363,12 +374,6 @@ window.__ModuleLoader__.load({
       'task.synced': 'Reply synced',
       'task.recent': 'Recent activity',
       'task.overview': 'Project tasks',
-      'task.center': 'Remote tasks',
-      'task.hostedQueue': 'Hosted workspace',
-      'task.managedQueue': 'Managed chat',
-      'task.chooseProject': 'Choose a project',
-      'task.project': 'Server and project',
-      'task.noProjects': 'No managed projects. Sync projects in Remote Codex settings and enable managed tasks for the server in DSH.',
       'task.activity': 'Activity',
       'task.olderEvents': 'Earlier events',
       'task.latest': 'Back to latest',
@@ -454,26 +459,32 @@ window.__ModuleLoader__.load({
       testOk: 'Connection succeeded.',
       testFailed: 'Connection failed: {msg}',
       newServer: 'New server',
-      removeNote: 'Removing a server does not delete workspaces or sessions already created; it takes effect after Save.',
+      edit: 'Edit',
+      cancel: 'Cancel',
+      removeConfirm: 'Delete server "{name}"? Existing workspaces and sessions are kept.',
+      'status.unknown': 'Not checked',
+      'status.testing': 'Checking…',
+      'status.ok': 'Connected',
+      'status.err': 'Connection failed',
+      removeNote: 'Removing a server keeps its workspaces and sessions; the removal is saved immediately.',
       'field.name': 'Server name',
       'field.host': 'Host',
       'field.port': 'Port',
       'field.username': 'Username',
       'field.privateKeyPath': 'Private key path (optional)',
-      'field.remotePath': 'Remote directory',
       'field.password': 'SSH password',
       'hint.name': 'Shown as the Codex server name in the sidebar.',
       'hint.host': 'SSH host address, or a Host alias defined in ~/.ssh/config.',
       'hint.port': 'SSH port, default 22.',
       'hint.username': 'SSH login user.',
       'hint.privateKeyPath': 'When empty, the password or the local SSH agent is used.',
-      'hint.remotePath': 'Root directory containing the remote Codex projects (the projects and their source folders are read from the remote Codex project settings), for example C:\\WorkSpace.',
       'hint.password': 'Stored in DSH credential storage; leave blank to keep the current value.',
       'password.configured': '✓ Password saved',
       'password.notConfigured': 'No password saved',
       'password.clear': 'Clear password',
       'password.clearPending': 'Password will be cleared on Save',
       'password.placeholder': 'Enter a new SSH password (blank keeps the current one)',
+      'password.inServerFields': 'The server name, host, username or private key path must not contain the SSH password. Check the input fields.',
       'menu.refreshProjects': 'Refresh project workspaces',
       'menu.refreshSessions': 'Refresh sessions',
       'menu.testSsh': 'Test SSH connection',
@@ -539,9 +550,19 @@ window.__ModuleLoader__.load({
       'toast.gitNotSameRepository': 'The local and remote directories are no longer clones of the same Git repository. Refresh and try again.',
       'toast.gitBranchMismatch': 'The local and remote repositories are on different branches. Put both workspaces on the same branch first.',
       'dialog.addTitle': 'Add workspace',
+      'dialog.close': 'Close',
       'dialog.local': 'Local',
-      'dialog.map': 'Allow Codex on {server} to read and write this folder live',
-      'dialog.mapHint': 'Trust this server before enabling access. Edits and deletions affect the original files. Keep the DSH host online.',
+      'dialog.permissions': 'Local folder permissions',
+      'dialog.permsNone': 'Local only',
+      'dialog.permsHint': 'Select several; the highest applies',
+      'dialog.permsRead': 'Read only',
+      'dialog.permsWrite': 'Read/write',
+      'dialog.permsFull': 'Full access',
+      'dialog.permsClear': 'No access (local only)',
+      'dialog.accessHint.read': 'Read only: view and read local files and folders; nothing can be changed, deleted, or renamed.',
+      'dialog.accessHint.write': 'Read/write: read, create, and modify local files and folders; nothing can be deleted or renamed.',
+      'dialog.accessHint.full': 'Full access: read, create, modify, delete, and rename local files and folders.',
+      'dialog.mapHint': 'Trust this server before granting access. Granted operations affect the original files. Keep the DSH host online.',
       'menu.unmap': 'Disconnect local folder mapping',
       'menu.unmapConfirm': 'Disconnect server access to this folder? Active work may be interrupted.',
       'toast.unmapped': 'Mapping removed. This workspace is local again.',
@@ -557,7 +578,8 @@ window.__ModuleLoader__.load({
       'dialog.up': 'Up',
       'dialog.createFailed': 'Cannot create folder. Check the name and permissions.',
       'dialog.listFailed': 'Cannot list remote folders. Enter a path manually.',
-      'dialog.localPath': 'Local project folder',
+      'dialog.localPath': 'Local folder path',
+      'dialog.chooseFolder': 'Choose folder',
       'dialog.picking': 'Choosing folder…',
       'dialog.remotePath': 'Directory on the server',
       'dialog.chooseUnavailable': 'The system folder chooser is unavailable; type the path manually.',
@@ -579,6 +601,8 @@ window.__ModuleLoader__.load({
       card: { border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 },
       cardHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
       cardTitle: { fontSize: 14, fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      keyPathLine: { minHeight: 18, fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)', wordBreak: 'break-all' },
+      statusDot: { width: 11, height: 11, borderRadius: '50%', flex: 'none', boxShadow: '0 0 0 2px var(--dsw-alias-border-l1)' },
       rowInline: { display: 'flex', gap: 10, alignItems: 'flex-start', flexWrap: 'wrap' },
       row: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
       col: { flex: '1 1 180px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 },
@@ -666,11 +690,45 @@ window.__ModuleLoader__.load({
       warning: { margin: 0, fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-state-warn-primary)' },
       error: { margin: 0, fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-state-error-primary)' },
       checkRow: {
-        display: 'flex', gap: 8, alignItems: 'flex-start',
-        fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-label-primary)',
+        display: 'flex', gap: 8, alignItems: 'center',
+        fontSize: 14, lineHeight: '20px', color: 'var(--dsw-alias-label-primary)',
       },
       footer: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 },
     }
+
+    const WORKSPACE_DIALOG_CSS = `
+      .rc-workspace-dialog.rc-workspace-dialog { width: min(560px, 100%); max-height: 100%; }
+      .rc-workspace-dialog .rc-workspace-dialog-content { min-height: 0; overflow-y: auto; }
+      .rc-workspace-dialog .rc-workspace-tabs [role="tab"] { align-items: center; justify-content: center; text-align: center; }
+      .rc-workspace-dialog .rc-workspace-path-input { flex: 1 1 180px; min-width: 0; height: 36px; box-sizing: border-box; }
+      .rc-workspace-dialog .rc-workspace-path-field { flex: none; width: 100%; }
+      .rc-workspace-dialog .rc-workspace-path-input input { width: 100%; }
+      .rc-workspace-dialog .rc-workspace-path-group { display: flex; align-items: stretch; min-width: 0; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
+      .rc-workspace-dialog .rc-workspace-path-group:focus-within { border-color: var(--dsw-alias-state-business-primary); }
+      .rc-workspace-dialog .rc-workspace-path-group .rc-workspace-path-input { flex: 1 1 180px; min-width: 0; height: 36px; border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
+      .rc-workspace-dialog .rc-workspace-path-group .rc-workspace-path-input:focus-within { border-color: transparent; }
+      .rc-workspace-dialog .rc-workspace-perm { flex: none; display: inline-flex; }
+      .rc-workspace-dialog .rc-workspace-perm-trigger { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 96px; height: 36px; padding: 0 10px 0 12px; box-sizing: border-box; border: 0; border-left: 0.5px solid var(--dsw-alias-border-l3); border-radius: 0 var(--dsw-radius-md) var(--dsw-radius-md) 0; background: transparent; color: var(--dsw-alias-label-primary); font-family: inherit; font-size: 13px; line-height: 20px; white-space: nowrap; cursor: pointer; }
+      .rc-workspace-dialog .rc-workspace-perm-trigger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+      .rc-workspace-dialog .rc-workspace-perm-trigger:disabled { cursor: not-allowed; opacity: 0.5; }
+      .rc-workspace-dialog .rc-workspace-perm-trigger:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: -2px; }
+      .rc-workspace-dialog .rc-workspace-perm-chevron { font-size: 10px; line-height: 1; color: var(--dsw-alias-label-tertiary); }
+      .rc-workspace-perm-list { min-width: min(200px, calc(100vw - 24px)); }
+      .rc-workspace-dialog .rc-workspace-perm-fallback { position: relative; display: inline-flex; }
+      .rc-workspace-dialog .rc-workspace-perm-fallback > summary { list-style: none; }
+      .rc-workspace-dialog .rc-workspace-perm-fallback > summary::-webkit-details-marker { display: none; }
+      .rc-workspace-dialog .rc-workspace-perm-pop { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; display: flex; flex-direction: column; gap: 2px; min-width: 200px; padding: 6px; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md, 8px); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18)); }
+      .rc-workspace-dialog .rc-workspace-perm-hint { padding: 4px 8px; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
+      .rc-workspace-dialog .rc-workspace-perm-option { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); cursor: pointer; }
+      .rc-workspace-dialog .rc-workspace-perm-option:hover { background: var(--dsw-alias-interactive-bg-hover); }
+      .rc-workspace-dialog .rc-workspace-perm-clear { margin-top: 4px; padding: 6px 8px; border: 0; border-top: 0.5px solid var(--dsw-alias-border-l3); border-radius: 0 0 6px 6px; background: transparent; color: var(--dsw-alias-label-secondary); font-family: inherit; font-size: 12px; line-height: 18px; text-align: left; cursor: pointer; }
+      .rc-workspace-dialog .rc-workspace-perm-clear:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+      .rc-workspace-dialog .rc-workspace-folder { display: flex; flex-direction: column; justify-content: center; gap: 10px; height: 114px; padding: 12px; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg, 12px); }
+      .rc-workspace-dialog .rc-workspace-choose { display: flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box; width: 100%; height: 42px; padding: 0 14px; border: 1px dashed var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; font-family: inherit; font-size: 14px; line-height: 20px; font-weight: 500; text-align: center; white-space: nowrap; }
+      .rc-workspace-dialog .rc-workspace-choose:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+      .rc-workspace-dialog .rc-workspace-choose:disabled { cursor: not-allowed; opacity: 0.4; }
+      .rc-workspace-dialog .rc-workspace-choose:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+    `
 
     function Field(props) {
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
@@ -686,6 +744,7 @@ window.__ModuleLoader__.load({
         clearPassword: false,
         testing: false,
         testMessage: null,
+        status: 'unknown',
       }
     }
 
@@ -696,7 +755,6 @@ window.__ModuleLoader__.load({
         port: Number(server.port) || 22,
         username: server.username || '',
         privateKeyPath: server.privateKeyPath || '',
-        remotePath: server.remotePath || '',
       }
       if (server.id) payload.id = server.id
       if (server.password) payload.password = server.password
@@ -704,7 +762,52 @@ window.__ModuleLoader__.load({
       return payload
     }
 
-    function ServerCard(props) {
+    function statusColor(status) {
+      if (status === 'ok') return 'var(--dsw-alias-state-success-primary)'
+      if (status === 'err') return 'var(--dsw-alias-state-error-primary)'
+      if (status === 'testing') return 'var(--dsw-alias-brand-primary)'
+      return 'var(--dsw-alias-label-tertiary)'
+    }
+
+    function serverAccount(server) {
+      const user = String(server.username || '')
+      const host = String(server.host || '')
+      const port = Number(server.port) || 22
+      return (user ? user + '@' : '') + host + (port !== 22 ? ':' + port : '')
+    }
+
+    function ServerSummaryCard(props) {
+      const t = props.t
+      const s = props.server
+      const i = props.index
+      const status = s.status || (s.testing ? 'testing' : 'unknown')
+      const statusTitle = status === 'err' && s.testMessage?.text ? s.testMessage.text : t('status.' + status)
+      return h('section', { style: S.card },
+        h('div', { style: S.cardHeader },
+          h('span', { style: S.cardTitle }, serverAccount(s) || s.name || t('newServer')),
+          h('span', {
+            role: 'img',
+            title: statusTitle,
+            'aria-label': statusTitle,
+            style: { ...S.statusDot, background: statusColor(status) },
+          })),
+        h('div', { style: S.keyPathLine }, s.privateKeyPath ? String(s.privateKeyPath) : ''),
+        h('div', { style: S.footer },
+          h('button', {
+            type: 'button',
+            style: { ...S.secondary, opacity: props.disabled ? 0.55 : 1 },
+            disabled: props.disabled,
+            onClick: () => props.onEdit(i),
+          }, t('edit')),
+          h('button', {
+            type: 'button',
+            style: { ...S.danger, opacity: props.disabled ? 0.55 : 1 },
+            disabled: props.disabled,
+            onClick: () => props.onRemove(i),
+          }, t('remove'))))
+    }
+
+    function ServerEditor(props) {
       const t = props.t
       const s = props.server
       const i = props.index
@@ -715,28 +818,27 @@ window.__ModuleLoader__.load({
           s.clearPassword ? h('span', { style: S.err }, t('password.clearPending')) : null),
         h('div', { style: S.rowInline },
           h('div', { style: S.col }, h(Field, { label: t('field.name'), hint: t('hint.name') },
-            h('input', { style: S.input, type: 'text', value: s.name || '', spellCheck: false, autoComplete: 'off', placeholder: 'TencentCloud', onChange: (e) => update('name', e.target.value) }))),
+            h('input', { name: 'rc-server-name', style: S.input, type: 'text', value: s.name || '', spellCheck: false, autoComplete: 'off', placeholder: 'TencentCloud', onChange: (e) => update('name', e.target.value) }))),
           h('div', { style: S.col2 }, h(Field, { label: t('field.host'), hint: t('hint.host') },
-            h('input', { style: S.input, type: 'text', value: s.host || '', spellCheck: false, autoComplete: 'off', placeholder: 'example.com', onChange: (e) => update('host', e.target.value) }))),
+            h('input', { name: 'rc-server-host', style: S.input, type: 'text', value: s.host || '', spellCheck: false, autoComplete: 'off', placeholder: 'example.com', onChange: (e) => update('host', e.target.value) }))),
           h('div', { style: S.colPort }, h(Field, { label: t('field.port'), hint: t('hint.port') },
-            h('input', { style: S.input, type: 'number', min: 1, max: 65535, value: s.port || 22, onChange: (e) => update('port', e.target.value) })))),
+            h('input', { name: 'rc-server-port', style: S.input, type: 'number', min: 1, max: 65535, value: s.port || 22, autoComplete: 'off', onChange: (e) => update('port', e.target.value) })))),
         h('div', { style: S.rowInline },
           h('div', { style: S.col }, h(Field, { label: t('field.username'), hint: t('hint.username') },
-            h('input', { style: S.input, type: 'text', value: s.username || '', spellCheck: false, autoComplete: 'off', placeholder: 'Administrator', onChange: (e) => update('username', e.target.value) }))),
+            h('input', { name: 'rc-server-username', style: S.input, type: 'text', value: s.username || '', spellCheck: false, autoComplete: 'off', placeholder: 'Administrator', onChange: (e) => update('username', e.target.value) }))),
           h('div', { style: S.col2 }, h(Field, { label: t('field.privateKeyPath'), hint: t('hint.privateKeyPath') },
-            h('input', { style: S.input, type: 'text', value: s.privateKeyPath || '', spellCheck: false, autoComplete: 'off', placeholder: 'C:\\Users\\you\\.ssh\\id_ed25519', onChange: (e) => update('privateKeyPath', e.target.value) })))),
-        h(Field, { label: t('field.remotePath'), hint: t('hint.remotePath') },
-          h('input', { style: S.input, type: 'text', value: s.remotePath || '', spellCheck: false, autoComplete: 'off', placeholder: 'C:\\WorkSpace', onChange: (e) => update('remotePath', e.target.value) })),
+            h('input', { name: 'rc-server-private-key', style: S.input, type: 'text', value: s.privateKeyPath || '', spellCheck: false, autoComplete: 'off', placeholder: 'C:\\Users\\you\\.ssh\\id_ed25519', onChange: (e) => update('privateKeyPath', e.target.value) })))),
         h('div', { style: S.passwordRow },
           h('span', { style: S.label }, t('field.password')),
           h('div', { style: S.passwordLine },
-            h('input', { style: { ...S.input, flex: '1 1 240px', width: 'auto' }, type: 'password', value: s.password || '', autoComplete: 'new-password', spellCheck: false, placeholder: t('password.placeholder'), onChange: (e) => update('password', e.target.value) }),
+            h('input', { name: 'rc-server-password', style: { ...S.input, flex: '1 1 240px', width: 'auto' }, type: 'password', value: s.password || '', autoComplete: 'off', spellCheck: false, placeholder: t('password.placeholder'), onChange: (e) => update('password', e.target.value) }),
             s.hasPassword && !s.clearPassword ? h('button', { type: 'button', style: S.secondary, onClick: () => props.onClearPassword(i) }, t('password.clear')) : null),
           h('span', { style: s.hasPassword && !s.clearPassword ? S.ok : S.hint }, s.clearPassword ? t('password.clearPending') : (s.hasPassword ? t('password.configured') : t('password.notConfigured'))),
           h('span', { style: S.hint }, t('hint.password'))),
         h('div', { style: S.footer },
-          h('button', { type: 'button', style: { ...S.secondary, opacity: s.testing || !s.host ? 0.55 : 1 }, disabled: s.testing || !s.host, onClick: () => props.onTest(i) }, s.testing ? t('testing') : t('test')),
-          h('button', { type: 'button', style: S.danger, onClick: () => props.onRemove(i) }, t('remove')),
+          h('button', { type: 'button', style: { ...S.secondary, opacity: s.testing || props.saving || !s.host ? 0.55 : 1 }, disabled: s.testing || props.saving || !s.host, onClick: () => props.onTest(i) }, s.testing ? t('testing') : t('test')),
+          h('button', { type: 'button', style: { ...S.button, opacity: props.saving ? 0.55 : 1 }, disabled: props.saving, onClick: () => props.onSave() }, props.saving ? t('saving') : t('save')),
+          h('button', { type: 'button', style: S.secondary, disabled: props.saving, onClick: () => props.onCancel() }, t('cancel')),
           s.testMessage ? h('span', { style: s.testMessage.kind === 'err' ? S.err : S.ok }, s.testMessage.text) : null))
     }
 
@@ -747,6 +849,7 @@ window.__ModuleLoader__.load({
       const [loadError, setLoadError] = React.useState('')
       const [saving, setSaving] = React.useState(false)
       const [message, setMessage] = React.useState({ kind: '', text: '' })
+      const [editing, setEditing] = React.useState(null)
 
       React.useEffect(() => {
         let alive = true
@@ -757,8 +860,12 @@ window.__ModuleLoader__.load({
           if (Array.isArray(data.servers)) cachedServers = data.servers
           if (Array.isArray(data.localProjects)) cachedLocalProjects = data.localProjects
           if (Array.isArray(data.gitProjects)) cachedGitProjects = data.gitProjects
-          setServers((data.servers || []).map(adoptServer))
+          const adopted = (data.servers || []).map(adoptServer)
+          setServers(adopted)
           setLoading(false)
+          adopted.forEach((server, index) => {
+            if (server.id) void test(index, server)
+          })
         }).catch((error) => {
           if (!alive) return
           setLoadError(t('loadFailed', { msg: String(error && error.message ? error.message : error) }))
@@ -777,16 +884,47 @@ window.__ModuleLoader__.load({
       }
 
       const add = () => {
+        if (editing || saving) return
+        const index = servers.length
         setServers((previous) => [...previous, {
-          id: '', name: '', host: '', port: 22, username: '', privateKeyPath: '', remotePath: '',
+          id: '', name: '', host: '', port: 22, username: '', privateKeyPath: '',
           password: '', hasPassword: false, clearPassword: false, testing: false, testMessage: null,
+          status: 'unknown',
         }])
+        setEditing({ index, original: null, isNew: true })
         setMessage({ kind: '', text: '' })
       }
 
-      const remove = (index) => {
-        setServers((previous) => previous.filter((_, i) => i !== index))
+      const startEdit = (index) => {
+        const server = servers[index]
+        if (!server || editing || saving) return
+        setEditing({ index, original: { ...server }, isNew: !server.id })
         setMessage({ kind: '', text: '' })
+      }
+
+      const cancelEdit = () => {
+        if (!editing || saving) return
+        if (editing.isNew) {
+          setServers((previous) => previous.filter((_, i) => i !== editing.index))
+        } else {
+          setServers((previous) => previous.map((server, i) => i === editing.index ? editing.original : server))
+        }
+        setEditing(null)
+        setMessage({ kind: '', text: '' })
+      }
+
+      const remove = async (index) => {
+        const server = servers[index]
+        if (!server || saving) return
+        if (server.id && typeof window.confirm === 'function') {
+          const label = serverAccount(server) || server.name || ''
+          if (!window.confirm(t('removeConfirm', { name: label }))) return
+        }
+        const previous = servers
+        const next = previous.filter((_, i) => i !== index)
+        setServers(next)
+        const ok = await persist(next)
+        if (!ok) setServers(previous)
       }
 
       const clearPassword = (index) => {
@@ -795,42 +933,74 @@ window.__ModuleLoader__.load({
           : server))
       }
 
-      const test = async (index) => {
-        const server = servers[index]
+      const test = async (index, target) => {
+        const server = target || servers[index]
         if (!server) return
-        setServers((previous) => previous.map((item, i) => i === index ? { ...item, testing: true, testMessage: null } : item))
+        const id = server.id || ''
+        const patch = (fields) => setServers((previous) => previous.map((item, i) => (
+          i === index && (!id || item.id === id) ? { ...item, ...fields } : item
+        )))
+        patch({ testing: true, status: 'testing', testMessage: null })
         try {
           const data = await api('POST', TEST_PATH, { server: serverPayload(server), password: server.password || undefined })
-          setServers((previous) => previous.map((item, i) => i === index
-            ? { ...item, testing: false, testMessage: data.ok ? { kind: 'ok', text: t('testOk') } : { kind: 'err', text: t('testFailed', { msg: data.output || data.error || 'exit ' + data.exitCode }) } }
-            : item))
+          patch({
+            testing: false,
+            status: data.ok ? 'ok' : 'err',
+            testMessage: data.ok
+              ? { kind: 'ok', text: t('testOk') }
+              : { kind: 'err', text: t('testFailed', { msg: data.output || data.error || 'exit ' + data.exitCode }) },
+          })
         } catch (error) {
-          setServers((previous) => previous.map((item, i) => i === index
-            ? { ...item, testing: false, testMessage: { kind: 'err', text: t('testFailed', { msg: String(error && error.message ? error.message : error) }) } }
-            : item))
+          patch({
+            testing: false,
+            status: 'err',
+            testMessage: { kind: 'err', text: t('testFailed', { msg: String(error && error.message ? error.message : error) }) },
+          })
         }
       }
 
-      const save = async () => {
+      const persist = async (list) => {
+        const secretInServerFields = list.some((server) => {
+          const secret = typeof server.password === 'string' ? server.password.trim() : ''
+          if (!secret) return false
+          return [server.name, server.host, server.username, server.privateKeyPath]
+            .some((value) => typeof value === 'string' && value.trim() === secret)
+        })
+        if (secretInServerFields) {
+          setMessage({ kind: 'err', text: t('saveFailed', { msg: t('password.inServerFields') }) })
+          return false
+        }
         setSaving(true)
         setMessage({ kind: '', text: '' })
         try {
-          const data = await api('POST', SERVERS_PATH, { servers: servers.map(serverPayload) })
+          const data = await api('POST', SERVERS_PATH, { servers: list.map(serverPayload) })
           if (typeof data.workspaceRoot === 'string') cachedWorkspaceRoot = data.workspaceRoot
           if (Array.isArray(data.workspaceIds)) cachedWorkspaceIds = data.workspaceIds
           if (Array.isArray(data.servers)) cachedServers = data.servers
           if (Array.isArray(data.localProjects)) cachedLocalProjects = data.localProjects
           if (Array.isArray(data.gitProjects)) cachedGitProjects = data.gitProjects
-          setServers((data.servers || []).map(adoptServer))
+          const adopted = (data.servers || []).map(adoptServer)
+          setServers(adopted)
           setMessage({ kind: 'ok', text: t('saved') })
           try {
             window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed'))
           } catch {}
+          adopted.forEach((server, index) => {
+            if (server.id) void test(index, server)
+          })
+          return true
         } catch (error) {
           setMessage({ kind: 'err', text: t('saveFailed', { msg: String(error && error.message ? error.message : error) }) })
+          return false
         } finally {
           setSaving(false)
         }
+      }
+
+      const saveEdit = async () => {
+        if (!editing || saving) return
+        const ok = await persist(servers)
+        if (ok) setEditing(null)
       }
 
       if (loading) return h('div', { style: S.page }, h('h2', { style: S.h2 }, t('title')), h('p', { style: S.intro }, t('loading')))
@@ -839,21 +1009,33 @@ window.__ModuleLoader__.load({
       return h('div', { style: S.page },
         h('h2', { style: S.h2 }, t('title')),
         h('p', { style: S.intro }, t('intro')),
-        servers.length === 0
+        servers.length === 0 && !editing
           ? h('p', { style: S.empty }, t('empty'))
-          : servers.map((server, index) => h(ServerCard, {
-              key: server.id || ('new-' + index),
-              server,
-              index,
-              t,
-              onUpdate: update,
-              onRemove: remove,
-              onTest: test,
-              onClearPassword: clearPassword,
-            })),
+          : servers.map((server, index) => (
+              editing && editing.index === index
+                ? h(ServerEditor, {
+                    key: server.id || ('new-' + index),
+                    server,
+                    index,
+                    t,
+                    saving,
+                    onUpdate: update,
+                    onTest: test,
+                    onClearPassword: clearPassword,
+                    onSave: saveEdit,
+                    onCancel: cancelEdit,
+                  })
+                : h(ServerSummaryCard, {
+                    key: server.id || ('new-' + index),
+                    server,
+                    index,
+                    t,
+                    disabled: Boolean(editing) || saving,
+                    onEdit: startEdit,
+                    onRemove: remove,
+                  }))),
         h('div', { style: S.footer },
-          h('button', { type: 'button', style: S.secondary, onClick: add }, t('add')),
-          h('button', { type: 'button', style: { ...S.button, opacity: saving ? 0.55 : 1 }, disabled: saving, onClick: save }, saving ? t('saving') : t('save')),
+          h('button', { type: 'button', style: { ...S.secondary, opacity: editing || saving ? 0.55 : 1 }, disabled: Boolean(editing) || saving, onClick: add }, t('add')),
           message.text ? h('span', { style: message.kind === 'err' ? S.err : S.ok }, message.text) : null),
         h('p', { style: S.hint }, t('removeNote')))
     }
@@ -1075,7 +1257,6 @@ window.__ModuleLoader__.load({
       const account = (user ? user + '@' : '') + host + (port !== 22 ? ':' + port : '')
       const lines = [String(server.name || host || 'Codex')]
       if (account) lines.push('SSH: ' + account)
-      if (server.remotePath) lines.push('Remote: ' + String(server.remotePath))
       return lines.join('\n')
     }
 
@@ -1272,7 +1453,9 @@ window.__ModuleLoader__.load({
         fetched.current = true
         let alive = true
         let revision = 0
+        let retryTimer
         const load = () => {
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined }
           const current = ++revision
           mappingRequest({action:'list'}).then(data=>{
             if (alive && current === revision) mappingByWorkspace = new Map(data.mappings.filter(m=>m.workspaceId).map(m=>[m.workspaceId,m]))
@@ -1297,6 +1480,9 @@ window.__ModuleLoader__.load({
             const hasServers = Array.isArray(data.servers) && data.servers.length > 0
             const hasWorkspaces = Array.isArray(data.workspaceIds) && data.workspaceIds.length > 0
             if (hasServers || hasWorkspaces) ensureWorkspaceTreeGrouping()
+            if (data.extrasPending === true || data.syncing === true) {
+              retryTimer = setTimeout(() => { if (alive) load() }, 1500)
+            }
           }).catch(() => {})
         }
         const onChanged = () => { void load() }
@@ -1304,6 +1490,7 @@ window.__ModuleLoader__.load({
         void load()
         return () => {
           alive = false
+          if (retryTimer) clearTimeout(retryTimer)
           window.removeEventListener('remote-codex-workspaces-changed', onChanged)
         }
       }, [])
@@ -1619,29 +1806,48 @@ window.__ModuleLoader__.load({
       const t = props?.t || runtimeT
       const [server, setServer] = React.useState(null)
       const [location, setLocation] = React.useState('local')
-      const [mapped, setMapped] = React.useState(false)
+      const [perms, setPerms] = React.useState([])
+      const [permsOpen, setPermsOpen] = React.useState(false)
       const [mappings, setMappings] = React.useState([])
-      const [manual, setManual] = React.useState(null)
+      const [manual, setManual] = React.useState('')
+      const [remotePath, setRemotePath] = React.useState('')
+      const [browsing, setBrowsing] = React.useState(false)
+      const [browsePath, setBrowsePath] = React.useState('')
       const [current, setCurrent] = React.useState('')
       const [name, setName] = React.useState(null)
-      const [remotePath, setRemotePath] = React.useState(null)
+      const [remoteRoot, setRemoteRoot] = React.useState('')
       const [folders, setFolders] = React.useState([])
       const [busy, setBusy] = React.useState(false)
       const [picking, setPicking] = React.useState(false)
       const [error, setError] = React.useState('')
       const locked = busy || picking
       const local = location === 'local'
+      const PERM_LEVELS = ['read', 'write', 'full']
+      const PERM_RANK = { read: 1, write: 2, full: 3 }
+      const permLabel = level => t(level ? 'dialog.perms' + level[0].toUpperCase() + level.slice(1) : 'dialog.permsNone')
+      const effective = perms.reduce((best, level) => (PERM_RANK[level] || 0) > (PERM_RANK[best] || 0) ? level : best, '')
+      const hasAccess = perms.length > 0
+      const togglePermission = level => {
+        if (locked || !PERM_LEVELS.includes(level)) return
+        setError('')
+        setPerms(perms.includes(level) ? perms.filter(item => item !== level) : [...perms, level])
+      }
+      const clearPermissions = () => { setError(''); setPerms([]); setPermsOpen(false) }
       React.useEffect(() => {
         function open(event) {
           if (!event.detail?.server?.id || server) return
           setServer(event.detail.server)
           setLocation('local')
-          setMapped(false)
+          setPerms([])
+          setPermsOpen(false)
           setMappings([])
-          setManual(null)
+          setManual('')
+          setRemotePath('')
+          setBrowsing(false)
+          setBrowsePath('')
           setCurrent('')
           setName(null)
-          setRemotePath(null)
+          setRemoteRoot('')
           setFolders([])
           setError('')
         }
@@ -1659,22 +1865,26 @@ window.__ModuleLoader__.load({
       if (!server) return null
       const close = () => { if (!locked) setServer(null) }
       const browse = async parent => {
-        if (locked || !parent) return
+        if (locked || typeof parent !== 'string') return
         setPicking(true)
         setError('')
-        setRemotePath(parent)
+        setBrowsing(true)
+        setBrowsePath(parent)
         setName(null)
         setCurrent('')
         setFolders([])
         try {
           const data = await api('POST', WORKSPACE_FOLDERS_PATH, {serverId:server.id,parent})
           setFolders(data.folders || [])
-          setCurrent(parent)
+          const nextPath=typeof data.path==='string'?data.path:parent
+          setCurrent(nextPath)
+          setBrowsePath(nextPath)
+          setRemoteRoot(typeof data.root==='string'?data.root:(remoteRoot||nextPath))
         } catch { setError(t('dialog.listFailed')) }
         finally { setPicking(false) }
       }
       const createFolder = async () => {
-        if (locked || !current || current!==remotePath.trim() || !name?.trim()) return
+        if (locked || !current || current!==browsePath.trim() || !name?.trim()) return
         setBusy(true)
         setError('')
         try {
@@ -1685,10 +1895,33 @@ window.__ModuleLoader__.load({
         } catch { setError(t('dialog.createFailed')) }
         finally { setBusy(false) }
       }
+      const submit = async path => {
+        if (locked || !path) return
+        setBusy(true)
+        setError('')
+        try {
+          const body = local ? {location, path} : {location, path, serverId: server.id}
+          const added = local && hasAccess
+            ? await mappingRequest({action:'add',path,serverId:server.id,permissions:perms})
+            : await api('POST', ADD_WORKSPACE_PATH, body)
+          if (!added?.workspaceId) throw new Error(added?.error || 'Workspace unavailable')
+          setPermsOpen(false)
+          setServer(null)
+          if (!local || hasAccess) window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed'))
+          showRemoteCodexToast(t('dialog.added', {name:added.name}), 'success')
+          try {
+            const ui = runtimeCtx.get?.('uiWorkspace') || runtimeCtx.uiWorkspace
+            ui?.startSession?.(added.workspaceId)
+          } catch {}
+        } catch (e) { setError(t('dialog.addFailed', {msg:firstLine(e.message)})) }
+        finally { setBusy(false) }
+      }
+      const target = (local ? manual : remotePath).trim()
+      const add = () => submit(target)
       const choose = async () => {
         if (locked) return
-        if (!local) return browse(server.remotePath)
-        if (manual !== null) return submit(manual.trim())
+        setPermsOpen(false)
+        if (!local) return browse(remotePath.trim() || remoteRoot || '')
         setPicking(true)
         setError('')
         try {
@@ -1698,70 +1931,97 @@ window.__ModuleLoader__.load({
           const result = await ui.pickDirectory()
           if (result?.ok === false) throw new Error(result.error?.message || t('dialog.chooseUnavailable'))
           const picked = result?.ok === true ? result.value : result
-          if (typeof picked === 'string' && picked.trim()) await submit(picked.trim())
+          if (typeof picked === 'string' && picked.trim()) setManual(picked.trim())
         } catch {
-          setManual('')
           setError(t('dialog.chooseUnavailable'))
         }
         finally { setPicking(false) }
       }
-      const submit = async path => {
-        if (locked || !path) return
-        setBusy(true)
-        setError('')
-        try {
-          const body = local ? {location, path} : {location, path, serverId: server.id}
-          const added = local && mapped
-            ? await mappingRequest({action:'add',path,serverId:server.id})
-            : await api('POST', ADD_WORKSPACE_PATH, body)
-          if (!added?.workspaceId) throw new Error(added?.error || 'Workspace unavailable')
-          setServer(null)
-          if (!local || mapped) window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed'))
-          showRemoteCodexToast(t('dialog.added', {name:added.name}), 'success')
-          try {
-            const ui = runtimeCtx.get?.('uiWorkspace') || runtimeCtx.uiWorkspace
-            ui?.startSession?.(added.workspaceId)
-          } catch {}
-        } catch (e) { setError(t('dialog.addFailed', {msg:firstLine(e.message)})) }
-        finally { setBusy(false) }
-      }
-      const browsing = !local && remotePath!==null
       const title = t(browsing?'dialog.browse':'dialog.addTitle')
       const items = ['local','remote'].map(value => ({
         value, label:t('dialog.'+value), id:'rc-tab-'+value, panelId:'rc-panel-'+value,
       }))
-      const change = value => { if (!locked) { setLocation(value); setError('') } }
-      const { Modal, SegmentedTabs, Input, Button, Checkbox } = primitives
-      const mapLabel = t('dialog.map',{server:server.name||server.host})
-      const changeMapping = value => {setMapped(value);setError('')}
+      const change = value => { if (!locked) { setLocation(value); setError(''); setPermsOpen(false) } }
+      const { Modal, SegmentedTabs, Input, Button, Menu } = primitives
       const button = (label,onClick,primary=false,disabled=locked) => h(Button || 'button', {
         type:'button', disabled, onClick,
         ...(Button ? {variant:primary?'primary':'outline'} : {style:primary?S.button:S.secondary}),
       },label)
-      const tabs = SegmentedTabs ? h(SegmentedTabs,{items,value:location,onChange:change,label:title})
-        : h('div',{role:'tablist','aria-label':title,style:D.row},items.map(item=>h('button',{
+      const tabStyle = active => ({...S.button, flex:1, display:'inline-flex', alignItems:'center',
+        justifyContent:'center', textAlign:'center', height:34, padding:'0 12px',
+        background:active?'var(--dsw-alias-bg-layer-3)':'transparent',
+        color:active?'var(--dsw-alias-label-primary)':'var(--dsw-alias-label-secondary)',
+        boxShadow:active?'inset 0 0 0 0.5px var(--dsw-alias-border-l3)':'none'})
+      const tabs = SegmentedTabs ? h(SegmentedTabs,{items,value:location,onChange:change,label:title,className:'rc-workspace-tabs'})
+        : h('div',{role:'tablist','aria-label':title,style:{...D.row,gap:4,padding:4,borderRadius:10,
+            background:'var(--dsw-alias-bg-module-platform)'}},items.map(item=>h('button',{
           key:item.value,type:'button',role:'tab',id:item.id,'aria-controls':item.panelId,
           'aria-selected':location===item.value,disabled:locked,onClick:()=>change(item.value),
-          style:location===item.value?S.button:S.secondary,
+          style:tabStyle(location===item.value),
         },item.label)))
-      const input = (label,value,setValue,confirm) => h(Input || 'input',{
+      const input = (label,value,setValue,confirm,className,autoFocus=false) => h(Input || 'input',{
         'aria-label':label, placeholder:label, disabled:locked, value, autoComplete:'off',
-        style:{...(Input?{}:S.input),flex:1,minWidth:0},
+        ...(className ? {className} : {}),
+        ...(autoFocus ? {'data-modal-autofocus':true} : {}),
+        ...(Input ? {} : {style:S.input}),
         onChange:e=>{setValue(e.target.value);setError('')},
         onKeyDown:e=>{
           if(e.key==='Enter'&&!e.nativeEvent?.isComposing){e.preventDefault();void confirm()}
         },
       })
-      const root = server.remotePath
+      const permissionControl = local && (() => {
+        const value = effective ? permLabel(effective) : t('dialog.permsNone')
+        const trigger = h('button',{
+          type:'button', className:'rc-workspace-perm-trigger', disabled:locked,
+          'aria-label':t('dialog.permissions')+': '+value, 'aria-haspopup':'menu',
+          'aria-expanded':permsOpen && !locked ? 'true' : 'false',
+          onClick:()=>{ if(!locked) setPermsOpen(!permsOpen) },
+        },
+          h('span',{className:'rc-workspace-perm-value'},value),
+          h('span',{className:'rc-workspace-perm-chevron','aria-hidden':true},'▾'))
+        if (Menu) return h(Menu,{
+          open:permsOpen && !locked,
+          anchor:trigger,
+          items:[
+            {type:'label',id:'rc-perm-hint',text:t('dialog.permsHint')},
+            ...PERM_LEVELS.map(level=>({id:level,label:permLabel(level)})),
+          ],
+          selectedIds:perms,
+          onSelect:id=>{
+            if(id==='rc-perm-clear') clearPermissions()
+            else togglePermission(id)
+          },
+          onClose:()=>setPermsOpen(false),
+          align:'end',
+          portal:true,
+          autoFocus:true,
+          className:'rc-workspace-perm',
+          listClassName:'rc-workspace-perm-list',
+          footer:[{id:'rc-perm-clear',label:t('dialog.permsClear')}],
+        })
+        return h('details',{className:'rc-workspace-perm rc-workspace-perm-fallback'},
+          h('summary',{className:'rc-workspace-perm-trigger'},
+            h('span',{className:'rc-workspace-perm-value'},value),
+            h('span',{className:'rc-workspace-perm-chevron','aria-hidden':true},'▾')),
+          h('div',{className:'rc-workspace-perm-pop'},
+            h('span',{className:'rc-workspace-perm-hint'},t('dialog.permsHint')),
+            ...PERM_LEVELS.map(level=>h('label',{key:level,className:'rc-workspace-perm-option'},
+              h('input',{type:'checkbox',checked:perms.includes(level),disabled:locked,onChange:()=>togglePermission(level)}),
+              permLabel(level))),
+            h('button',{type:'button',className:'rc-workspace-perm-clear',disabled:locked,onClick:clearPermissions},
+              t('dialog.permsClear'))))
+      })()
+      const root = remoteRoot || ''
       const parent = current.replace(/[\\/][^\\/]+$/, '')
-      const candidate = remotePath?.trim() || ''
+      const candidate = browsePath.trim()
       const content = h('div',{style:{...A.stack,gap:14}},
+        h('style',{'data-remote-codex-workspace-dialog':true},WORKSPACE_DIALOG_CSS),
         browsing ? h('div',{style:A.stack},
           h('div',{style:D.row},
-            input(t('dialog.remotePath'),remotePath,value=>{setRemotePath(value);setName(null)},()=>browse(candidate)),
+            input(t('dialog.remotePath'),browsePath,value=>{setBrowsePath(value);setName(null)},()=>browse(candidate),'rc-workspace-path-input'),
             button(t('dialog.openFolder'),()=>browse(candidate),false,locked||!candidate)),
           h('div',{style:D.row},
-            button(t('dialog.up'),()=>browse(parent.length<=root.length?root:parent),false,locked||current===root),
+            button(t('dialog.up'),()=>browse(parent.length<=root.length?root:parent),false,locked||!current||current===root),
             button(t('dialog.newFolder'),()=>setName(name===null?'':null),false,locked||!current||candidate!==current)),
           name!==null && h('div',{style:D.row},
             input(t('dialog.folderName'),name,setName,createFolder),
@@ -1769,40 +2029,68 @@ window.__ModuleLoader__.load({
           h('div',{style:{...A.stack,maxHeight:260,overflowY:'auto'}},
             folders.map(folder=>h('div',{key:folder},button(basenameAny(folder),()=>browse(folder))))))
         : h('div',{style:A.stack},tabs,
-          h('div',{role:'tabpanel',id:'rc-panel-'+location,'aria-labelledby':'rc-tab-'+location,style:A.stack},
-            local && manual!==null && input(t('dialog.localPath'),manual,setManual,choose),
-            button(t(busy?'dialog.adding':picking?'dialog.picking':'dialog.add'),choose,true,
-              locked||(local&&manual!==null&&!manual.trim())),
-            local && (Checkbox
-              ? h(Checkbox,{checked:mapped,label:mapLabel,disabled:locked,onChange:changeMapping})
-              : h('label',{style:D.checkRow},h('input',{type:'checkbox',checked:mapped,disabled:locked,
-                  onChange:e=>changeMapping(e.target.checked)}),mapLabel)),
-            local && mapped && h('p',{style:D.warning},t('dialog.mapHint')),
-            local && mappings.map(item=>h('div',{key:item.id,style:D.row},
-              h('div',{style:{...D.hint,flex:1,overflowWrap:'anywhere'}},
-                h('div',null,item.root),t(item.online?'dialog.online':'dialog.offline')),
-              button(t('menu.unmap'),async()=>{
-                setBusy(true)
-                try {
-                  if(await disconnectMapping(item,t))setMappings(list=>list.filter(m=>m.id!==item.id))
-                } catch(e) { setError(firstLine(e.message)) }
-                finally { setBusy(false) }
-              }))),
+          h('div',{role:'tabpanel',id:'rc-panel-'+location,'aria-labelledby':'rc-tab-'+location,style:{...A.stack,gap:14}},
+            local
+              ? h('div',{className:'rc-workspace-path-group'},
+                  input(t('dialog.localPath'),manual,setManual,add,'rc-workspace-path-input',true),
+                  permissionControl)
+              : input(
+                  t('dialog.remotePath'),
+                  remotePath,
+                  setRemotePath,
+                  add,
+                  'rc-workspace-path-input rc-workspace-path-field',
+                  true,
+                ),
+            h('div',{className:'rc-workspace-folder'},
+              h('button',{type:'button',className:'rc-workspace-choose',disabled:locked,onClick:choose},
+                !picking && h('span',{'aria-hidden':true},'+'),
+                h('span',null,t(picking?'dialog.picking':'dialog.chooseFolder')))),
+            local && effective && h('p',{style:D.hint},t('dialog.accessHint.'+effective)),
+            local && effective && h('p',{style:D.warning},t('dialog.mapHint')),
+            local && mappings.map(item=>{
+              const access = PERM_LEVELS.includes(item.access) ? item.access : 'full'
+              return h('div',{key:item.id,style:D.row},
+                h('div',{style:{...D.hint,flex:1,overflowWrap:'anywhere'}},
+                  h('div',null,item.root),
+                  permLabel(access)+' · '+t(item.online?'dialog.online':'dialog.offline')),
+                button(t('menu.unmap'),async()=>{
+                  setBusy(true)
+                  try {
+                    if(await disconnectMapping(item,t))setMappings(list=>list.filter(m=>m.id!==item.id))
+                  } catch(e) { setError(firstLine(e.message)) }
+                  finally { setBusy(false) }
+                }))
+            }),
           )),
         error && h('p',{role:'alert',style:D.error},error))
       const cancel = () => {
         if (locked) return
-        if (!browsing) return close()
-        setRemotePath(null)
+        if (browsing) {
+          setBrowsing(false)
+          setError('')
+          return
+        }
+        close()
+      }
+      const selectFolder = () => {
+        const selected = browsePath.trim()
+        if (locked || !browsing || !selected || selected===root || name!==null) return
+        setRemotePath(selected)
+        setBrowsing(false)
         setError('')
       }
       const footer = h('div',{style:D.footer},button(t('dialog.cancel'),cancel),
-        browsing && button(t('dialog.selectFolder'),()=>submit(candidate),true,
-          locked||!candidate||candidate===root||name!==null))
-      if (Modal) return h(Modal,{open:true,title,closeLabel:t('dialog.cancel'),onClose:close,footer},content)
+        browsing
+          ? button(t('dialog.selectFolder'),selectFolder,true,locked||!candidate||candidate===root||name!==null)
+          : button(t(busy?'dialog.adding':'dialog.add'),add,true,locked||!target))
+      if (Modal) return h(Modal,{open:true,title,closeLabel:t('dialog.close'),onClose:close,
+        className:'rc-workspace-dialog',contentClassName:'rc-workspace-dialog-content',footer},content)
       return h('div',{style:D.overlay,onMouseDown:e=>{if(e.target===e.currentTarget)close()}},
-        h('div',{role:'dialog','aria-modal':true,'aria-label':title,style:D.panel,onKeyDown:e=>{if(e.key==='Escape')close()}},
-          h('h2',{style:D.title},title),content,footer))
+        h('div',{role:'dialog','aria-modal':true,'aria-label':title,className:'rc-workspace-dialog',style:D.panel,onKeyDown:e=>{if(e.key==='Escape')close()}},
+          h('div',{style:D.header},h('h2',{style:D.title},title),
+            h('button',{type:'button','aria-label':t('dialog.close'),style:D.close,onClick:close},'×')),
+          content,footer))
     }
 
     function remoteGoalSnapshot(goal, sessionId) {
@@ -2038,48 +2326,6 @@ window.__ModuleLoader__.load({
           h('div',{style:group},
             before>0 && button('latest',()=>setBefore(0)),
             data.more && !pending && button('olderEvents',()=>setBefore(data.events[data.events.length-1].seq)))))
-    }
-
-    function RemoteTaskCenter({hosted}={}) {
-      const t=runtimeT
-      const [projects,setProjects]=React.useState(null)
-      const [key,setKey]=React.useState('')
-      const [revision,setRevision]=React.useState(0)
-      const [error,setError]=React.useState('')
-      const [bindings,setBindings]=React.useState([])
-      React.useEffect(()=>{
-        const controller=new AbortController()
-        const {signal}=controller
-        setError('')
-        api('GET','/dsh-remote-codex/task?projects=1',undefined,signal).then(data=>{
-          if (signal.aborted) return
-          setProjects(data.projects)
-          setKey(old=>old || data.projects[0]?.key || '')
-        }).catch(err=>{if (!signal.aborted){setError(err.message);setProjects([])}})
-        return ()=>controller.abort()
-      },[revision])
-      React.useEffect(()=>hosted?.subscribe((items,requested)=>{
-        setBindings(items)
-        if(requested)setKey(JSON.stringify([requested.workspaceId,requested.projectId]))
-        else if(items.length)setKey(old=>old || JSON.stringify([items[0].workspaceId,items[0].projectId]))
-      }),[hosted])
-      const choices=[
-        ...bindings.map(item=>({...item,hosted:true,key:JSON.stringify([item.workspaceId,item.projectId]),
-          label:t('task.hostedQueue')+' · '+item.projectId+' / '+item.workspaceId})),
-        ...(projects || []).map(item=>({...item,label:t('task.managedQueue')+' · '+item.server+' / '+item.name+' · '+item.remotePath})),
-      ]
-      const selected=choices.find(item=>item.key===key)
-      return h('div',{style:S.page},
-        h('div',{style:S.cardHeader},h('h2',{style:S.h2},t('task.center')),
-          h('button',{type:'button',style:S.secondary,onClick:()=>{setRevision(n=>n+1);void hosted?.refresh()}},t('task.refresh'))),
-        error && h('p',{role:'alert',style:S.err},error),
-        !error && !choices.length && h('p',{style:S.empty},t(projects?'task.noProjects':'task.fetching')),
-        choices.length>0 && h('label',{style:S.col},h('span',{style:S.label},t('task.project')),
-          h('select',{style:S.input,value:selected?key:'',onChange:e=>setKey(e.target.value)},
-            !selected && h('option',{value:'',disabled:true},t('task.chooseProject')),
-            choices.map(item=>h('option',{key:item.key,value:item.key},item.label)))),
-        selected?.hosted && h('div',{style:S.card},h(hosted.Panel,{key,workspaceId:selected.workspaceId,projectId:selected.projectId})),
-        selected && !selected.hosted && h(ProjectTasks,{key,path:'/dsh-remote-codex/task?projectKey='+key}))
     }
 
     function ProjectTasks({ path,current,close }) {
@@ -3303,23 +3549,9 @@ window.__ModuleLoader__.load({
       function installHostedDshBrowser(ctx, React, request, { indexedDB = globalThis.indexedDB, pollMs = 3e4 } = {}) {
         if (typeof request != "function") throw new Error("Authenticated DSH browser request required");
         let bindings = /* @__PURE__ */ new Map(), cache = createHostedBrowserEventCache(indexedDB), listeners = /* @__PURE__ */ new Set(), snapshot = [], refreshNow = () => {
-        }, requested = null, panel = registerHostedDshPanel({
+        }, panel = registerHostedDshPanel({
           ctx,
           React,
-          openSettings(project) {
-            try {
-              let nav = ctx.get?.("settingsNavigation") || ctx.settingsNavigation;
-              if (typeof nav?.open != "function") return !1;
-              requested = project, nav.open({ section: "remote-codex-tasks" });
-            } catch {
-              return requested = null, !1;
-            }
-            if (requested && listeners.size) {
-              for (let listener of listeners) listener(snapshot, requested);
-              requested = null;
-            }
-            return !0;
-          },
           invoke: async (input) => {
             let result = await request("POST", "/dsh-remote-codex/hosted-task", input);
             if (result?.ok !== !0) throw new Error("Hosted operation not confirmed");
@@ -3330,7 +3562,7 @@ window.__ModuleLoader__.load({
           applyEvents: (...args) => cache.applyEvents(...args)
         });
         function publish() {
-          panel.checkSelection(), requested && bindings.get(requested.workspaceId)?.projectId !== requested.projectId && (requested = null);
+          panel.checkSelection();
           let next = [...bindings.values()];
           if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
             snapshot = next;
@@ -3361,7 +3593,7 @@ window.__ModuleLoader__.load({
         }, "remote-codex: hosted binding discovery"), {
           Panel: panel.Panel,
           subscribe(listener) {
-            return listeners.add(listener), listener(snapshot, requested), requested = null, () => listeners.delete(listener);
+            return listeners.add(listener), listener(snapshot), () => listeners.delete(listener);
           },
           refresh: () => refreshNow()
         };
@@ -3381,7 +3613,7 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
-      const hosted=HostedDshBrowser.installHostedDshBrowser(ctx,React,hostedTaskRequest)
+      HostedDshBrowser.installHostedDshBrowser(ctx,React,hostedTaskRequest)
       if (ctx.uiConversation?.events?.register) {
         ctx.uiConversation.events.register(remoteActivityDefinition())
       }
@@ -3395,12 +3627,6 @@ window.__ModuleLoader__.load({
         order: 45,
         label: () => t('title'),
       }, (props) => h(RemoteCodexSettingsPage, { ...props, t }))), 'remote-codex: settings section')
-      ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
-        name:'settings.section',id:'remote-codex-tasks',order:46,label:()=>t('task.center'),
-      },()=>h(RemoteTaskCenter,{hosted}))), 'remote-codex: task center')
-      ctx.effect(() => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
-        name:'settings.section.icon',id:'remote-codex-tasks',
-      },SettingsIcon)), 'remote-codex: task center icon')
       ctx.effect(() => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
         name: 'settings.section.icon',
         id: 'remote-codex',

@@ -11,6 +11,7 @@ import {
 import {
   cmdQuote,
   createSshAuth,
+  ensureHostKey,
   posixQuote,
   runSshCollect,
   sshArguments,
@@ -203,6 +204,7 @@ function appServerCommand(target, command) {
 async function withCodexAppServer(target, work, options = {}) {
   const command = await discoverCodexCommand(undefined, target)
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : APP_SERVER_TIMEOUT_MS
+  await ensureHostKey(target)
   const auth = await createSshAuth(target)
   const child = spawn(target.sshBinary || 'ssh', sshArguments(target, appServerCommand(target, command)), {
     windowsHide: true,
@@ -466,6 +468,7 @@ export async function openHostedTaskHttpTunnel(target, remotePort) {
     throw new Error('Invalid hosted task tunnel binding')
   }
   const localPort = await findFreeLocalPort()
+  await ensureHostKey(target)
   const auth = await createSshAuth(target)
   const allowed = new Set(['PATH','HOME','USERPROFILE','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','LANG','LC_ALL',
     'PROGRAMDATA','APPDATA','LOCALAPPDATA','PATHEXT','COMSPEC','SSH_AUTH_SOCK','SSH_ASKPASS','SSH_ASKPASS_REQUIRE','DISPLAY'])
@@ -549,6 +552,7 @@ async function openTunnel(target, options) {
   const command = proxy ? await discoverCodexCommand(undefined, target, true) : null
   const port = options.endpoint?.port
   let localPort = proxy ? 0 : await findFreeLocalPort()
+  await ensureHostKey(target)
   const auth = await createSshAuth(target)
   const args = proxy
     ? sshArguments(target, appServerCommand(target, command) + ' proxy')

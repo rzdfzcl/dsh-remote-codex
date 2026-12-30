@@ -4,9 +4,11 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, parse } from 'node:path'
-import { createSshAuth, cmdQuote, posixQuote, runSshCollect, sshArguments } from '../remote/remote-ssh.js'
+import { createSshAuth, ensureHostKey, cmdQuote, posixQuote, runSshCollect, sshArguments } from '../remote/remote-ssh.js'
+import { resolveRemoteHome } from '../remote/remote-home.js'
 import { detectSharedGitRepository, syncSharedGitWorkspace } from './git-sync.js'
 import { readMapping, registerMapping } from './live-mapping.js'
+import { resolveMappingAccess } from './mapping-access.js'
 import {
   findServer,
   listLocalProjectMetas,
@@ -37,8 +39,8 @@ function basenameAny(value) {
   return parts[parts.length - 1] || ''
 }
 
-function remoteIsWindows(server) {
-  return /^[A-Za-z]:[\\/]/.test(server.remotePath || '')
+function isWindowsRemotePath(value) {
+  return /^[A-Za-z]:[\\/]/.test(value || '')
 }
 
 function windowsPowerShell(script) {
@@ -51,12 +53,12 @@ function posixShell(script) {
 }
 
 /** Build an SSH target from one configured server and a chosen remote path. */
-export async function remoteTargetForServer(ctx, server, remotePath) {
+export async function remoteTargetForServer(ctx, server, remotePath, run = runSshCollect) {
   const password = (await readServerPassword(ctx, server.id)) || envPassword()
   const path = typeof remotePath === 'string' && remotePath.trim()
     ? remotePath.trim()
     : String(server.remotePath || '')
-  return {
+  const target = {
     host: server.host,
     port: server.port || 22,
     username: server.username,
@@ -73,6 +75,14 @@ export async function remoteTargetForServer(ctx, server, remotePath) {
     serverId: server.id,
     isWindows: /^[A-Za-z]:[\\/]/.test(path),
   }
+  if (!target.remotePath) {
+    const home = await resolveRemoteHome(target, run)
+    if (home) {
+      target.remotePath = home.path
+      target.isWindows = home.isWindows
+    }
+  }
+  return target
 }
 
 /** Absolute local directory for the native workspace registry; filesystem roots are refused. */
@@ -98,11 +108,12 @@ export function canonicalLocalDirectory(value) {
 
 /** Validate that a remote project directory is an absolute child of the server root. */
 export function validateRemoteProjectPath(server, value) {
-  const root = trimTrailing(server.remotePath)
+  const configuredRoot = typeof server?.remotePath === 'string' ? server.remotePath.trim() : ''
+  const root = trimTrailing(configuredRoot)
   const target = trimTrailing(value)
   if (/[\\/]\.dsh-map-[^\\/]+(?:[\\/]|$)/i.test(target)) throw new Error('Use the original mapped workspace.')
-  if (!root && server.remotePath !== '/') throw Object.assign(new Error('server has no remote directory'), { code: 'REMOTE_ROOT_REQUIRED' })
-  const isWindows = remoteIsWindows(server)
+  const bounded = Boolean(configuredRoot)
+  const isWindows = bounded ? isWindowsRemotePath(configuredRoot) : isWindowsRemotePath(target)
   if (isWindows) {
     if (!/^[A-Za-z]:[\\/]/.test(target)) {
       throw Object.assign(new Error(`remote project directory must be an absolute Windows path: ${target}`), { code: 'REMOTE_PATH_INVALID' })
@@ -117,6 +128,7 @@ export function validateRemoteProjectPath(server, value) {
       target.split(/[\\/]+/).some(part => part === '..' || part === '.' || (isWindows && /[. ]$/.test(part)))) {
     throw Object.assign(new Error('invalid remote project directory'), { code: 'REMOTE_PATH_INVALID' })
   }
+  if (!bounded) return target
   const normalize = (value) => {
     const slashes = value.replace(/\\/g, '/').replace(/\/+$/, '')
     return isWindows ? slashes.toLowerCase() : slashes
@@ -130,12 +142,14 @@ export function validateRemoteProjectPath(server, value) {
 }
 
 export async function remotePathState(target, remotePath, root, run = runSshCollect) {
+  const bounded = typeof root === 'string' && (root.length > 0 || root === '/')
+  const decode = value => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(String(value), 'utf8').toString('base64')}'))`
   const script = target.isWindows
-    ? windowsPowerShell([
+    ? windowsPowerShell(bounded ? [
         "$ErrorActionPreference='Stop'",
-        `$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(remotePath, 'utf8').toString('base64')}'))`,
+        `$p = ${decode(remotePath)}`,
         'if (Test-Path -LiteralPath $p -PathType Container) {',
-        `  $root = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(root).toString('base64')}'))`,
+        `  $root = ${decode(root)}`,
         '  $base = (Get-Item -Force -LiteralPath $root).FullName',
         '  $dir = Get-Item -Force -LiteralPath $p',
         '  while ($dir -and $dir.FullName -ne $base) {',
@@ -145,13 +159,21 @@ export async function remotePathState(target, remotePath, root, run = runSshColl
         '  if (!$dir) { throw "Folder outside server root" }',
         '  Write-Output "EXISTS"',
         '} else { Write-Output "MISSING" }',
+      ].join('\n') : [
+        "$ErrorActionPreference='Stop'",
+        `$p = ${decode(remotePath)}`,
+        'if (Test-Path -LiteralPath $p -PathType Container) { Write-Output "EXISTS" } else { Write-Output "MISSING" }',
       ].join('\n'))
-    : posixShell(`p=${posixQuote(remotePath)}
+    : bounded ? posixShell(`p=${posixQuote(remotePath)}
       if [ ! -d "$p" ]; then echo MISSING; exit 0; fi
       base=$(cd ${posixQuote(root)} && pwd -P) || exit 1
       actual=$(cd "$p" && pwd -P) || exit 1
       [ -r "$p" ] && [ "$actual" != "$base" ] || exit 1
       case "$actual" in "${'${base%/}'}"/*) echo EXISTS ;; *) exit 1 ;; esac`)
+      : posixShell(`p=${posixQuote(remotePath)}
+      if [ ! -d "$p" ]; then echo MISSING; exit 0; fi
+      [ -r "$p" ] || exit 1
+      echo EXISTS`)
   const result = await run(target, script, { timeoutMs: CHECK_TIMEOUT_MS, maxOutputChars: 4000 })
   if (result.exitCode !== 0) {
     const detail = String(result.stderr || result.output || '').trim().slice(0, 400)
@@ -182,6 +204,7 @@ function waitForChild(child) {
 }
 
 async function runTarPipeline({ target, localDir, remoteScript, timeoutMs = SYNC_TIMEOUT_MS }) {
+  await ensureHostKey(target)
   const auth = await createSshAuth(target)
   const ssh = spawn(target.sshBinary || 'ssh', sshArguments(target, remoteScript), {
     windowsHide: true,
@@ -256,20 +279,17 @@ function requireServer(ctx, serverId) {
   const server = findServer(ctx, serverId)
   if (!server) throw Object.assign(new Error('server not found'), { code: 'SERVER_NOT_FOUND' })
   if (!server.host) throw Object.assign(new Error('server has no host'), { code: 'SERVER_HOST_REQUIRED' })
-  if (!server.remotePath) throw Object.assign(new Error('server has no remote directory'), { code: 'REMOTE_ROOT_REQUIRED' })
   return server
-}
-
-function workspaceParent(server, parent = server.remotePath) {
-  if (typeof parent !== 'string') throw new Error('Invalid parent folder.')
-  return parent === server.remotePath ? parent : validateRemoteProjectPath(server, parent)
 }
 
 export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
   const server = requireServer(ctx, input?.serverId)
-  const root = workspaceParent(server, input.parent)
-  const target = await remoteTargetForServer(ctx, server)
-  if (root !== server.remotePath && !(await remotePathState(target, root, server.remotePath, run)).exists) {
+  const target = await remoteTargetForServer(ctx, server, undefined, run)
+  const fallback = target.remotePath
+  const requested = typeof input?.parent === 'string' ? input.parent.trim() : ''
+  const root = requested ? validateRemoteProjectPath(server, requested) : fallback
+  if (!root) throw Object.assign(new Error('remote home directory is unavailable'), { code: 'REMOTE_HOME_REQUIRED' })
+  if (root !== fallback && !(await remotePathState(target, root, '', run)).exists) {
     throw new Error('Remote folder does not exist.')
   }
   const script = target.isWindows
@@ -290,27 +310,30 @@ export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
       folders.push(validateRemoteProjectPath(server, trimTrailing(root) + (target.isWindows ? '\\' : '/') + name))
     } catch { /* Skip unsupported names. */ }
   }
-  return { ok: true, folders: folders.sort() }
+  return { ok: true, folders: folders.sort(), root: fallback, path: root }
 }
 
 // Create exactly one child in an existing, verified directory. Never use
 // mkdir -p or overwrite an existing directory on a retried request.
 export async function createWorkspaceFolder(ctx, input, run = runSshCollect) {
   const server = requireServer(ctx, input?.serverId)
-  const root = server.remotePath
+  const target = await remoteTargetForServer(ctx, server, undefined, run)
+  const fallback = target.remotePath
+  if (!fallback) throw Object.assign(new Error('remote home directory is unavailable'), { code: 'REMOTE_HOME_REQUIRED' })
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   if (!name || name === '.' || name === '..' || /[\\/\x00-\x1f]/.test(name) ||
-      (remoteIsWindows(server) && (/[<>:"|?*]/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)))) {
+      (target.isWindows && (/[<>:"|?*]/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)))) {
     throw new Error('Invalid folder name.')
   }
-  const parent = workspaceParent(server, input.parent)
-  const path = validateRemoteProjectPath(server, trimTrailing(parent) + (remoteIsWindows(server) ? '\\' : '/') + name)
-  const target = await remoteTargetForServer(ctx, server, path)
+  const requested = typeof input.parent === 'string' ? input.parent.trim() : ''
+  const parent = requested ? validateRemoteProjectPath(server, requested) : fallback
+  const path = validateRemoteProjectPath(server, trimTrailing(parent) + (target.isWindows ? '\\' : '/') + name)
   const decode = value => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value).toString('base64')}'))`
+  const bounded = typeof server.remotePath === 'string' && server.remotePath.trim().length > 0
   const script = target.isWindows
-    ? windowsPowerShell([
+    ? windowsPowerShell(bounded ? [
         "$ErrorActionPreference='Stop'",
-        `$root = ${decode(root)}`,
+        `$root = ${decode(server.remotePath)}`,
         `$parent = ${decode(parent)}`,
         `$name = ${decode(name)}`,
         '$base = (Get-Item -Force -LiteralPath $root).FullName',
@@ -323,10 +346,19 @@ export async function createWorkspaceFolder(ctx, input, run = runSshCollect) {
         'if (!$dir) { throw "Folder outside server root" }',
         'New-Item -ItemType Directory -Path (Join-Path $parent $name) | Out-Null',
         'Write-Output "CREATED"',
+      ].join('\n') : [
+        "$ErrorActionPreference='Stop'",
+        `$parent = ${decode(parent)}`,
+        `$name = ${decode(name)}`,
+        'if (!(Test-Path -LiteralPath $parent -PathType Container)) { throw "Invalid parent" }',
+        'New-Item -ItemType Directory -Path (Join-Path $parent $name) | Out-Null',
+        'Write-Output "CREATED"',
       ].join('\n'))
-    : posixShell(`base=$(cd -P ${posixQuote(root)} && pwd -P) || exit 1
+    : bounded ? posixShell(`base=$(cd -P ${posixQuote(server.remotePath)} && pwd -P) || exit 1
       cd -P ${posixQuote(parent)} || exit 1
       case "$(pwd -P)" in "$base"|"${'${base%/}'}"/*) ;; *) exit 1 ;; esac
+      mkdir -- ${posixQuote(name)} && echo CREATED`)
+      : posixShell(`cd -P ${posixQuote(parent)} || exit 1
       mkdir -- ${posixQuote(name)} && echo CREATED`)
   const result = await run(target, script, { timeoutMs: CHECK_TIMEOUT_MS, maxOutputChars: 4000 })
   if (result.exitCode !== 0 || !/^CREATED\s*$/m.test(result.stdout)) {
@@ -335,9 +367,16 @@ export async function createWorkspaceFolder(ctx, input, run = runSshCollect) {
   return { ok:true, path }
 }
 
-export async function addWorkspace(ctx, input, check = remotePathState, mappingTransport) {
+export async function addWorkspace(ctx, input, check = remotePathState, mappingTransport, run = runSshCollect) {
   const registry = ctx.get?.('workspaceRegistry')
   if (!registry?.resolveByPath || !registry.create) throw new Error('Workspace registry unavailable.')
+  const mappedAccess = input?.location === 'mapped'
+    ? resolveMappingAccess(input?.permissions ?? input?.access)
+    : undefined
+  if (mappedAccess === null) throw Object.assign(
+    new Error('Choose at least one mapping permission: read, write or full.'),
+    { code: 'MAPPING_ACCESS_INVALID' },
+  )
   const path = typeof input?.path === 'string' ? input.path.trim() : ''
   let dir, name
   if (input?.location === 'local' || input?.location === 'mapped') {
@@ -351,7 +390,7 @@ export async function addWorkspace(ctx, input, check = remotePathState, mappingT
   } else if (input?.location === 'remote') {
     const server = requireServer(ctx, input.serverId)
     const remotePath = validateRemoteProjectPath(server, path)
-    const target = await remoteTargetForServer(ctx, server, remotePath)
+    const target = await remoteTargetForServer(ctx, server, remotePath, run)
     if (!(await check(target, remotePath, server.remotePath)).exists) throw new Error('Remote folder does not exist.')
     dir = join(serverWorkspaceDir(server), projectDirName(remotePath, server))
     const existing = readCodexWorkspaceMeta(dir)
@@ -369,8 +408,12 @@ export async function addWorkspace(ctx, input, check = remotePathState, mappingT
   }
   if (input.location !== 'mapped') return register()
   const server = requireServer(ctx, input.serverId)
-  const target = await remoteTargetForServer(ctx,server)
-  return registerMapping(server,target,dir,register,mappingTransport)
+  const target = await remoteTargetForServer(ctx,server,undefined,run)
+  if (!target.remotePath) throw Object.assign(
+    new Error('Remote home directory is unavailable. Check the SSH connection and retry.'),
+    { code: 'REMOTE_HOME_REQUIRED' },
+  )
+  return registerMapping(server,target,dir,register,mappingTransport,run,mappedAccess ?? 'full')
 }
 
 export async function syncLocalProject(ctx, input) {
