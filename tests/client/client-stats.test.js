@@ -81,7 +81,7 @@ test('account row shows 5-hour and 7-day quota arcs on one ring', () => {
   assert.equal(accountQuotaCss(null, quota), '')
 })
 
-test('account icon turns a quota arc red below 10% remaining', () => {
+test('account icon turns a quota arc red below 15% remaining', () => {
   const { accountQuotaCss } = loadQuotaCss()
   const partial = accountQuotaCss({ id: 'server-1' }, { windows: [
     { index: 0, remaining: 0 }, { index: 1, remaining: 84 },
@@ -100,10 +100,10 @@ test('account icon turns a quota arc red below 10% remaining', () => {
   assert.match(low, /var\(--dsw-alias-state-error-primary\) 147deg 157\.50deg/)
   assert.doesNotMatch(low, /M7\.4%204\.6h1\.2/)
   const boundary = accountQuotaCss({ id: 'server-1' }, { windows: [
-    { index: 0, remaining: 10 }, { index: 1, remaining: 9.9 },
+    { index: 0, remaining: 15 }, { index: 1, remaining: 14.9 },
   ] })
-  assert.match(boundary, /var\(--dsw-alias-label-caption\) 0deg 14\.40deg/)
-  assert.match(boundary, /var\(--dsw-alias-state-error-primary\) 147deg 167\.79deg/)
+  assert.match(boundary, /var\(--dsw-alias-label-caption\) 0deg 21\.60deg/)
+  assert.match(boundary, /var\(--dsw-alias-state-error-primary\) 147deg 178\.29deg/)
   const primaryLow = accountQuotaCss({ id: 'server-1' }, { windows: [
     { index: 0, remaining: 4 }, { index: 1, remaining: 80 },
   ] })
