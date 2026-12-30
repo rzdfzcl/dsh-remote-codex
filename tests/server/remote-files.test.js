@@ -7,6 +7,39 @@ import { join } from 'node:path'
 import { serverWorkspaceDir, writeWorkspaceMeta } from '../../src/server/server-config.js'
 import { installRemoteFiles, remoteFile } from '../../src/server/remote-files.js'
 
+test('pending previews are discarded after rebinding, changing server or unloading', async t => {
+  const temp = mkdtempSync(join(tmpdir(), 'preview-binding-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = temp
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(temp, { recursive: true, force: true })
+  })
+  const server = { id: 'test', host: 'example.org', dirName: 'test' }
+  const ctx = { fiber: { entry: { options: { config: { servers: [server] } } } } }
+  const cwd = join(serverWorkspaceDir(server), 'project')
+  const service = { stat() {}, config: {} }
+  for (const change of ['directory', 'host', 'unload']) {
+    server.host = 'example.org'
+    writeWorkspaceMeta(cwd, server, { path: '/repo' })
+    const started = Promise.withResolvers()
+    const pending = Promise.withResolvers()
+    const dispose = installRemoteFiles(ctx, service, () => {
+      started.resolve()
+      return pending.promise
+    })
+    const result = service.stat({ workspaceRoot: cwd }, 'file.txt')
+    await started.promise
+    if (change === 'directory') writeWorkspaceMeta(cwd, server, { path: '/other' })
+    if (change === 'host') server.host = 'other.example.org'
+    if (change === 'unload') dispose()
+    pending.resolve({ bytes: 42 })
+    await assert.rejects(result, /Remote workspace changed/, change)
+    dispose()
+  }
+})
+
 test('DSH workspace file preview runs the SSH reader only for registered project placeholders', async t => {
   const temp = mkdtempSync(join(tmpdir(), 'preview-'))
   const previous = process.env.DSH_HOME

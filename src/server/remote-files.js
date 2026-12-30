@@ -34,6 +34,7 @@ export async function remoteFile(target, request, signal, run = runSshCollect) {
 export function installRemoteFiles(ctx, service, load = remoteFile) {
   const files = service.typertRemote?.service ?? service
   const restore = []
+  let disposed = false
   for (const op of ['list', 'stat', 'read', 'readBytes']) {
     const original = files[op]
     if (typeof original !== 'function') continue
@@ -50,9 +51,19 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
         throw new Error('Unknown remote workspace')
       }
       const target = await resolveRemoteTarget(ctx, { sessionCwd: cwd })
-      if (!target || target.serverId !== server.id || target.remotePath !== meta.remotePath) {
-        throw new Error('Remote workspace changed')
+      // Both credential lookup and SSH can outlive the original binding.
+      function checkBinding() {
+        const current = readCodexWorkspaceMeta(cwd)
+        const endpoint = findServer(ctx, server.id)
+        if (disposed || scope.workspaceRoot !== cwd || !target || !endpoint ||
+            current?.mapping || current?.serverId !== server.id || current.remotePath !== meta.remotePath ||
+            target.serverId !== server.id || target.remotePath !== meta.remotePath ||
+            endpoint.dirName !== server.dirName ||
+            ['host', 'port', 'username', 'privateKeyPath'].some(key => endpoint[key] !== target[key])) {
+          throw new Error('Remote workspace changed')
+        }
       }
+      checkBinding()
       const { maxBytes, maxLines, maxEntries, maxFileBytes } = files.config
       const request = { op, path: projectPath(cwd, path), maxBytes, maxEntries, maxFileBytes }
       const options = args[0] ?? {}
@@ -80,7 +91,9 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
               !Number.isSafeInteger(request.offset + request.length)) throw new Error('Invalid byte range')
         }
       }
-      return load(target, request, args[op === 'read' || op === 'readBytes' ? 1 : 0])
+      const result = await load(target, request, args[op === 'read' || op === 'readBytes' ? 1 : 0])
+      checkBinding()
+      return result
     }
     files[op] = wrapped
     restore.push(() => {
@@ -89,5 +102,8 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
       else delete files[op]
     })
   }
-  return () => restore.forEach(dispose => dispose())
+  return () => {
+    disposed = true
+    restore.forEach(dispose => dispose())
+  }
 }
