@@ -1120,7 +1120,7 @@ window.__ModuleLoader__.load({
       const bottomEnd = 360 - gap
       const primaryEnd = (topEnd * clamp(primary) / 100).toFixed(2)
       const secondaryEnd = (bottomStart + (bottomEnd - bottomStart) * clamp(secondary) / 100).toFixed(2)
-      const arcColor = (value) => value != null && value > 0 && value < 10
+      const arcColor = (value) => value != null && value > 0 && value < 15
         ? 'var(--dsw-alias-state-error-primary)'
         : 'var(--dsw-alias-label-caption)'
       const ring = 'conic-gradient(from 288deg, '
