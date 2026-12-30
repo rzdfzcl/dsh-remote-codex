@@ -23,28 +23,32 @@ const WINDOWS_UPLOAD_SCRIPT = [
   "$dir = Join-Path ([IO.Path]::GetTempPath()) ('dsh-codex-images-' + [Guid]::NewGuid().ToString('N'))",
   'New-Item -ItemType Directory -Path $dir | Out-Null',
   'try {',
-  '  $raw = [Console]::In.ReadToEnd()',
-  '  foreach ($line in ($raw -split "\\r?\\n")) {',
-  '    if ([string]::IsNullOrWhiteSpace($line)) { continue }',
-  "    $parts = $line.Split('|', 2)",
-  "    if ($parts.Length -ne 2) { throw 'invalid image payload' }",
-  '    [IO.File]::WriteAllBytes((Join-Path $dir $parts[0]), [Convert]::FromBase64String($parts[1]))',
+  '  while (($header = [Console]::In.ReadLine()) -ne "END") {',
+  "    if ($header -notmatch '^(image-[0-9]+[.](?:png|jpg|webp|gif))[|]([0-9]+)$') { throw 'invalid image header' }",
+  '    $line = [Console]::In.ReadLine()',
+  "    if ($null -eq $line -or $line.Length -ne [int]$Matches[2]) { throw 'incomplete image' }",
+  '    [IO.File]::WriteAllBytes((Join-Path $dir $Matches[1]), [Convert]::FromBase64String($line))',
   '  }',
   '  [Console]::Out.Write($dir)',
   '} catch {',
   '  Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue',
   '  throw',
   '}',
-].join('; ')
+].join('\n')
 
 const POSIX_UPLOAD_SCRIPT = [
   'set -eu',
   'dir=$(mktemp -d "${TMPDIR:-/tmp}/dsh-codex-images.XXXXXX")',
   'trap \'rm -rf -- "$dir"\' EXIT',
-  "while IFS='|' read -r name data; do",
-  '  [ -n "$name" ] || continue',
-  '  case "$name" in */*|..*) exit 1;; esac',
-  '  printf \'%s\' "$data" | base64 -d > "$dir/$name"',
+  // Shell read can issue a syscall per byte on pipes. Only read short
+  // headers in the shell and stream the exact ASCII payload to the decoder.
+  'while :; do',
+  "  IFS='|' read -r name size || exit 1",
+  '  [ "$name" != END ] || break',
+  '  case "$name" in */*|..*|"") exit 1;; esac',
+  '  case "$size" in *[!0-9]*|"") exit 1;; esac',
+  '  head -c "$size" | base64 -d > "$dir/$name"',
+  '  IFS= read -r tail && [ -z "$tail" ] || exit 1',
   'done',
   'printf \'%s\' "$dir"',
   'trap - 0',
@@ -54,7 +58,7 @@ const POSIX_UPLOAD_SCRIPT = [
  * Upload prepared images and return the remote directory and file paths.
  * @param {object} target - remote SSH target
  * @param {Array<{mediaType: string, data: Uint8Array}>} images
- * @param {{signal?: AbortSignal, timeoutMs?: number}} [options]
+ * @param {{signal?: AbortSignal, timeoutMs?: number, run?: Function}} [options]
  * @returns {Promise<{dir: string, paths: string[]}>}
  */
 export async function uploadRemoteImages(target, images, options = {}) {
@@ -66,16 +70,23 @@ export async function uploadRemoteImages(target, images, options = {}) {
     return `image-${index}.${extension}`
   })
   const payload = images
-    .map((image, index) => `${names[index]}|${Buffer.from(image.data).toString('base64')}`)
-    .join('\n') + '\n'
+    .map((image, index) => {
+      const data = Buffer.from(image.data).toString('base64')
+      return `${names[index]}|${data.length}\n${data}\n`
+    })
+    .join('') + 'END\n'
   const script = target.isWindows
     ? powershell(WINDOWS_UPLOAD_SCRIPT)
     : `sh -lc ${posixQuote(POSIX_UPLOAD_SCRIPT)}`
-  const result = await runSshCollect(target, script, {
+  const run = options.run || runSshCollect
+  const result = await run(target, script, {
     input: payload,
-    timeoutMs: options.timeoutMs || 120000,
+    timeoutMs: options.timeoutMs || target.timeoutMs || 120000,
     maxOutputChars: 4000,
     signal: options.signal,
+  }).catch(error => {
+    if (error.code !== 'TIMEOUT') throw error
+    throw Object.assign(new Error(`Remote Codex image upload timed out (${images.length} images, ${payload.length} bytes). ${error.message}`, { cause: error }), { code: 'TIMEOUT' })
   })
   const dir = String(result.stdout || '').trim()
   if (result.exitCode !== 0 || !dir) {
