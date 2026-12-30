@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runAppTurn, closeTurnConnections, turnSnapshot } from '../../src/codex/codex-turns.js'
+import { runAppTurn, closeTurnConnections, registerTurnInbox, turnSnapshot } from '../../src/codex/codex-turns.js'
+import { resolveCodexPermissions } from '../../src/server/dsh-sync.js'
 import { activityRecorder } from '../../src/codex/codex-activity.js'
 import { listApprovalRequests, decideApprovalRequest } from '../../src/codex/codex-approvals.js'
 
@@ -37,12 +38,24 @@ function fixture(t, start, extra = {}) {
 }
 
 test('resuming a loaded thread applies the live DSH selection to each turn', async t => {
-  const permissions = { sandbox: 'danger-full-access', approval: 'never' }
+  const session = { id: 's', preset: 'danger-full-access' }
+  const services = {
+    agents: new Map([['s', { session }]]),
+    permissionPresets: {
+      current: s => s.preset,
+      resolve: sandbox => ({ sandbox, approval: sandbox === 'danger-full-access' ? 'never' : 'ask' }),
+    },
+    sessionProjections: { stateOf: () => ({ sandbox: 'read-only', approval: 'ask' }) },
+  }
+  const read = () => resolveCodexPermissions({ get: k => services[k] }, 's', { sandbox: 'read-only' })
+  const permissions = read()
   const { run, calls } = fixture(t, ({ done }) => done(), { threadId: 'th', permissions })
   await run()
-  permissions.sandbox = 'workspace-write'
-  permissions.approval = 'on-request'
+  session.preset = 'workspace-write'
+  Object.assign(permissions, read())
   await run()
+  assert.deepEqual(calls.filter(c => ['thread/resume', 'turn/start'].includes(c.method))
+    .map(c => c.params.approvalsReviewer), ['user', 'user', 'user', 'user'])
   const turns = calls.filter(c => c.method === 'turn/start')
   assert.deepEqual(turns.map(c => [c.params.sandboxPolicy, c.params.approvalPolicy]), [
     [{ type: 'dangerFullAccess' }, 'never'],
@@ -300,6 +313,7 @@ for (const reject of [false, true]) {
     const recorded = []
     let notify, finish
     const session = {
+      id: 's',
       append(type, data) {
         if (type === 'agent/inbox/spliced') inbox.nextStep.splice(data.start, data.removedCount)
         else if (type === 'user/message') recorded.push(data.id)
@@ -314,6 +328,8 @@ for (const reject of [false, true]) {
         return () => { notify = null }
       },
     }
+    const dispose = registerTurnInbox(ctx)
+    ctx.on = () => { throw new Error('cannot create effect on inactive context') }
     const { run, calls } = fixture(t, ({ done }) => { finish = done }, {
       ctx, idleMs: 1000,
       onSteer(params) {
@@ -338,6 +354,7 @@ for (const reject of [false, true]) {
     assert.deepEqual(recorded, reject ? [] : ['early', 'one', 'two'])
     assert.deepEqual(inbox.nextStep.map(m => m.id), reject ? ['early'] : ['image'])
     assert.deepEqual(inbox.nextTurn, [message('queued')])
+    dispose()
     assert.equal(notify, null)
   })
 }
@@ -362,6 +379,7 @@ for (const events of [true, false]) {
       get: () => new Map([['s', { session, inbox }]]),
       on(_, fn) { listener = fn; return () => { listener = null } },
     }
+    const dispose = registerTurnInbox(ctx)
     const { run, calls } = fixture(t, rpc => {
       done = rpc.done
       setImmediate(() => {
@@ -388,6 +406,7 @@ for (const events of [true, false]) {
     ])
     assert.deepEqual(inbox.nextTurn, [text('backlog')])
     assert.deepEqual(sent, ['fix', 'now'])
+    dispose()
     assert.equal(listener, null)
   })
 }

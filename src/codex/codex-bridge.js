@@ -315,6 +315,7 @@ export class RemoteCodexAdapter {
     if (selectedEffort) extraArgs.push('--effort', String(selectedEffort))
     if (permissions.sandbox) extraArgs.push('-c', `sandbox_mode='${permissions.sandbox}'`)
     if (permissions.approval) extraArgs.push('-c', `approval_policy='${permissions.approval}'`)
+    if (permissions.reviewer) extraArgs.push('--approvals-reviewer', permissions.reviewer)
     const promptImages = collectPromptImages(options.messages, Boolean(threadId))
     if (promptImages.length > 0 && !modelInputModalities(selectedEntry).includes('image')) {
       throw llmError(`Remote Codex model "${options.model}" does not support image input.`, 'UNSUPPORTED_CONTENT')

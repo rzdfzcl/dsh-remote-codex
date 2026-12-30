@@ -17,6 +17,16 @@ export const turnSnapshot = sessionId => snapshots.get(sessionId)
 export const turnRequest = sessionId => active.get(sessionId)?.request
 export const pendingInterrupt = sessionId => active.get(sessionId)?.interrupt
 
+// Cordis effects belong to the plugin lifetime. A resumed agent may be
+// streaming after the context that initiated the call has become inactive.
+export function registerTurnInbox(ctx) {
+  return ctx.on('session/event', (session, event) => {
+    if (event?.type === 'agent/inbox/spliced' && event.data?.inserted?.length) {
+      active.get(session?.id)?.checkInbox?.()
+    }
+  })
+}
+
 export function closeTurnConnections() {
   generation++
   for (const server of servers.values()) {
@@ -130,7 +140,7 @@ export async function* runAppTurn({
   const route = {}
   active.set(sessionId, route)
   let server
-  let detachInbox, inboxTimer, checkInbox, steeringDisabled = false
+  let inboxTimer, checkInbox, steeringDisabled = false
   let idle, total, state, wake, stopped
   const queue = []
   const texts = new Map()
@@ -200,7 +210,6 @@ export async function* runAppTurn({
   const release = () => {
     if (released) return
     released = true
-    detachInbox?.()
     clearInterval(inboxTimer)
     clearTimeout(idle)
     clearTimeout(total)
@@ -230,9 +239,13 @@ export async function* runAppTurn({
     signal?.throwIfAborted()
     if (epoch !== generation || server.closed) throw new Error('Remote Codex connection closed.')
     if (threadId && server.routes.has(threadId)) throw new Error('Remote thread is already busy.')
+    const approvalSettings = {
+      ...(permissions.approval && { approvalPolicy: permissions.approval }),
+      ...(permissions.reviewer && { approvalsReviewer: permissions.reviewer }),
+    }
     const config = {
       cwd: target.remotePath || undefined, model: model || undefined,
-      sandbox: permissions.sandbox, approvalPolicy: permissions.approval,
+      sandbox: permissions.sandbox, ...approvalSettings,
     }
     let thread
     try {
@@ -281,7 +294,7 @@ export async function* runAppTurn({
     const { turn } = await connection.request('turn/start', {
       threadId, input, effort: effort || undefined,
       ...(type && { sandboxPolicy: { type } }),
-      ...(permissions.approval && { approvalPolicy: permissions.approval }),
+      ...approvalSettings,
     })
     if (!turn?.id) throw new Error('Missing remote turn id.')
     state.turnId = route.id = turn.id
@@ -299,10 +312,7 @@ export async function* runAppTurn({
         scheduled = true
         route.push({ checkInbox: true, consumed() { scheduled = false } })
       }
-      detachInbox = ctx.on?.('session/event', (session, event) => {
-        if ((session === agent.session || session?.id === sessionId) &&
-            event.type === 'agent/inbox/spliced' && event.data.inserted?.length) checkInbox()
-      })
+      route.checkInbox = checkInbox
       // Some DSH hosts isolate session/event listeners by agent scope.
       inboxTimer = setInterval(() => {
         if (!steeringDisabled && nextMessage()) checkInbox()

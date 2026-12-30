@@ -11,9 +11,9 @@ test('live DSH permissions override remote defaults, including custom settings',
     sessionProjections: { stateOf: (s, key) => key === 'permissions' && s },
   }
   const read = () => resolveCodexPermissions({ get: k => services[k] }, 's', remote)
-  assert.deepEqual(read(), { sandbox: 'read-only', approval: 'on-request' })
+  assert.deepEqual(read(), { sandbox: 'read-only', approval: 'on-request', reviewer: 'user' })
   Object.assign(session, remote, { preset: 'auto' })
-  assert.deepEqual(read(), { sandbox: 'workspace-write', approval: 'on-request' })
+  assert.deepEqual(read(), { sandbox: 'workspace-write', approval: 'on-request', reviewer: 'user' })
 })
 
 test('named presets are resolved on every call and absent sessions use remote defaults', () => {
@@ -27,8 +27,8 @@ test('named presets are resolved on every call and absent sessions use remote de
     },
   }
   const read = id => resolveCodexPermissions({ get: k => services[k] }, id, { sandbox: 'read-only' })
-  assert.deepEqual(read('s'), full)
+  assert.deepEqual(read('s'), { ...full, reviewer: 'user' })
   session.name = 'normal'
-  assert.deepEqual(read('s'), { sandbox: 'workspace-write', approval: 'on-request' })
+  assert.deepEqual(read('s'), { sandbox: 'workspace-write', approval: 'on-request', reviewer: 'user' })
   assert.deepEqual(read('missing'), { sandbox: 'read-only', approval: 'on-request' })
 })

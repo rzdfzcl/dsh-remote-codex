@@ -21,7 +21,7 @@ import { registerServerApi } from './src/server/server-api.js'
 import { installRemoteFiles } from './src/server/remote-files.js'
 import { stopMappings } from './src/projects/live-mapping.js'
 import { installConfiguredHostedDsh } from './src/hosted/dsh/hosted-dsh-configured.js'
-import { closeTurnConnections } from './src/codex/codex-turns.js'
+import { closeTurnConnections, registerTurnInbox } from './src/codex/codex-turns.js'
 import { stopServerRetirement } from './src/remote/remote-projects.js'
 import { closeAllApprovalBridges } from './src/codex/codex-approvals.js'
 import {
@@ -63,6 +63,7 @@ export async function apply(ctx, config) {
   }, 'dsh-remote-codex: LLM adapter')
 
   registerServerApi(ctx, config)
+  registerTurnInbox(ctx)
   ctx.inject(['workspaceFiles'], inner => {
     inner.effect(() => installRemoteFiles(ctx, inner.workspaceFiles), 'remote-codex: workspace file preview')
   })

@@ -57,15 +57,19 @@ export function resolveCodexPermissions(ctx, sessionId, remotePermissions) {
   if (!session) return fallback
 
   const service = ctx.get?.('permissionPresets')
-  const state = ctx.get?.('sessionProjections')?.stateOf?.(session, 'permissions')
-  const name = service?.current?.(session) ?? state?.preset
+  const current = service?.current?.(session)
+  // current() already accounts for the live knobs. Only custom or older
+  // hosts need a separate read of the legacy projection.
+  const state = !current || current === 'custom' || !service?.resolve
+    ? ctx.get?.('sessionProjections')?.stateOf?.(session, 'permissions') : undefined
+  const name = current ?? state?.preset
   // Auto relies on DSH reviewing each local tool call. Remote tools bypass that reviewer.
-  if (name === 'auto') return { sandbox: 'workspace-write', approval: 'on-request' }
+  if (name === 'auto') return { sandbox: 'workspace-write', approval: 'on-request', reviewer: 'user' }
   const spec = name && name !== 'custom' ? service?.resolve?.(name) : undefined
   if (!spec && !state && !name) return fallback
   const sandbox = state?.sandbox ?? spec?.sandbox ?? ctx.get?.('shell')?.sandboxMode
   const approval = state?.approval ?? spec?.approval ?? ctx.get?.('approval')?.config?.policy
   if (!SANDBOX_MODES.includes(sandbox)) throw new Error('Cannot resolve DSH session sandbox.')
-  return { sandbox, approval: approval === 'never' ? 'never' : 'on-request' }
+  return { sandbox, approval: approval === 'never' ? 'never' : 'on-request', reviewer: 'user' }
 }
 
