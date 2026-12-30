@@ -9,7 +9,7 @@ import { normalizeThreadCwd, parseCodexProjects } from '../../src/remote/remote-
 import { resolveRemoteTarget } from '../../src/remote/remote-context.js'
 import { sessionProjectDirectory, verifySessionProject } from '../../src/codex/codex-sessions.js'
 import { steerComposerText } from '../../src/codex/codex-bridge.js'
-import { addWorkspace, listWorkspaceFolders, remotePathState, syncLocalProject } from '../../src/projects/local-projects.js'
+import { addWorkspace, createWorkspaceFolder, listWorkspaceFolders, remotePathState, syncLocalProject } from '../../src/projects/local-projects.js'
 
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'project-binding-'))
@@ -117,6 +117,16 @@ test('native directory probes handle spaces, Unicode, missing folders and outsid
   }
   const {folders}=await listWorkspaceFolders(ctx,{serverId:server.id},run)
   assert.deepEqual(folders,[path])
+  const input={serverId:server.id,parent:path,name:"New 项目"}
+  for (const name of ['..','a/b','a\\b','.dsh-map-private','']) {
+    await assert.rejects(createWorkspaceFolder(ctx,{...input,name},run),/Invalid folder|mapped workspace/)
+  }
+  await assert.rejects(createWorkspaceFolder(ctx,{...input,parent:home},run),/must be under/)
+  await assert.rejects(listWorkspaceFolders(ctx,{...input,parent:home},run),/must be under/)
+  const created=await createWorkspaceFolder(ctx,input,run)
+  assert.equal(created.path,join(path,input.name))
+  assert.deepEqual((await listWorkspaceFolders(ctx,input,run)).folders,[created.path])
+  await assert.rejects(createWorkspaceFolder(ctx,input,run),/Cannot create folder/)
   assert.equal((await remotePathState(target,path,root,run)).exists,true)
   assert.equal((await remotePathState(target,join(root,'missing'),root,run)).exists,false)
   await assert.rejects(remotePathState(target,home,root,run),/directory check failed/)

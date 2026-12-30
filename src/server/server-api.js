@@ -38,6 +38,7 @@ import {
 } from '../codex/codex-sessions.js'
 import {
   addWorkspace,
+  createWorkspaceFolder,
   listWorkspaceFolders,
   listLocalProjects,
   listProjectGitBindings,
@@ -403,6 +404,12 @@ async function handleApi(ctx, state, url, method, bodyText) {
       const ok = result.exitCode === 0 && result.output.includes('DSH_REMOTE_CODEX_OK')
       return jsonResponse(200, { ok, exitCode: result.exitCode, output: result.output })
     }
+    if (pathname === '/dsh-remote-codex/workspace/folders/create') {
+      if (method !== 'POST') return jsonResponse(405, { ok:false, error:'method not allowed' })
+      const body = parseBody(bodyText)
+      if (!body) return jsonResponse(400, { ok:false, error:'invalid JSON body' })
+      return jsonResponse(200, await createWorkspaceFolder(ctx, body))
+    }
     if (pathname === '/dsh-remote-codex/workspace/folders') {
       if (method !== 'POST') return jsonResponse(405, { ok: false, error: 'method not allowed' })
       const body = parseBody(bodyText)
@@ -491,6 +498,7 @@ export function registerServerApi(ctx, rawConfig) {
     '/dsh-remote-codex/session-approvals',
     '/dsh-remote-codex/test',
     '/dsh-remote-codex/workspace/folders',
+    '/dsh-remote-codex/workspace/folders/create',
     '/dsh-remote-codex/workspace',
     '/dsh-remote-codex/local-project/sync',
     '/dsh-remote-codex/local-project/git-sync',

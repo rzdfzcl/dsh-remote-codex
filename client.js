@@ -312,15 +312,18 @@ window.__ModuleLoader__.load({
       'dialog.online': '已挂载',
       'dialog.offline': '未挂载，下次发送消息时重连',
       'dialog.remote': '远程',
-      'dialog.addIntro': '直接使用运行 DSH 的设备上的文件夹，文件保留在本地。',
+      'dialog.browse': '选择远程文件夹',
+      'dialog.openFolder': '打开',
+      'dialog.newFolder': '新建文件夹',
+      'dialog.folderName': '文件夹名称',
+      'dialog.createFolder': '创建',
+      'dialog.selectFolder': '选择此文件夹',
+      'dialog.up': '上一级',
+      'dialog.createFailed': '新建失败，请检查名称和写入权限。',
       'dialog.listFailed': '无法列出远程文件夹，可手动输入路径。',
       'dialog.localPath': '本地项目文件夹',
-      'dialog.localPathPlaceholder': '例如 D:\\ai_workspace\\my-project',
-      'dialog.chooseFolder': '选择文件夹…',
       'dialog.picking': '正在选择文件夹…',
       'dialog.remotePath': '服务器上的目录',
-      'dialog.remotePlaceholder': '例如 C:\\WorkSpace\\my-project',
-      'dialog.remoteHint': '选择 {server} 上 {root} 下的已有目录，或输入完整路径。',
       'dialog.chooseUnavailable': '无法打开系统文件夹选择器，请手动输入路径。',
       'dialog.cancel': '取消',
       'dialog.add': '添加工作区',
@@ -545,15 +548,18 @@ window.__ModuleLoader__.load({
       'dialog.online': 'Mounted',
       'dialog.offline': 'Offline. Reconnects on the next message',
       'dialog.remote': 'Remote',
-      'dialog.addIntro': 'Use a folder on the device running DSH. Files stay on that device.',
+      'dialog.browse': 'Choose remote folder',
+      'dialog.openFolder': 'Open',
+      'dialog.newFolder': 'New folder',
+      'dialog.folderName': 'Folder name',
+      'dialog.createFolder': 'Create',
+      'dialog.selectFolder': 'Select this folder',
+      'dialog.up': 'Up',
+      'dialog.createFailed': 'Cannot create folder. Check the name and permissions.',
       'dialog.listFailed': 'Cannot list remote folders. Enter a path manually.',
       'dialog.localPath': 'Local project folder',
-      'dialog.localPathPlaceholder': 'For example D:\\ai_workspace\\my-project',
-      'dialog.chooseFolder': 'Choose folder…',
       'dialog.picking': 'Choosing folder…',
       'dialog.remotePath': 'Directory on the server',
-      'dialog.remotePlaceholder': 'For example C:\\WorkSpace\\my-project',
-      'dialog.remoteHint': 'Choose an existing folder under {root} on {server}, or enter its full path.',
       'dialog.chooseUnavailable': 'The system folder chooser is unavailable; type the path manually.',
       'dialog.cancel': 'Cancel',
       'dialog.add': 'Add workspace',
@@ -860,10 +866,6 @@ window.__ModuleLoader__.load({
       const trimmed = String(value || '').replace(/[\\/]+$/, '')
       const parts = trimmed.split(/[\\/]/).filter(Boolean)
       return parts[parts.length - 1] || ''
-    }
-
-    function joinRemotePath(root,name) {
-      return String(root || '').replace(/[\\/]+$/, '') + (/^[A-Za-z]:/.test(root) ? '\\' : '/') + name
     }
 
     function openWorkspaceDialog(server) {
@@ -1619,8 +1621,10 @@ window.__ModuleLoader__.load({
       const [location, setLocation] = React.useState('local')
       const [mapped, setMapped] = React.useState(false)
       const [mappings, setMappings] = React.useState([])
-      const [localPath, setLocalPath] = React.useState('')
-      const [remotePath, setRemotePath] = React.useState('')
+      const [manual, setManual] = React.useState(null)
+      const [current, setCurrent] = React.useState('')
+      const [name, setName] = React.useState(null)
+      const [remotePath, setRemotePath] = React.useState(null)
       const [folders, setFolders] = React.useState([])
       const [busy, setBusy] = React.useState(false)
       const [picking, setPicking] = React.useState(false)
@@ -1634,23 +1638,16 @@ window.__ModuleLoader__.load({
           setLocation('local')
           setMapped(false)
           setMappings([])
-          setLocalPath('')
-          setRemotePath('')
+          setManual(null)
+          setCurrent('')
+          setName(null)
+          setRemotePath(null)
           setFolders([])
           setError('')
         }
         window.addEventListener(WORKSPACE_DIALOG_EVENT, open)
         return () => window.removeEventListener(WORKSPACE_DIALOG_EVENT, open)
       }, [server])
-      React.useEffect(() => {
-        if (!server || local) return
-        const controller = new AbortController()
-        const {signal} = controller
-        api('POST', WORKSPACE_FOLDERS_PATH, {serverId:server.id}, signal).then(data => {
-          if (!signal.aborted) setFolders(data.folders || [])
-        }).catch(() => { if (!signal.aborted) setError(t('dialog.listFailed')) })
-        return () => controller.abort()
-      }, [server, local])
       React.useEffect(()=>{
         if(!server || !local)return
         let active=true
@@ -1661,23 +1658,54 @@ window.__ModuleLoader__.load({
       },[server,local])
       if (!server) return null
       const close = () => { if (!locked) setServer(null) }
-      const path = (local ? localPath : remotePath).trim()
+      const browse = async parent => {
+        if (locked || !parent) return
+        setPicking(true)
+        setError('')
+        setRemotePath(parent)
+        setName(null)
+        setCurrent('')
+        setFolders([])
+        try {
+          const data = await api('POST', WORKSPACE_FOLDERS_PATH, {serverId:server.id,parent})
+          setFolders(data.folders || [])
+          setCurrent(parent)
+        } catch { setError(t('dialog.listFailed')) }
+        finally { setPicking(false) }
+      }
+      const createFolder = async () => {
+        if (locked || !current || current!==remotePath.trim() || !name?.trim()) return
+        setBusy(true)
+        setError('')
+        try {
+          const data = await api('POST', WORKSPACE_FOLDERS_PATH+'/create', {
+            serverId:server.id, parent:current, name:name.trim(),
+          })
+          await browse(data.path)
+        } catch { setError(t('dialog.createFailed')) }
+        finally { setBusy(false) }
+      }
       const choose = async () => {
+        if (locked) return
+        if (!local) return browse(server.remotePath)
+        if (manual !== null) return submit(manual.trim())
         setPicking(true)
         setError('')
         try {
           const ctx = runtimeCtx
           const ui = ctx.get?.('uiWorkspace') || ctx.uiWorkspace
-          const picker = ctx.remote?.directoryPicker || ctx.get?.('remote:directoryPicker')
-          if (!ui?.pickDirectory && !picker?.pick) return setError(t('dialog.chooseUnavailable'))
-          const result = ui?.pickDirectory ? await ui.pickDirectory() : await picker.pick()
+          if (typeof ui?.pickDirectory !== 'function') throw new Error(t('dialog.chooseUnavailable'))
+          const result = await ui.pickDirectory()
           if (result?.ok === false) throw new Error(result.error?.message || t('dialog.chooseUnavailable'))
           const picked = result?.ok === true ? result.value : result
-          if (typeof picked === 'string' && picked.trim()) setLocalPath(picked.trim())
-        } catch (e) { setError(firstLine(e.message)) }
+          if (typeof picked === 'string' && picked.trim()) await submit(picked.trim())
+        } catch {
+          setManual('')
+          setError(t('dialog.chooseUnavailable'))
+        }
         finally { setPicking(false) }
       }
-      const submit = async () => {
+      const submit = async path => {
         if (locked || !path) return
         setBusy(true)
         setError('')
@@ -1697,7 +1725,8 @@ window.__ModuleLoader__.load({
         } catch (e) { setError(t('dialog.addFailed', {msg:firstLine(e.message)})) }
         finally { setBusy(false) }
       }
-      const title = t('dialog.addTitle')
+      const browsing = !local && remotePath!==null
+      const title = t(browsing?'dialog.browse':'dialog.addTitle')
       const items = ['local','remote'].map(value => ({
         value, label:t('dialog.'+value), id:'rc-tab-'+value, panelId:'rc-panel-'+value,
       }))
@@ -1715,42 +1744,61 @@ window.__ModuleLoader__.load({
           'aria-selected':location===item.value,disabled:locked,onClick:()=>change(item.value),
           style:location===item.value?S.button:S.secondary,
         },item.label)))
+      const input = (label,value,setValue,confirm) => h(Input || 'input',{
+        'aria-label':label, placeholder:label, disabled:locked, value, autoComplete:'off',
+        style:{...(Input?{}:S.input),flex:1,minWidth:0},
+        onChange:e=>{setValue(e.target.value);setError('')},
+        onKeyDown:e=>{
+          if(e.key==='Enter'&&!e.nativeEvent?.isComposing){e.preventDefault();void confirm()}
+        },
+      })
+      const root = server.remotePath
+      const parent = current.replace(/[\\/][^\\/]+$/, '')
+      const candidate = remotePath?.trim() || ''
       const content = h('div',{style:{...A.stack,gap:14}},
-        tabs,
-        h('div',{role:'tabpanel',id:'rc-panel-'+location,'aria-labelledby':'rc-tab-'+location,style:A.stack},
-          h('p',{style:D.hint},local?t('dialog.addIntro'):t('dialog.remoteHint',{server:server.name||server.host,root:server.remotePath})),
-          h('label',{htmlFor:'rc-folder',style:D.label},t(local?'dialog.localPath':'dialog.remotePath')),
+        browsing ? h('div',{style:A.stack},
           h('div',{style:D.row},
-            h(Input || 'input',{id:'rc-folder',disabled:locked,value:local?localPath:remotePath,
-              style:{...(Input?{}:S.input),flex:1,minWidth:0},autoComplete:'off',
-              placeholder:local?t('dialog.localPathPlaceholder'):joinRemotePath(server.remotePath,'my-project'),
-              onChange:e=>{(local?setLocalPath:setRemotePath)(e.target.value);setError('')},
-              onKeyDown:e=>{if(e.key==='Enter'&&!e.nativeEvent?.isComposing){e.preventDefault();void submit()}},
-            }),
-            local && button(t(picking?'dialog.picking':'dialog.chooseFolder'),choose)),
-          local && (Checkbox
-            ? h(Checkbox,{checked:mapped,label:mapLabel,disabled:locked,onChange:changeMapping})
-            : h('label',{style:D.checkRow},h('input',{type:'checkbox',checked:mapped,disabled:locked,
-                onChange:e=>changeMapping(e.target.checked)}),mapLabel)),
-          local && mapped && h('p',{style:D.warning},t('dialog.mapHint')),
-          local && mappings.map(item=>h('div',{key:item.id,style:D.row},
-            h('div',{style:{...D.hint,flex:1,overflowWrap:'anywhere'}},
-              h('div',null,item.root),t(item.online?'dialog.online':'dialog.offline')),
-            button(t('menu.unmap'),async()=>{
-              setBusy(true)
-              try {
-                if(await disconnectMapping(item,t))setMappings(list=>list.filter(m=>m.id!==item.id))
-              } catch(e) { setError(firstLine(e.message)) }
-              finally { setBusy(false) }
-            }))),
-          !local && folders.length>0 && h('select',{style:S.input,disabled:locked,
-            'aria-label':t('dialog.chooseFolder'),value:folders.includes(remotePath)?remotePath:'',
-            onChange:e=>{setRemotePath(e.target.value);setError('')}},
-            h('option',{value:'',disabled:true},t('dialog.chooseFolder')),
-            folders.map(folder=>h('option',{key:folder,value:folder},folder))),
-          error && h('p',{role:'alert',style:D.error},error)))
-      const footer = h('div',{style:D.footer},button(t('dialog.cancel'),close),
-        button(t(busy?'dialog.adding':'dialog.add'),submit,true,locked||!path))
+            input(t('dialog.remotePath'),remotePath,value=>{setRemotePath(value);setName(null)},()=>browse(candidate)),
+            button(t('dialog.openFolder'),()=>browse(candidate),false,locked||!candidate)),
+          h('div',{style:D.row},
+            button(t('dialog.up'),()=>browse(parent.length<=root.length?root:parent),false,locked||current===root),
+            button(t('dialog.newFolder'),()=>setName(name===null?'':null),false,locked||!current||candidate!==current)),
+          name!==null && h('div',{style:D.row},
+            input(t('dialog.folderName'),name,setName,createFolder),
+            button(t('dialog.createFolder'),createFolder,true,locked||!name.trim()||candidate!==current)),
+          h('div',{style:{...A.stack,maxHeight:260,overflowY:'auto'}},
+            folders.map(folder=>h('div',{key:folder},button(basenameAny(folder),()=>browse(folder))))))
+        : h('div',{style:A.stack},tabs,
+          h('div',{role:'tabpanel',id:'rc-panel-'+location,'aria-labelledby':'rc-tab-'+location,style:A.stack},
+            local && manual!==null && input(t('dialog.localPath'),manual,setManual,choose),
+            button(t(busy?'dialog.adding':picking?'dialog.picking':'dialog.add'),choose,true,
+              locked||(local&&manual!==null&&!manual.trim())),
+            local && (Checkbox
+              ? h(Checkbox,{checked:mapped,label:mapLabel,disabled:locked,onChange:changeMapping})
+              : h('label',{style:D.checkRow},h('input',{type:'checkbox',checked:mapped,disabled:locked,
+                  onChange:e=>changeMapping(e.target.checked)}),mapLabel)),
+            local && mapped && h('p',{style:D.warning},t('dialog.mapHint')),
+            local && mappings.map(item=>h('div',{key:item.id,style:D.row},
+              h('div',{style:{...D.hint,flex:1,overflowWrap:'anywhere'}},
+                h('div',null,item.root),t(item.online?'dialog.online':'dialog.offline')),
+              button(t('menu.unmap'),async()=>{
+                setBusy(true)
+                try {
+                  if(await disconnectMapping(item,t))setMappings(list=>list.filter(m=>m.id!==item.id))
+                } catch(e) { setError(firstLine(e.message)) }
+                finally { setBusy(false) }
+              }))),
+          )),
+        error && h('p',{role:'alert',style:D.error},error))
+      const cancel = () => {
+        if (locked) return
+        if (!browsing) return close()
+        setRemotePath(null)
+        setError('')
+      }
+      const footer = h('div',{style:D.footer},button(t('dialog.cancel'),cancel),
+        browsing && button(t('dialog.selectFolder'),()=>submit(candidate),true,
+          locked||!candidate||candidate===root||name!==null))
       if (Modal) return h(Modal,{open:true,title,closeLabel:t('dialog.cancel'),onClose:close,footer},content)
       return h('div',{style:D.overlay,onMouseDown:e=>{if(e.target===e.currentTarget)close()}},
         h('div',{role:'dialog','aria-modal':true,'aria-label':title,style:D.panel,onKeyDown:e=>{if(e.key==='Escape')close()}},

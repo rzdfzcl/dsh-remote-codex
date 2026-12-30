@@ -260,11 +260,18 @@ function requireServer(ctx, serverId) {
   return server
 }
 
-// Only the configured SSH root is listed. Nested paths can also be entered directly.
+function workspaceParent(server, parent = server.remotePath) {
+  if (typeof parent !== 'string') throw new Error('Invalid parent folder.')
+  return parent === server.remotePath ? parent : validateRemoteProjectPath(server, parent)
+}
+
 export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
   const server = requireServer(ctx, input?.serverId)
+  const root = workspaceParent(server, input.parent)
   const target = await remoteTargetForServer(ctx, server)
-  const root = server.remotePath
+  if (root !== server.remotePath && !(await remotePathState(target, root, server.remotePath, run)).exists) {
+    throw new Error('Remote folder does not exist.')
+  }
   const script = target.isWindows
     ? windowsPowerShell([
         "$ErrorActionPreference='Stop'",
@@ -284,6 +291,48 @@ export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
     } catch { /* Skip unsupported names. */ }
   }
   return { ok: true, folders: folders.sort() }
+}
+
+// Create exactly one child in an existing, verified directory. Never use
+// mkdir -p or overwrite an existing directory on a retried request.
+export async function createWorkspaceFolder(ctx, input, run = runSshCollect) {
+  const server = requireServer(ctx, input?.serverId)
+  const root = server.remotePath
+  const name = typeof input.name === 'string' ? input.name.trim() : ''
+  if (!name || name === '.' || name === '..' || /[\\/\x00-\x1f]/.test(name) ||
+      (remoteIsWindows(server) && (/[<>:"|?*]/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)))) {
+    throw new Error('Invalid folder name.')
+  }
+  const parent = workspaceParent(server, input.parent)
+  const path = validateRemoteProjectPath(server, trimTrailing(parent) + (remoteIsWindows(server) ? '\\' : '/') + name)
+  const target = await remoteTargetForServer(ctx, server, path)
+  const decode = value => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value).toString('base64')}'))`
+  const script = target.isWindows
+    ? windowsPowerShell([
+        "$ErrorActionPreference='Stop'",
+        `$root = ${decode(root)}`,
+        `$parent = ${decode(parent)}`,
+        `$name = ${decode(name)}`,
+        '$base = (Get-Item -Force -LiteralPath $root).FullName',
+        '$dir = Get-Item -Force -LiteralPath $parent',
+        'if (!$dir.PSIsContainer) { throw "Invalid parent" }',
+        'while ($dir -and $dir.FullName -ne $base) {',
+        '  if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Directory link not supported" }',
+        '  $dir = $dir.Parent',
+        '}',
+        'if (!$dir) { throw "Folder outside server root" }',
+        'New-Item -ItemType Directory -Path (Join-Path $parent $name) | Out-Null',
+        'Write-Output "CREATED"',
+      ].join('\n'))
+    : posixShell(`base=$(cd -P ${posixQuote(root)} && pwd -P) || exit 1
+      cd -P ${posixQuote(parent)} || exit 1
+      case "$(pwd -P)" in "$base"|"${'${base%/}'}"/*) ;; *) exit 1 ;; esac
+      mkdir -- ${posixQuote(name)} && echo CREATED`)
+  const result = await run(target, script, { timeoutMs: CHECK_TIMEOUT_MS, maxOutputChars: 4000 })
+  if (result.exitCode !== 0 || !/^CREATED\s*$/m.test(result.stdout)) {
+    throw new Error('Cannot create folder. Check the parent, permissions and whether the name is already in use.')
+  }
+  return { ok:true, path }
 }
 
 export async function addWorkspace(ctx, input, check = remotePathState, mappingTransport) {
