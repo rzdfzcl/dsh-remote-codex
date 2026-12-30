@@ -21,6 +21,7 @@ test('one Goal connection handles immediate questions and reconnects without rea
   let answer, disconnect
   const connect = async (_, thread, options) => {
     modes.push(options.existingOnly)
+    assert.equal(options.requireCurrent, modes.length === 1)
     disconnect = options.onClose
     return {
       close() {},

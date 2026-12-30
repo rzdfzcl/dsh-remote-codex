@@ -5,6 +5,9 @@
 import { spawn } from 'node:child_process'
 import net from 'node:net'
 import {
+  FIRST_PORT as PERSISTENT_APP_SERVER_PORT, createRetirementMonitor, inspectServers, verifyServerVersion,
+} from './persistent-server.js'
+import {
   cmdQuote,
   createSshAuth,
   posixQuote,
@@ -19,7 +22,6 @@ const COMMAND_CACHE_TTL_MS = 5 * 60 * 1000
 const commandCache = new Map()
 const APP_SERVER_TIMEOUT_MS = 20000
 const THREAD_SYNC_TIMEOUT_MS = 60000
-const PERSISTENT_APP_SERVER_PORT = 17890
 const GOAL_CONTROL_ACTIONS = new Set(['edit', 'pause', 'resume', 'clear', 'refresh'])
 
 // Codex rejects unknown source-kind names, so list every variant the running
@@ -138,14 +140,15 @@ async function findWindowsCodex(target) {
   const ps = [
     "$ErrorActionPreference='SilentlyContinue'",
     '$c = Get-Command codex',
-    'if ($c -and $c.Source) { [Console]::Out.WriteLine($c.Source); exit 0 }',
+    'if ($c -and $c.Source -and (Test-Path -LiteralPath $c.Source) -and $c.Source -notmatch "\\\\WindowsApps\\\\OpenAI\\.Codex_") { [Console]::Out.WriteLine($c.Source); exit 0 }',
     "$p = Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1",
     'if ($p) {',
     "  $f = Join-Path $p.InstallLocation 'app\\resources\\codex.exe'",
     '  if (Test-Path -LiteralPath $f) { [Console]::Out.WriteLine($f); exit 0 }',
     '}',
+    'if ($c -and $c.Source) { [Console]::Out.WriteLine($c.Source); exit 0 }',
     'exit 1',
-  ].join('; ')
+  ].join('\n')
   const encoded = Buffer.from(ps, 'utf16le').toString('base64')
   const result = await runSshCollect(target, `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, {
     timeoutMs: 30000,
@@ -163,11 +166,15 @@ async function findPosixCodex(target) {
 }
 
 /** Find the remote Codex CLI without requiring a versioned WindowsApps path. */
-export async function discoverCodexCommand(ctx, target) {
-  if (target.command) return target.command
+export async function discoverCodexCommand(ctx, target, refresh = false) {
+  // Model discovery can copy an automatically discovered, versioned Store
+  // path onto the target. Refresh those paths but respect custom commands.
+  if (target.command && !(refresh && /[\\/]WindowsApps[\\/]OpenAI\.Codex_/i.test(target.command))) {
+    return target.command
+  }
   const key = `${target.host}:${target.port || 22}:${target.username || ''}`
   const cached = commandCache.get(key)
-  if (cached && Date.now() - cached.at < COMMAND_CACHE_TTL_MS) return cached.value
+  if (!refresh && cached && Date.now() - cached.at < COMMAND_CACHE_TTL_MS) return cached.value
 
   let command = ''
   const tryWindows = async () => {
@@ -285,10 +292,6 @@ export function readAccountLimits(target) {
   }, { timeoutMs: 10000 })
 }
 
-function powerShellLiteral(value) {
-  return "'" + String(value).replace(/'/g, "''") + "'"
-}
-
 function goalControlError(code, message) {
   const error = new Error(message)
   error.code = code
@@ -338,105 +341,6 @@ function waitForLocalPort(port, timeoutMs, signal) {
   })
 }
 
-/**
- * Start a detached, loopback-only Codex app-server on a Windows remote. The
- * official app-server daemon refuses to run from an elevated Windows session,
- * so the shared app-server is created through WMI instead. It owns the thread
- * writer and keeps running (and continuing an active Goal) after DSH closes.
- * @param {object} target - remote SSH target
- * @returns {Promise<{ port: number, output: string }>}
- */
-async function ensurePersistentCodexAppServer(target) {
-  const command = await discoverCodexCommand(undefined, target)
-  const port = PERSISTENT_APP_SERVER_PORT
-
-  if (target.isWindows) {
-    const workdir = target.remotePath || 'C:\\'
-    const script = [
-      "$ErrorActionPreference='Stop'",
-      "$ProgressPreference='SilentlyContinue'",
-      `$codex = ${powerShellLiteral(command)}`,
-      `$port = ${port}`,
-      `$workdir = ${powerShellLiteral(workdir)}`,
-      "$connection = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1",
-      'if ($connection) {',
-      '  $process = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $connection.OwningProcess)',
-      "  if ($process -and $process.CommandLine -match 'app-server' -and $process.CommandLine -match [regex]::Escape('ws://127.0.0.1:' + $port)) {",
-      "    Write-Output ('REMOTE_CODEX_APP_SERVER_READY existing pid=' + $connection.OwningProcess)",
-      '    exit 0',
-      '  }',
-      "  if ($process) { $owner = $process.Name } else { $owner = 'unknown process' }",
-      "  Write-Output ('REMOTE_CODEX_APP_SERVER_ERROR port ' + $port + ' is in use by ' + $owner)",
-      '  exit 3',
-      '}',
-      `$commandLine = '"' + $codex + '" app-server --listen ws://127.0.0.1:' + $port`,
-      'try {',
-      '  $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $commandLine; CurrentDirectory = $workdir }',
-      '} catch {',
-      "  Write-Output ('REMOTE_CODEX_APP_SERVER_ERROR ' + $_.Exception.Message)",
-      '  exit 4',
-      '}',
-      "if ($created.ReturnValue -ne 0) {",
-      "  Write-Output ('REMOTE_CODEX_APP_SERVER_ERROR WMI returned ' + $created.ReturnValue)",
-      '  exit 4',
-      '}',
-      '$deadline = (Get-Date).AddSeconds(20)',
-      'while ((Get-Date) -lt $deadline) {',
-      '  Start-Sleep -Milliseconds 500',
-      '  $connection = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1',
-      '  if ($connection) {',
-      '    $process = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $connection.OwningProcess)',
-      "    if ($process -and $process.CommandLine -match 'app-server' -and $process.CommandLine -match [regex]::Escape('ws://127.0.0.1:' + $port)) {",
-      "      Write-Output ('REMOTE_CODEX_APP_SERVER_READY started pid=' + $connection.OwningProcess)",
-      '      exit 0',
-      '    }',
-      '  }',
-      '}',
-      "Write-Output 'REMOTE_CODEX_APP_SERVER_ERROR app-server did not start listening'",
-      'exit 5',
-    ].join('\n')
-    const encoded = Buffer.from(script, 'utf16le').toString('base64')
-    const result = await runSshCollect(target, `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, {
-      timeoutMs: 45000,
-      maxOutputChars: 3000,
-    })
-    const output = String(result.stdout || '').trim()
-    if (result.exitCode === 0 && output.includes('REMOTE_CODEX_APP_SERVER_READY')) {
-      return { port, output }
-    }
-    throw new Error(output || String(result.stderr || '').trim() || 'Could not start the remote Codex app-server.')
-  }
-
-  const script = [
-    'set -eu',
-    `codex=${posixQuote(command)}`,
-    `port=${port}`,
-    'check_listening() { if command -v ss >/dev/null 2>&1; then ss -ltn 2>/dev/null | grep -q "127.0.0.1:$port "; elif command -v netstat >/dev/null 2>&1; then netstat -ltn 2>/dev/null | grep -q "127.0.0.1:$port "; else return 1; fi; }',
-    'check_ready() { if command -v curl >/dev/null 2>&1; then curl -fsS "http://127.0.0.1:$port/readyz" >/dev/null 2>&1; elif command -v wget >/dev/null 2>&1; then wget -q -O /dev/null "http://127.0.0.1:$port/readyz" 2>/dev/null; else check_listening; fi; }',
-    'if check_ready; then echo REMOTE_CODEX_APP_SERVER_READY existing; exit 0; fi',
-    'if check_listening; then echo REMOTE_CODEX_APP_SERVER_READY existing; exit 0; fi',
-    'if command -v setsid >/dev/null 2>&1; then',
-    '  nohup setsid "$codex" app-server --listen "ws://127.0.0.1:$port" >/dev/null 2>&1 </dev/null &',
-    'else',
-    '  nohup "$codex" app-server --listen "ws://127.0.0.1:$port" >/dev/null 2>&1 </dev/null &',
-    'fi',
-    'i=0',
-    'while [ "$i" -lt 40 ]; do',
-    '  i=$((i+1))',
-    '  sleep 0.5',
-    '  if check_ready; then echo REMOTE_CODEX_APP_SERVER_READY started; exit 0; fi',
-    'done',
-    'echo REMOTE_CODEX_APP_SERVER_ERROR app-server did not start listening',
-    'exit 5',
-  ].join('\n')
-  const result = await runSshCollect(target, script, { timeoutMs: 45000, maxOutputChars: 3000 })
-  const output = String(result.stdout || '').trim()
-  if (result.exitCode === 0 && output.includes('REMOTE_CODEX_APP_SERVER_READY')) {
-    return { port, output }
-  }
-  throw new Error(output || String(result.stderr || '').trim() || 'Could not start the remote Codex app-server.')
-}
-
 function openCodexAppServerWebSocket(url, timeoutMs, options = {}) {
   if (typeof WebSocket !== 'function') {
     return Promise.reject(new Error('This DSH runtime does not provide a WebSocket client.'))
@@ -476,7 +380,10 @@ function openCodexAppServerWebSocket(url, timeoutMs, options = {}) {
         try { options.onNotification?.(message) } catch {}
         return
       }
-      if (typeof options.onServerRequest !== 'function') return
+      if (typeof options.onServerRequest !== 'function') {
+        options.onObservedRequest?.()
+        return
+      }
       Promise.resolve()
         .then(() => options.onServerRequest(message))
         .then((result) => {
@@ -586,12 +493,12 @@ export async function openHostedAppServerConnection(port = PERSISTENT_APP_SERVER
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid loopback app-server port')
   const client = await openCodexAppServerWebSocket(`ws://127.0.0.1:${port}`, 10000, options)
   try {
-    await client.request('initialize', {
-      clientInfo: { name: 'dsh-remote-hosted-worker', version: '1.0.0' },
+    const initialized = await client.request('initialize', {
+      clientInfo: { name: options.clientName || 'dsh-remote-hosted-worker', version: '1.0.0' },
       capabilities: { experimentalApi: true },
     })
     client.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'initialized' }))
-    return { request: client.request, close: client.close }
+    return { request: client.request, close: client.close, codexHome: initialized?.codexHome, userAgent: initialized?.userAgent }
   } catch (error) {
     client.close()
     throw error
@@ -606,10 +513,27 @@ export async function openHostedAppServerConnection(port = PERSISTENT_APP_SERVER
  * JSON-RPC result.
  */
 export async function openCodexAppServerConnection(target, options = {}) {
+  if (options.transport === 'daemon' || options.endpoint) return openTunnel(target, options)
+  if (options.existingOnly) {
+    const [endpoint] = await inspectServers(target)
+    if (!endpoint) throw new Error('No existing Codex app-server.')
+    return openTunnel(target, { ...options, endpoint })
+  }
+  return withCurrentServer(target, endpoint => openTunnel(target, { ...options, endpoint }))
+}
+
+const retirement = createRetirementMonitor(openTunnel)
+export const stopServerRetirement = retirement.close
+
+export async function withCurrentServer(target, connect) {
+  const command = await discoverCodexCommand(undefined, target, true)
+  return retirement.connect(target, command, connect)
+}
+
+async function openTunnel(target, options) {
   const proxy = options.transport === 'daemon'
-  const command = proxy ? await discoverCodexCommand(undefined, target) : null
-  const port = proxy || options.existingOnly ? PERSISTENT_APP_SERVER_PORT
-    : (await ensurePersistentCodexAppServer(target)).port
+  const command = proxy ? await discoverCodexCommand(undefined, target, true) : null
+  const port = options.endpoint?.port
   let localPort = proxy ? 0 : await findFreeLocalPort()
   const auth = await createSshAuth(target)
   const args = proxy
@@ -628,6 +552,7 @@ export async function openCodexAppServerConnection(target, options = {}) {
   let client
   let cleanupPromise
   let closeNotified = false
+  let initializedSuccessfully = false
   const cleanup = () => {
     if (!cleanupPromise) {
       cleanupPromise = (async () => {
@@ -644,7 +569,9 @@ export async function openCodexAppServerConnection(target, options = {}) {
     if (closeNotified) return
     closeNotified = true
     void cleanup()
-    try { options.onClose?.(event) } catch {}
+    if (initializedSuccessfully) {
+      try { options.onClose?.(event) } catch {}
+    }
   }
   const exited = new Promise((_, reject) => {
     tunnel.once('error', reject)
@@ -679,16 +606,20 @@ export async function openCodexAppServerConnection(target, options = {}) {
       Number(options.connectTimeoutMs) > 0 ? Number(options.connectTimeoutMs) : 10000,
       {
         onServerRequest: options.onServerRequest,
+        onObservedRequest: options.onObservedRequest,
         onNotification: options.onNotification,
         onClose: (event) => notifyClosed(event),
       },
     )
-    await client.request('initialize', {
+    const initialized = await client.request('initialize', {
       clientInfo: { name: options.clientName || 'dsh-remote-codex', version: '1.0.0' },
       capabilities: { experimentalApi: true },
     })
+    if (options.endpoint?.version) verifyServerVersion(initialized, options.endpoint.version)
     client.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'initialized' }))
+    initializedSuccessfully = true
     return {
+      codexHome: initialized?.codexHome,
       request: client.request,
       ws: client.ws,
       close: async () => {
@@ -723,22 +654,44 @@ async function loaded(request, threadId) {
 // Probe only existing endpoints. Never retry a mutation on another server.
 export async function openThreadConnection(target, threadId, options = {}) {
   let lastError
-  for (const transport of ['daemon', 'plugin']) {
+  const activation = options.requireCurrent && !options.existingOnly
+  const candidates = [{ transport: 'daemon' }]
+  while (candidates.length) {
+    const { transport, endpoint } = candidates.shift()
     let connection
     let selected = false
     try {
       connection = await openCodexAppServerConnection(target, {
-        ...options, transport, existingOnly: true,
+        ...options, transport, endpoint, existingOnly: true,
+        ...(activation && endpoint ? { onServerRequest: undefined, onNotification: undefined } : {}),
         onClose: event => { if (selected) options.onClose?.(event) },
       })
       if (await loaded(connection.request, threadId)) {
+        if (activation && endpoint) {
+          // Do not issue goal/set on a replacement while an old writer
+          // still has the thread loaded. Follow-up controls stay on the writer.
+          return await withCurrentServer(target, current => {
+            if (current.pid !== endpoint.pid || current.port !== endpoint.port ||
+                current.stamp !== endpoint.stamp) {
+              throw goalControlError('CODEX_THREAD_BUSY', 'The previous Codex server still owns this thread.')
+            }
+            return openTunnel(target,{...options,endpoint:current})
+          })
+        }
         selected = true
         return connection
       }
     } catch (error) {
+      if (activation && endpoint) throw error
       lastError = error
     } finally {
       if (!selected) await connection?.close()
+    }
+    if (transport === 'daemon') {
+      // A new Goal activation must not run on a retired plugin generation.
+      // Monitoring, approvals and cancellation still follow the original writer.
+      const endpoints = await inspectServers(target)
+      for (const endpoint of endpoints) candidates.push({ transport: 'plugin', endpoint })
     }
   }
   if (options.existingOnly) {
@@ -831,7 +784,7 @@ export async function controlCodexThreadGoal(target, threadId, action, objective
       return goal
     }
     if (action === 'resume' && resumeWithBridge) return await resumeWithBridge(update)
-    return await withCodexAppServerWebSocket(target, id, update)
+    return await withCodexAppServerWebSocket(target, id, update, { requireCurrent: action === 'resume' })
   } catch (error) {
     const message = String(error?.message || error)
     if (/already has an active writer/i.test(message) || /thread-store conflict/i.test(message)) {
@@ -1098,6 +1051,19 @@ export async function hydrateThread(request, threadId, result) {
     result.thread.turns = turns
   }
   return result.thread
+}
+
+// A turn can finish and unload before a replacement server sees the
+// reconnect. Read its persisted result without reactivating a dormant Goal.
+export async function readTerminalTurn(target, threadId, turnId, read = withCodexAppServer) {
+  if (!threadId || !turnId) return null
+  return read(target, async request => {
+    const result = await request('thread/read', { threadId, includeTurns: true })
+    const thread = await hydrateThread(request, threadId, result)
+    const matches = thread.turns.filter(turn => turn.id === turnId)
+    if (matches.length !== 1 || !['completed','interrupted','failed'].includes(matches[0].status)) return null
+    return matches[0]
+  }, {timeoutMs: THREAD_SYNC_TIMEOUT_MS})
 }
 
 /**

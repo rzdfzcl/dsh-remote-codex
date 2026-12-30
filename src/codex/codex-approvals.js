@@ -223,6 +223,7 @@ function startBridgeConnection(bridge, activate) {
         // Only the initial user action may start a server. A reconnect
         // subscribes to the loaded thread without repeating goal/set.
         existingOnly: activate ? false : existingOnly,
+        requireCurrent: Boolean(activate),
         onNotification: message => {
           resolveRequest(bridge, generation, message)
           if (bridge.onThread && message.method === 'turn/completed' &&

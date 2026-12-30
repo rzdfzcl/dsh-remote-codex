@@ -21,6 +21,7 @@ import {
 import { registerServerApi } from './src/server/server-api.js'
 import { installConfiguredHostedDsh } from './src/hosted/dsh/hosted-dsh-configured.js'
 import { closeTurnConnections } from './src/codex/codex-turns.js'
+import { stopServerRetirement } from './src/remote/remote-projects.js'
 import { closeAllApprovalBridges } from './src/codex/codex-approvals.js'
 import {
   migrateLegacyServers,
@@ -62,7 +63,7 @@ export async function apply(ctx, config) {
   registerServerApi(ctx, config)
   installConfiguredHostedDsh(ctx)
   registerCodexWorkspaceWriteBack(ctx, config)
-  ctx.effect(() => () => { closeTurnConnections(); closeAllApprovalBridges() }, 'dsh-remote-codex: approval bridges')
+  ctx.effect(() => () => { stopServerRetirement(); closeTurnConnections(); closeAllApprovalBridges() }, 'dsh-remote-codex: approval bridges')
 
   let restoreTimer
   const scheduleDefaultRestore = () => {

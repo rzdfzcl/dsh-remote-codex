@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { hydrateThread, openCodexAppServerConnection } from '../remote/remote-projects.js'
+import { hydrateThread, openCodexAppServerConnection, withCurrentServer, openThreadConnection, readTerminalTurn } from '../remote/remote-projects.js'
 import { attachTurnApprovals } from './codex-approvals.js'
 
 const servers = new Map()
@@ -21,12 +21,39 @@ export function closeTurnConnections() {
   snapshots.clear()
 }
 
-function getServer(target, connect) {
-  const key = JSON.stringify([target.serverId, target.host, target.username, target.port, target.privateKeyPath])
+async function acquireServer(target, connect, epoch, reconnectId) {
+  const acquire = async (endpoint, opener = connect) => {
+    if (epoch !== generation) throw new Error('Remote Codex plugin stopped.')
+    const server = getServer(target, opener, endpoint, reconnectId)
+    await server.ready
+    if (server.closed) throw new Error('Remote Codex connection closed.')
+    server.users++
+    return server
+  }
+  if (connect !== openCodexAppServerConnection) return acquire()
+  if (reconnectId) {
+    return acquire(undefined, (target, options) =>
+      openThreadConnection(target, reconnectId, { ...options, existingOnly: true }))
+  }
+  return withCurrentServer(target, acquire)
+}
+
+function getServer(target, connect, endpoint, reconnectId) {
+  const key = JSON.stringify([
+    target.serverId, target.host, target.username, target.port, target.privateKeyPath,
+    endpoint?.port, endpoint?.pid, endpoint?.version, reconnectId,
+  ])
   if (servers.has(key)) return servers.get(key)
   const routes = new Map()
   const server = {
     routes,
+    users: 0,
+    release() {
+      // A pooled tunnel can still have a thread/start in flight with no route.
+      if (--server.users || server.closed) return
+      server.disconnect()
+      void server.ready.then(connection => connection.close(), () => {})
+    },
     disconnect() {
       if (servers.get(key) !== server) return
       servers.delete(key)
@@ -36,6 +63,7 @@ function getServer(target, connect) {
   }
   servers.set(key, server)
   server.ready = Promise.resolve().then(() => connect(target, {
+    endpoint,
     onClose: server.disconnect,
     onNotification(message) {
       const route = routes.get(message.params?.threadId)
@@ -67,6 +95,7 @@ function timeout(value, fallback) {
 export async function* runAppTurn({
   target, sessionId, threadId, prompt, images = [], model, effort, permissions = {},
   signal, activity, ctx, prepareSteerImages, onThread, onStarted, onComplete, connect = openCodexAppServerConnection,
+  recoverTerminal = readTerminalTurn,
   idleMs = timeout(process.env.DSH_REMOTE_CODEX_IDLE_MS, 1800000),
   totalMs = timeout(process.env.DSH_REMOTE_CODEX_TOTAL_MS, 0),
 }) {
@@ -94,7 +123,7 @@ export async function* runAppTurn({
   }
   const route = {}
   active.set(sessionId, route)
-  let server = getServer(target, connect)
+  let server
   let detachInbox, inboxTimer, checkInbox, steeringDisabled = false
   let idle, total, state, wake, stopped
   const queue = []
@@ -154,7 +183,7 @@ export async function* runAppTurn({
     server.routes.set(threadId, route)
   }
   const unbind = () => {
-    if (server.routes.get(threadId) === route) {
+    if (server?.routes.get(threadId) === route) {
       server.routes.delete(threadId)
       if (!server.closed) void route.request('thread/unsubscribe', { threadId }).catch(() => {})
     }
@@ -171,6 +200,7 @@ export async function* runAppTurn({
     clearTimeout(total)
     signal?.removeEventListener('abort', abort)
     unbind()
+    server?.release()
     active.delete(sessionId)
     if (state) {
       activity?.finish(turnDiff, state.status)
@@ -185,13 +215,14 @@ export async function* runAppTurn({
   try {
     let connection
     try {
+      server = await acquireServer(target, connect, epoch)
       connection = await server.ready
     } catch {
       signal?.throwIfAborted()
       return false
     }
     signal?.throwIfAborted()
-    if (server.closed) throw new Error('Remote Codex connection closed.')
+    if (epoch !== generation || server.closed) throw new Error('Remote Codex connection closed.')
     if (threadId && server.routes.has(threadId)) throw new Error('Remote thread is already busy.')
     const config = {
       cwd: target.remotePath || undefined, model: model || undefined,
@@ -327,24 +358,33 @@ export async function* runAppTurn({
       if (event.disconnected) {
         if (server.unloading) throw new Error('Remote Codex plugin stopped.')
         unbind()
-        let next
+        server.release()
+        server = undefined
+        let next, current
         for (const wait of [0, 1000, 3000]) {
           if (wait) await delay(wait)
           if (epoch !== generation) throw new Error('Remote Codex plugin stopped.')
-          server = getServer(target, connect)
           try {
+            server = await acquireServer(target, connect, epoch, threadId)
             next = await server.ready
             break
           } catch (error) {
+            if (error.code === 'THREAD_UNAVAILABLE') {
+              current = await recoverTerminal(target, threadId, route.id).catch(() => null)
+              if (current?.id === route.id && ['completed','failed','interrupted'].includes(current.status)) break
+              current = null
+            }
             if (wait === 3000) throw error
           }
         }
-        bind(next.request)
-        // Resume the subscription, never replay the prompt. Reconcile missed items
-        // against the snapshot before consuming post-resume notifications.
-        const result = await next.request('thread/resume', { threadId })
-        const resumed = await hydrateThread(next.request, threadId, result)
-        const current = resumed.turns?.find(t => t.id === route.id)
+        if (epoch !== generation) throw new Error('Remote Codex plugin stopped.')
+        if (!current) {
+          bind(next.request)
+          // Resume only the original live subscription. Never replay the prompt.
+          const result = await next.request('thread/resume', { threadId })
+          const resumed = await hydrateThread(next.request, threadId, result)
+          current = resumed.turns?.find(t => t.id === route.id)
+        }
         if (!current) throw new Error('Remote turn unavailable after reconnect. Refresh sessions.')
         const replay = (current.items || []).map(item => ({ method: 'item/completed', params: { turnId: route.id, item } }))
         if (current.status !== 'inProgress') replay.push({ method: 'turn/completed', params: { turn: current } })
