@@ -315,27 +315,40 @@ function findFreeLocalPort() {
   })
 }
 
-function waitForLocalPort(port, timeoutMs, signal) {
-  const deadline = Date.now() + timeoutMs
+export function waitForLocalPort(port, timeoutMs, signal) {
   return new Promise((resolve, reject) => {
+    let retry, socket, settled = false
+    const finish = (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(deadline)
+      clearTimeout(retry)
+      signal?.removeEventListener('abort', abort)
+      socket?.destroy()
+      if (error) reject(error)
+      else resolve()
+    }
+    const abort = () => finish(signal.reason ?? new Error('SSH tunnel closed.'))
+    const deadline = setTimeout(() => finish(new Error(
+      `The SSH tunnel on local port ${port} did not become ready.`,
+    )), timeoutMs)
+    if (signal?.aborted) return abort()
+    signal?.addEventListener('abort', abort, { once: true })
     const attempt = () => {
-      if (signal?.aborted) return reject(signal.reason)
-      const socket = net.connect({ host: '127.0.0.1', port })
-      let done = false
-      const finish = (ok) => {
-        if (done) return
-        done = true
-        socket.destroy()
-        if (ok) resolve()
-        else if (Date.now() >= deadline) {
-          reject(new Error(`The SSH tunnel on local port ${port} did not become ready.`))
-        } else {
-          setTimeout(attempt, 300)
-        }
+      if (settled) return
+      let probe
+      try { probe = net.connect({ host: '127.0.0.1', port }) }
+      catch (error) { return finish(error) }
+      socket = probe
+      const failed = () => {
+        if (settled || socket !== probe) return
+        socket = undefined
+        probe.destroy()
+        retry = setTimeout(attempt, 300)
       }
-      socket.once('connect', () => finish(true))
-      socket.once('error', () => finish(false))
-      socket.setTimeout(Math.max(500, Math.min(5000, deadline - Date.now())), () => finish(false))
+      probe.once('connect', () => { if (socket === probe) finish() })
+      probe.once('error', failed)
+      probe.setTimeout(5000, failed)
     }
     attempt()
   })
@@ -553,9 +566,11 @@ async function openTunnel(target, options) {
   let cleanupPromise
   let closeNotified = false
   let initializedSuccessfully = false
+  const readiness = new AbortController()
   const cleanup = () => {
     if (!cleanupPromise) {
       cleanupPromise = (async () => {
+        readiness.abort()
         try { if (client) client.close() } catch {}
         relay?.close()
         socket?.destroy()
@@ -598,7 +613,7 @@ async function openTunnel(target, options) {
       })
       localPort = relay.address().port
     } else {
-      await waitForLocalPort(localPort, Number(options.tunnelTimeoutMs) > 0 ? Number(options.tunnelTimeoutMs) : 20000)
+      await waitForLocalPort(localPort, Number(options.tunnelTimeoutMs) > 0 ? Number(options.tunnelTimeoutMs) : 20000, readiness.signal)
     }
     if (cleanupPromise) throw new Error('SSH connection closed.')
     client = await openCodexAppServerWebSocket(
@@ -611,6 +626,10 @@ async function openTunnel(target, options) {
         onClose: (event) => notifyClosed(event),
       },
     )
+    if (cleanupPromise) {
+      client.close()
+      throw new Error('SSH connection closed.')
+    }
     const initialized = await client.request('initialize', {
       clientInfo: { name: options.clientName || 'dsh-remote-codex', version: '1.0.0' },
       capabilities: { experimentalApi: true },
