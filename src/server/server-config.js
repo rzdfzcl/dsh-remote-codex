@@ -226,18 +226,41 @@ export async function deleteServerPassword(ctx, id) {
   await credentials.deleteRecord(passwordKey(id)).catch(() => {})
 }
 
+// Sidebar membership is independent of SSH access and the workspace's real cwd.
+function sidebarBindingFile(id) {
+  const key = createHash('sha256').update(id).digest('hex')
+  return join(dshHome(), 'remote-codex', 'sidebar', key + '.json')
+}
+
+export function bindSidebarWorkspace(id, serverId) {
+  mkdirSync(join(dshHome(), 'remote-codex', 'sidebar'), { recursive: true })
+  writeFileSync(sidebarBindingFile(id), JSON.stringify({ serverId }))
+}
+
+function sidebarServerId(workspace, dir) {
+  try {
+    return readMapping(dir)?.serverId || JSON.parse(readFileSync(sidebarBindingFile(workspace.id), 'utf8')).serverId
+  } catch {
+    return undefined
+  }
+}
+
 export async function describeServers(ctx, servers) {
   const credentials = ctx.get?.('credentials')
   // Some sidebar slots provide only children and layout state, without a
   // workspace hook. Resolve badge ownership on the host from verified markers.
   const registry = ctx.get?.('workspaceRegistry')
   const owners = new Map(servers.map(server => [server.id, {
-    root: normalizeComparePath(serverWorkspaceDir(server)), projectWorkspaceIds: [],
+    root: normalizeComparePath(serverWorkspaceDir(server)), projectWorkspaceIds: [], localWorkspaceIds: [],
   }]))
   for (const workspace of registry?.list?.() || []) {
     const dir = workspaceMainDirectory(registry, workspace)
     const key = normalizeComparePath(dir)
-    if (!workspace.id || !key.startsWith(normalizeComparePath(workspaceRoot()) + '/')) continue
+    if (!workspace.id || !key) continue
+    if (!key.startsWith(normalizeComparePath(workspaceRoot()) + '/')) {
+      owners.get(sidebarServerId(workspace, dir))?.localWorkspaceIds.push(workspace.id)
+      continue
+    }
     const marker = readCodexWorkspaceMeta(dir)
     const owner = owners.get(marker?.serverId)
     if (!owner) continue
@@ -250,8 +273,8 @@ export async function describeServers(ctx, servers) {
       const info = await credentials.describeRecord(passwordKey(server.id)).catch(() => undefined)
       hasPassword = Boolean(info?.configured)
     }
-    const {serverWorkspaceId, projectWorkspaceIds} = owners.get(server.id)
-    return { ...server, hasPassword, serverWorkspaceId, projectWorkspaceIds }
+    const {serverWorkspaceId, projectWorkspaceIds, localWorkspaceIds} = owners.get(server.id)
+    return { ...server, hasPassword, serverWorkspaceId, projectWorkspaceIds, localWorkspaceIds }
   }))
 }
 

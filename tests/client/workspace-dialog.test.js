@@ -4,6 +4,28 @@ import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('../../client.js', import.meta.url),'utf8')
 
+test('sidebar projects only server children in tree mode and restores the original browser',()=>{
+  const code=source.slice(source.indexOf('    function sidebarWorkspaceItems('),source.indexOf('    function CodexLogoStyleLayer('))
+  const React={useState:value=>[value,()=>{}],useEffect(){},useMemo:fn=>fn()}
+  const servers=[{serverWorkspaceId:'server',localWorkspaceIds:['local','mapped']}]
+  const install=new Function('React','h','cachedServers',code+';return installWorkspaceTree')(React,(_,props)=>props,servers)
+  const original=()=>{}
+  const entry={component:original}
+  const dispose=install({entriesOfSlot:()=>[entry],subscribe:()=>()=>{}})
+  const items=['server','local','mapped','other'].map(id=>({workspaceId:id,path:'/'+id}))
+  const render=groupBy=>entry.component({
+    useStore:select=>select({groupBy}),useWorkspaces:select=>select({items}),
+  }).useWorkspaces
+  const tree=render('workspace-tree')
+  const rows=tree(s=>s.items)
+  assert.equal(tree(s=>s.items),rows)
+  assert.deepEqual(rows.map(w=>w.path),['/server','/server/local-local','/server/local-mapped','/other'])
+  assert.equal(render('workspace')(s=>s.items),items)
+  assert.equal(items[1].path,'/local')
+  dispose()
+  assert.equal(entry.component,original)
+})
+
 function harness(overrides = {}) {
   const dialog = source.slice(source.indexOf('    function WorkspaceDialog('),source.indexOf('    function remoteGoalSnapshot('))
   const cssMatch = source.match(/const WORKSPACE_DIALOG_CSS = `([\s\S]*?)`/)
@@ -173,9 +195,9 @@ test('workspace dialog shows the path field with a permission dropdown, centers 
   assert.equal(h.permMenu(h.render()).props.anchor.props.disabled,false)
   assert.equal(h.modalFooter(h.render(),'dialog.add').props.disabled,false)
   await h.add()
-  assert.deepEqual(h.calls.at(-1),['create',{location:'local',path:'/device/App'}])
+  assert.deepEqual(h.calls.at(-1),['create',{location:'local',serverId:'s',path:'/device/App'}])
   assert.equal(h.sessions.at(-1),'local')
-  assert.equal(h.events.length,0)
+  assert.equal(h.events.at(-1).type,'remote-codex-workspaces-changed')
   const reopened=h.openDialog()
   assert.equal(h.permValue(reopened),'dialog.permsNone')
   h.find(reopened,'Tabs').props.onChange('remote')
@@ -317,7 +339,7 @@ test('an unavailable local folder picker reports an error and manual paths still
   assert.deepEqual(alert.children,['dialog.chooseUnavailable'])
   h.find(h.render(),'Input').props.onChange({target:{value:'/device/Manual'}})
   await h.add()
-  assert.deepEqual(h.calls.at(-1),['create',{location:'local',path:'/device/Manual'}])
+  assert.deepEqual(h.calls.at(-1),['create',{location:'local',serverId:'s',path:'/device/Manual'}])
 })
 
 test('permission dropdown falls back to an inline multi-select when Menu is unavailable',async()=>{

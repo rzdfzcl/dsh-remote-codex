@@ -1455,6 +1455,64 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function sidebarWorkspaceItems(items, servers) {
+      const paths = new Map(items.map(item => [item.workspaceId, item.path]))
+      const parents = new Map()
+      for (const server of servers) {
+        const root = paths.get(server.serverWorkspaceId)
+        if (!root) continue
+        for (const id of server.localWorkspaceIds || []) parents.set(id, root)
+      }
+      if (!parents.size) return items
+      return items.map(item => {
+        const root = parents.get(item.workspaceId)
+        return root ? { ...item, path: root + '/local-' + encodeURIComponent(item.workspaceId) } : item
+      })
+    }
+
+    // DSH infers parents from path prefixes. Scope the projected paths to the
+    // workspace browser so sessions and file operations keep the native cwd.
+    const sidebarListeners = new Set()
+    function installWorkspaceTree(slots) {
+      const key = 'sidebar.workspaces'
+      if (!slots.entriesOfSlot || !slots.subscribe) return () => {}
+      let restore
+      const attach = () => {
+        restore?.()
+        const entry = slots.entriesOfSlot(key)[0]
+        if (!entry || !Object.getOwnPropertyDescriptor(entry, 'component')?.writable) return
+        const Browser = entry.component
+        function ServerWorkspaceBrowser(props) {
+          const [servers, setServers] = React.useState(cachedServers)
+          React.useEffect(() => {
+            sidebarListeners.add(setServers)
+            setServers(cachedServers)
+            return () => sidebarListeners.delete(setServers)
+          }, [])
+          const tree = props.useStore?.(state => state.groupBy) === 'workspace-tree'
+          const useWorkspaces = React.useMemo(() => {
+            if (!tree || !props.useWorkspaces) return props.useWorkspaces
+            let previous, projected
+            return selector => props.useWorkspaces(state => {
+              if (state.items !== previous) {
+                previous = state.items
+                projected = sidebarWorkspaceItems(previous, servers)
+              }
+              return selector({ ...state, items: projected })
+            })
+          }, [tree, props.useWorkspaces, servers])
+          return h(Browser, { ...props, useWorkspaces })
+        }
+        entry.component = ServerWorkspaceBrowser
+        restore = () => {
+          if (entry.component === ServerWorkspaceBrowser) entry.component = Browser
+        }
+      }
+      attach()
+      const unsubscribe = slots.subscribe(key, attach)
+      return () => { unsubscribe(); restore?.() }
+    }
+
     function CodexLogoStyleLayer(props) {
       const useWorkspaces = props.useWorkspaces
       const workspaces = useWorkspaces ? useWorkspaces((state) => state.items) : []
@@ -1479,7 +1537,7 @@ window.__ModuleLoader__.load({
             if (alive && current === revision) mappingByWorkspace = new Map(data.mappings.filter(m=>m.workspaceId).map(m=>[m.workspaceId,m]))
           }).catch(()=>{})
           api('GET', SERVERS_PATH).then((data) => {
-            if (!alive) return
+            if (!alive || current !== revision) return
             const value = typeof data.workspaceRoot === 'string' ? data.workspaceRoot : ''
             if (value) { cachedWorkspaceRoot = value; setRoot(value) }
             if (Array.isArray(data.workspaceIds)) {
@@ -1488,6 +1546,7 @@ window.__ModuleLoader__.load({
             if (Array.isArray(data.servers)) {
               cachedServers = data.servers
               setServers(data.servers)
+              for (const update of sidebarListeners) update(data.servers)
             }
             if (Array.isArray(data.localProjects)) {
               cachedLocalProjects = data.localProjects
@@ -1933,14 +1992,14 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         try {
-          const body = local ? {location, path} : {location, path, serverId: server.id}
+          const body = {location, path, serverId: server.id}
           const added = local && hasAccess
             ? await mappingRequest({action:'add',path,serverId:server.id,permissions:perms})
             : await api('POST', ADD_WORKSPACE_PATH, body)
           if (!added?.workspaceId) throw new Error(added?.error || 'Workspace unavailable')
           setPermsOpen(false)
           setServer(null)
-          if (!local || hasAccess) window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed'))
+          window.dispatchEvent(new CustomEvent('remote-codex-workspaces-changed'))
           showRemoteCodexToast(t('dialog.added', {name:added.name}), 'success')
           try {
             const ui = runtimeCtx.get?.('uiWorkspace') || runtimeCtx.uiWorkspace
@@ -3662,6 +3721,7 @@ window.__ModuleLoader__.load({
       const t = ctx.locale.bind(NS)
       runtimeCtx = ctx
       runtimeT = t
+      ctx.effect(() => installWorkspaceTree(ctx.slots), 'remote-codex: workspace tree')
       ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: 'remote-codex',

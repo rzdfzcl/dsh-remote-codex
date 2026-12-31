@@ -10,6 +10,7 @@ import { detectSharedGitRepository, syncSharedGitWorkspace } from './git-sync.js
 import { readMapping, registerMapping } from './live-mapping.js'
 import { resolveMappingAccess } from './mapping-access.js'
 import {
+  bindSidebarWorkspace,
   findServer,
   listLocalProjectMetas,
   listProjectMetas,
@@ -387,6 +388,7 @@ export async function addWorkspace(ctx, input, check = remotePathState, mappingT
   )
   const path = typeof input?.path === 'string' ? input.path.trim() : ''
   let dir, name
+  const localServer = input?.location === 'local' && input.serverId ? requireServer(ctx, input.serverId) : undefined
   if (input?.location === 'local' || input?.location === 'mapped') {
     if (!isAbsolute(path)) throw new Error('An absolute local folder is required.')
     dir = canonicalLocalDirectory(path)
@@ -412,6 +414,7 @@ export async function addWorkspace(ctx, input, check = remotePathState, mappingT
   const register = async () => {
     const workspace = await registry.resolveByPath(dir) || await registry.create(dir, name)
     if (!workspace?.id) throw new Error('Workspace registration failed.')
+    if (localServer) bindSidebarWorkspace(workspace.id, localServer.id)
     return { ok: true, workspaceId: workspace.id, location: input.location, name }
   }
   if (input.location !== 'mapped') return register()

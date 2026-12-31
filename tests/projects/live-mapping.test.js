@@ -11,6 +11,7 @@ import { serveMappedFiles } from '../../src/projects/mapped-sftp.js'
 import { readMapping,removeMapping,connectMapping,mappingOnline,stopMappings,mappingCommands,registerMapping } from '../../src/projects/live-mapping.js'
 import { MAPPING_ACCESS_LEVELS, mappingAccess, resolveMappingAccess } from '../../src/projects/mapping-access.js'
 import { addWorkspace } from '../../src/projects/local-projects.js'
+import { describeServers } from '../../src/server/server-config.js'
 import { resolveRemoteTarget } from '../../src/remote/remote-context.js'
 import { registerServerApi } from '../../src/server/server-api.js'
 
@@ -112,6 +113,8 @@ test('registration verifies a fresh live mount, shares it with Codex, and discon
   }
   const workspace=await addWorkspace(ctx,input,undefined,launch,homeRun)
   assert.equal(workspace.workspaceId,'ws')
+  ctx.get('workspaceRegistry').list=()=>[{id:'ws',path:root}]
+  assert.deepEqual((await describeServers(ctx,[server]))[0].localWorkspaceIds,['ws'])
   const m=readMapping(root)
   assert.equal(mappingOnline(m.id),true)
   assert.deepEqual(readdirSync(root),[])
@@ -140,6 +143,7 @@ test('registration verifies a fresh live mount, shares it with Codex, and discon
   assert.deepEqual(mappings,[{workspaceId:'ws',id:m.id,root,serverId:'s',access:'full',online:true}])
   assert.equal((await send({action:'remove',id:m.id,workspaceId:'wrong'})).status,409)
   assert.equal((await send({action:'remove',id:m.id,workspaceId:'ws'})).status,200)
+  assert.deepEqual((await describeServers(ctx,[server]))[0].localWorkspaceIds,[])
   assert.equal(signal.aborted,true)
   await assert.rejects(connectMapping(server,target,m,launch),/revoked/)
   assert.equal(await resolveRemoteTarget(ctx,{sessionCwd:root}),undefined)

@@ -121,6 +121,26 @@ test('local workspace uses the existing folder unchanged and never checks SSH', 
   assert.equal(await resolveRemoteTarget(ctx, {sessionCwd:path}), undefined)
 })
 
+test('local workspace membership follows the chosen server without changing execution or badges', async t => {
+  const {ctx,server,home,registered,root}=fixture(t)
+  const path=join(home,'App')
+  mkdirSync(path)
+  writeWorkspaceMeta(root,server)
+  registered.set(root,{id:'parent'})
+  const local={location:'local',path,serverId:server.id}
+  const {workspaceId}=await addWorkspace(ctx,local)
+  const [info]=await describeServers(ctx,[server])
+  assert.equal(info.serverWorkspaceId,'parent')
+  assert.deepEqual(info.localWorkspaceIds,[workspaceId])
+  assert.deepEqual(info.projectWorkspaceIds,[])
+  assert.equal(await resolveRemoteTarget(ctx,{sessionCwd:path}),undefined)
+  assert.deepEqual(readdirSync(path),[])
+  assert.equal((await addWorkspace(ctx,{...local,serverId:'s2'})).workspaceId,workspaceId)
+  const [first,second]=await describeServers(ctx,[server,{id:'s2',dirName:'two'}])
+  assert.deepEqual(first.localWorkspaceIds,[])
+  assert.deepEqual(second.localWorkspaceIds,[workspaceId])
+})
+
 test('only verified remote project rows get cloud badges, excluding server and local folders',async t=>{
   const {ctx,server,root,cwd,home,registered}=fixture(t)
   writeWorkspaceMeta(root,server)
