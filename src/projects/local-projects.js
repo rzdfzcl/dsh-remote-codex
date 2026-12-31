@@ -300,7 +300,9 @@ export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
   const requested = typeof input?.parent === 'string' ? input.parent.trim() : ''
   const root = browseDirectory(server, target, requested)
   if (!root) throw Object.assign(new Error('remote home directory is unavailable'), { code: 'REMOTE_HOME_REQUIRED' })
-  if (root !== fallback && !(await remotePathState(target, root, server.remotePath, run)).exists) {
+  // Listing checks the directory itself. Only configured roots need a separate
+  // physical-path check to prevent traversal through links.
+  if (server.remotePath && root !== fallback && !(await remotePathState(target, root, server.remotePath, run)).exists) {
     throw new Error('Remote folder does not exist.')
   }
   const script = target.isWindows
@@ -309,6 +311,7 @@ export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
         '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
         server.remotePath ? '' : '[IO.Directory]::GetLogicalDrives()',
         `$root=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(root).toString('base64')}'))`,
+        'if (!(Test-Path -LiteralPath $root -PathType Container)) { throw "Remote folder does not exist." }',
         'Get-ChildItem -LiteralPath $root -Directory -Force | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Select-Object -First 500 -ExpandProperty Name',
       ].join('\n'))
     : 'sh -c ' + posixQuote(`cd ${posixQuote(root)} && [ -r . ] || exit 1

@@ -249,6 +249,27 @@ test('remote picker switches server drives, filters and selects without calling 
   assert.deepEqual(h.calls.at(-1),['create',{location:'remote',serverId:'s',path:'D:\\ai_workspace'}])
 })
 
+test('creating under a selected remote folder keeps the new path when reopening the picker',async()=>{
+  const h=harness()
+  h.find(h.openDialog(),'Tabs').props.onChange('remote')
+  await h.choose()
+  await h.click('App')
+  await h.click('dialog.newFolder')
+  h.findWhere(h.render(),n=>n.props?.['aria-label']==='dialog.folderName')
+    .props.onChange({target:{value:'Nested'}})
+  await h.click('dialog.createFolder')
+  assert.deepEqual(h.calls.at(-2),['folders/create',{serverId:'s',parent:'/server/App',name:'Nested'}])
+  assert.equal(h.find(h.render(),'Input').props.value,'/server/App/Nested')
+  h.render().props.onClose()
+  assert.equal(h.find(h.render(),'Input').props.value,'')
+  await h.choose()
+  assert.equal(h.calls.at(-1)[1].parent,'/server/App/Nested')
+  h.render().props.onClose()
+  h.find(h.render(),'Input').props.onChange({target:{value:'/server/Other'}})
+  await h.choose()
+  assert.equal(h.calls.at(-1)[1].parent,'/server/Other')
+})
+
 test('remote chooser opens over the form, retries and ignores late results after close',async()=>{
   let finish, attempt=0
   const h=harness({list:async()=>{

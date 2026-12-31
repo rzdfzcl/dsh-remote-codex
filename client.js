@@ -1908,6 +1908,7 @@ window.__ModuleLoader__.load({
       const [remotePath, setRemotePath] = React.useState('')
       const [browsing, setBrowsing] = React.useState(false)
       const listing = React.useRef(null)
+      const createdFolder = React.useRef('')
       const [browsePath, setBrowsePath] = React.useState('')
       const [current, setCurrent] = React.useState('')
       const [name, setName] = React.useState(null)
@@ -1942,6 +1943,7 @@ window.__ModuleLoader__.load({
           setMappings([])
           setManual('')
           setRemotePath('')
+          createdFolder.current = ''
           setBrowsing(false)
           setBrowsePath('')
           setCurrent('')
@@ -2006,8 +2008,10 @@ window.__ModuleLoader__.load({
         setError('')
         try {
           const data = await api('POST', WORKSPACE_FOLDERS_PATH+'/create', {
-            serverId:server.id, parent:current, name:name.trim(),
+            serverId:server.id, parent:selected || current, name:name.trim(),
           })
+          if (typeof data.path !== 'string' || !data.path.trim()) throw new Error('Missing folder path')
+          createdFolder.current = data.path
           await browse(data.path)
         } catch { setError(t('dialog.createFailed')) }
         finally { setBusy(false) }
@@ -2038,7 +2042,7 @@ window.__ModuleLoader__.load({
       const choose = async () => {
         if (locked) return
         setPermsOpen(false)
-        if (!local) return browse(remotePath.trim() || remoteRoot || '')
+        if (!local) return browse(createdFolder.current || remotePath.trim() || remoteRoot || '')
         setPicking(true)
         setError('')
         try {
@@ -2142,7 +2146,7 @@ window.__ModuleLoader__.load({
             button(t(error&&!current?'dialog.retry':'dialog.openFolder'),()=>browse(selected || candidate),false,locked)),
           h('div',{style:D.row},
             button(t('dialog.newFolder'),()=>setName(name===null?'':null),false,locked||!current||candidate!==current),
-            input(t('dialog.filter'),filter,value=>{setFilter(value);setSelected('')},()=>{},'rc-workspace-path-input')),
+            input(t('dialog.filter'),filter,value=>{setFilter(value);setSelected('');setName(null)},()=>{},'rc-workspace-path-input')),
           name!==null && h('div',{style:D.row},
             input(t('dialog.folderName'),name,setName,createFolder),
             button(t('dialog.createFolder'),createFolder,true,locked||!name.trim()||candidate!==current)),
@@ -2174,7 +2178,7 @@ window.__ModuleLoader__.load({
               : input(
                   t('dialog.remotePath'),
                   remotePath,
-                  setRemotePath,
+                  value=>{createdFolder.current='';setRemotePath(value)},
                   add,
                   'rc-workspace-path-input rc-workspace-path-field',
                   true,
@@ -2203,6 +2207,7 @@ window.__ModuleLoader__.load({
         !browsing && error && h('p',{role:'alert',style:D.error},error))
       const selectFolder = () => {
         if (!browsing || !canSelect) return
+        createdFolder.current = ''
         setRemotePath(choice)
         setBrowsing(false)
         setError('')

@@ -190,6 +190,15 @@ test('remote picker lists safe directories and legacy upload requests are refuse
   })
   assert.deepEqual(result.folders,['/home/App','/home/My Project'])
   assert.deepEqual(result.roots,['/'])
+  let commands = 0
+  const nested = await listWorkspaceFolders(ctx,{...input,parent:'/home/App'},async (_,script)=>{
+    if (script === 'cmd /c echo %USERPROFILE%') return {exitCode:1,stdout:''}
+    if (script === 'echo $HOME') return {exitCode:0,stdout:'/home\n'}
+    commands++
+    return {exitCode:0,stdout:'./src\0'}
+  })
+  assert.deepEqual(nested.folders,['/home/App/src'])
+  assert.equal(commands,1)
   for (const direction of ['upload',undefined]) {
     await assert.rejects(syncLocalProject(ctx,{...input,direction}), /Only downloads/)
   }
