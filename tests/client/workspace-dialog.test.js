@@ -74,7 +74,7 @@ function harness(overrides = {}) {
   const renderDialog=Function('React','window','h','primitives','runtimeCtx','api','WORKSPACE_DIALOG_CSS',`
     const D={}, A={}, S={}, WORKSPACE_DIALOG_EVENT='open', ADD_WORKSPACE_PATH='create', WORKSPACE_FOLDERS_PATH='folders'
     const mappingRequest=body=>api('POST','mapping',body)
-    const basenameAny=path=>path.split('/').pop(), showRemoteCodexToast=()=>{}, firstLine=x=>x
+    const basenameAny=path=>path.split(/[\\\\/]/).pop(), showRemoteCodexToast=()=>{}, firstLine=x=>x
     const CustomEvent=class { constructor(type,init){ this.type=type; this.detail=init&&init.detail } }
     ${dialog}
     return WorkspaceDialog
@@ -201,14 +201,14 @@ test('workspace dialog shows the path field with a permission dropdown, centers 
   const reopened=h.openDialog()
   assert.equal(h.permValue(reopened),'dialog.permsNone')
   h.find(reopened,'Tabs').props.onChange('remote')
-  await h.click('dialog.browseSSH')
+  await h.choose()
   assert.deepEqual(h.calls.at(-1),['folders',{serverId:'s',parent:''}])
   assert.equal(h.render().props.title,'dialog.browse')
   assert.equal(h.modalFooter(h.render(),'dialog.selectFolder').props.disabled,true)
-  await h.click('App')
+  await h.buttonByLabel(h.render(),'App').props.onDoubleClick()
   assert.deepEqual(h.calls.at(-1),['folders',{serverId:'s',parent:'/server/App'}])
   await h.click('dialog.up')
-  await h.click('App')
+  await h.buttonByLabel(h.render(),'App').props.onDoubleClick()
   await h.click('dialog.newFolder')
   const folderName=h.findWhere(h.render(),node=>node.props?.['aria-label']==='dialog.folderName')
   folderName.props.onChange({target:{value:'Nested'}})
@@ -225,29 +225,31 @@ test('workspace dialog shows the path field with a permission dropdown, centers 
   assert.equal(h.events.at(-1).type,'remote-codex-workspaces-changed')
 })
 
-test('remote selection uses the system picker and preserves the local field and cancelled path',async()=>{
-  const h=harness()
-  const form=h.openDialog()
-  h.find(form,'Input').props.onChange({target:{value:'/device/Local'}})
-  h.find(form,'Tabs').props.onChange('remote')
-  h.find(h.render(),'Input').props.onChange({target:{value:'/server/Old'}})
+test('remote picker switches server drives, filters and selects without calling the local picker',async()=>{
+  const home='C:\\Users\\Administrator'
+  const h=harness({list:async({parent})=>({
+    path:parent||home,root:home,roots:['C:\\','D:\\'],
+    folders:parent==='D:\\'?['D:\\ai_workspace','D:\\Other']:[],
+  })})
+  h.find(h.openDialog(),'Tabs').props.onChange('remote')
   await h.choose()
-  assert.equal(h.picks,1)
-  assert.equal(h.dialogs().length,1)
-  assert.equal(h.find(h.render(),'Input').props.value,'/server/Old')
-  const path='D:\\ai_workspace\\mypet'
-  h.runtimeCtx.uiWorkspace.pickDirectory=async()=>({ok:true,value:path})
-  await h.choose()
-  assert.deepEqual(h.calls,[])
-  assert.equal(h.find(h.render(),'Input').props.value,path)
-  h.find(h.render(),'Tabs').props.onChange('local')
-  assert.equal(h.find(h.render(),'Input').props.value,'/device/Local')
-  h.find(h.render(),'Tabs').props.onChange('remote')
+  await h.click('dialog.up')
+  assert.equal(h.calls.at(-1)[1].parent,'C:\\Users')
+  await h.click('dialog.up')
+  assert.equal(h.calls.at(-1)[1].parent,'C:\\')
+  await h.click('D:\\')
+  assert.equal(h.modalFooter(h.render(),'dialog.selectFolder').props.disabled,true)
+  h.findWhere(h.render(),n=>n.props?.['aria-label']==='dialog.filter').props.onChange({target:{value:'AI'}})
+  assert.equal(h.buttonByLabel(h.render(),'Other'),undefined)
+  await h.click('ai_workspace')
+  assert.equal(h.picks,0)
+  assert.deepEqual(h.calls.at(-1),['folders',{serverId:'s',parent:'D:\\'}])
+  h.modalFooter(h.render(),'dialog.selectFolder').props.onClick()
   await h.add()
-  assert.deepEqual(h.calls,[['create',{location:'remote',serverId:'s',path}]])
+  assert.deepEqual(h.calls.at(-1),['create',{location:'remote',serverId:'s',path:'D:\\ai_workspace'}])
 })
 
-test('SSH browser opens over the form, retries and ignores late results after close',async()=>{
+test('remote chooser opens over the form, retries and ignores late results after close',async()=>{
   let finish, attempt=0
   const h=harness({list:async()=>{
     if(++attempt===1)return new Promise(resolve=>{finish=resolve})
@@ -256,13 +258,15 @@ test('SSH browser opens over the form, retries and ignores late results after cl
   }})
   h.find(h.openDialog(),'Tabs').props.onChange('remote')
   h.find(h.render(),'Input').props.onChange({target:{value:'/server/App'}})
-  const pending=h.click('dialog.browseSSH')
+  const pending=h.choose()
   assert.deepEqual(h.dialogs().map(dialog=>dialog.props.title),['dialog.addTitle','dialog.browse'])
   assert.ok(h.findWhere(h.render(),node=>node.children?.includes('dialog.loadingFolders')))
   h.render().props.onClose()
   assert.equal(h.dialogs().length,1)
   assert.equal(h.find(h.render(),'Input').props.value,'/server/App')
-  await h.click('dialog.browseSSH')
+  await h.choose()
+  assert.equal(h.picks,0)
+  assert.equal(h.modalFooter(h.render(),'dialog.selectFolder').props.disabled,true)
   await h.click('dialog.retry')
   finish({root:'/server',path:'/server',folders:['/server/Old']})
   await pending

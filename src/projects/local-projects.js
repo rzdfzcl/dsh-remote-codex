@@ -283,12 +283,22 @@ function requireServer(ctx, serverId) {
   return server
 }
 
+// Filesystem roots are navigation targets only, never project paths.
+function browseDirectory(server, target, requested) {
+  if (!requested || requested === target.remotePath) return target.remotePath
+  if (!server.remotePath) {
+    if (target.isWindows && /^[a-z]:[\\/]$/i.test(requested)) return requested[0].toUpperCase() + ':\\'
+    if (!target.isWindows && requested === '/') return '/'
+  }
+  return validateRemoteProjectPath(server, requested)
+}
+
 export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
   const server = requireServer(ctx, input?.serverId)
   const target = await remoteTargetForServer(ctx, server, undefined, run)
   const fallback = target.remotePath
   const requested = typeof input?.parent === 'string' ? input.parent.trim() : ''
-  const root = requested && requested !== fallback ? validateRemoteProjectPath(server, requested) : fallback
+  const root = browseDirectory(server, target, requested)
   if (!root) throw Object.assign(new Error('remote home directory is unavailable'), { code: 'REMOTE_HOME_REQUIRED' })
   if (root !== fallback && !(await remotePathState(target, root, server.remotePath, run)).exists) {
     throw new Error('Remote folder does not exist.')
@@ -297,6 +307,7 @@ export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
     ? windowsPowerShell([
         "$ErrorActionPreference='Stop'",
         '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
+        server.remotePath ? '' : '[IO.Directory]::GetLogicalDrives()',
         `$root=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(root).toString('base64')}'))`,
         'Get-ChildItem -LiteralPath $root -Directory -Force | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Select-Object -First 500 -ExpandProperty Name',
       ].join('\n'))
@@ -312,14 +323,19 @@ export async function listWorkspaceFolders(ctx, input, run = runSshCollect) {
   const result = await run(target, script, { timeoutMs: CHECK_TIMEOUT_MS })
   if (result.exitCode !== 0) throw new Error('Cannot list remote folders.')
   const folders = []
+  const roots = server.remotePath ? [fallback] : target.isWindows ? [] : ['/']
   for (const item of result.stdout.split(target.isWindows ? /\r?\n/ : '\0')) {
+    if (target.isWindows && !server.remotePath && /^[a-z]:\\$/i.test(item)) {
+      roots.push(item)
+      continue
+    }
     const name = target.isWindows ? item : item.replace(/^\.\//, '')
     if (!name || name.startsWith('.dsh-map-') || /[\\/\x00-\x1f]/.test(name) || name !== name.trim()) continue
     try {
       folders.push(validateRemoteProjectPath(server, trimTrailing(root) + (target.isWindows ? '\\' : '/') + name))
     } catch { /* Skip unsupported names. */ }
   }
-  return { ok: true, folders: folders.sort(), root: fallback, path: root }
+  return { ok: true, folders: folders.sort(), roots, root: fallback, path: root }
 }
 
 // Create exactly one child in an existing, verified directory. Never use
@@ -335,7 +351,7 @@ export async function createWorkspaceFolder(ctx, input, run = runSshCollect) {
     throw new Error('Invalid folder name.')
   }
   const requested = typeof input.parent === 'string' ? input.parent.trim() : ''
-  const parent = requested && requested !== fallback ? validateRemoteProjectPath(server, requested) : fallback
+  const parent = browseDirectory(server, target, requested)
   const path = validateRemoteProjectPath(server, trimTrailing(parent) + (target.isWindows ? '\\' : '/') + name)
   const decode = value => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value).toString('base64')}'))`
   const bounded = typeof server.remotePath === 'string' && server.remotePath.trim().length > 0

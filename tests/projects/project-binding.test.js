@@ -189,6 +189,7 @@ test('remote picker lists safe directories and legacy upload requests are refuse
     return {exitCode:0,stdout:'./App\0./My Project\0./../outside\0'}
   })
   assert.deepEqual(result.folders,['/home/App','/home/My Project'])
+  assert.deepEqual(result.roots,['/'])
   for (const direction of ['upload',undefined]) {
     await assert.rejects(syncLocalProject(ctx,{...input,direction}), /Only downloads/)
   }
@@ -209,7 +210,9 @@ test('native directory probes use the remote home and handle spaces, Unicode and
     const result=spawnSync(exe,args,{encoding:'utf8',windowsHide:true})
     return {exitCode:result.status,stdout:result.stdout,stderr:result.stderr}
   }
-  const {folders}=await listWorkspaceFolders(ctx,{serverId:server.id},run)
+  const {folders,roots}=await listWorkspaceFolders(ctx,{serverId:server.id},run)
+  assert.ok(roots.includes(process.platform==='win32'?root.slice(0,3):'/'))
+  assert.ok(roots.every(path=>!folders.includes(path)))
   assert.deepEqual(folders,[path])
   const returned=await listWorkspaceFolders(ctx,{serverId:server.id,parent:root},run)
   assert.equal(returned.path,root)
