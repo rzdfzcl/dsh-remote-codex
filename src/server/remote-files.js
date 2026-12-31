@@ -5,6 +5,8 @@ import { findServer, readCodexWorkspaceMeta, serverWorkspaceDir, workspaceRoot }
 import { resolveRemoteTarget } from '../remote/remote-context.js'
 import { runSshCollect } from '../remote/remote-ssh.js'
 import { mappedRevealPath } from '../projects/live-mapping.js'
+import { relativeProjectFile } from '../projects/project-path.js'
+import { taskStatus } from '../tasks/task-workspaces.js'
 
 export function installMappedReveal(service) {
   const controller = service.typertRemote?.service ?? service
@@ -72,14 +74,17 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
     if (!server || relative(serverWorkspaceDir(server), dirname(cwd)) !== '') {
       throw new Error('Unknown remote workspace')
     }
-    const target = await resolveRemoteTarget(ctx, { sessionCwd: cwd })
+    const project = await resolveRemoteTarget(ctx, { sessionCwd: cwd })
+    const sessionId = scope.sessionId
+    const previewRoot = () => (sessionId && taskStatus(sessionId, project)?.cwd) || project?.remotePath
+    const target = { ...project, remotePath: previewRoot() }
     // Both credential lookup and SSH can outlive the original binding.
     function checkBinding() {
       const current = readCodexWorkspaceMeta(cwd)
       const endpoint = findServer(ctx, server.id)
-      if (disposed || scope.workspaceRoot !== cwd || !target || !endpoint ||
+      if (disposed || scope.workspaceRoot !== cwd || scope.sessionId !== sessionId || !project || !endpoint ||
           current?.mapping || current?.serverId !== server.id || current.remotePath !== meta.remotePath ||
-          target.serverId !== server.id || target.remotePath !== meta.remotePath ||
+          target.serverId !== server.id || project.remotePath !== meta.remotePath || previewRoot() !== target.remotePath ||
           endpoint.dirName !== server.dirName ||
           ['host', 'port', 'username', 'privateKeyPath'].some(key => endpoint[key] !== target[key])) {
         throw new Error('Remote workspace changed')
@@ -88,6 +93,10 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
     return async (request, signal) => {
       checkBinding()
       signal?.throwIfAborted()
+      // Older activity records carry absolute remote paths. Resource paths
+      // with a base file must stay relative to that file's directory.
+      if (request.baseFile !== undefined) request.baseFile = relativeProjectFile(target.remotePath, request.baseFile)
+      else request.path = relativeProjectFile(target.remotePath, request.path)
       const key = JSON.stringify([cwd, target.serverId, target.host, target.port, target.username,
         target.privateKeyPath, target.remotePath, request.path || '.', request.maxEntries])
       if (request.op !== 'observe' || request.initial) {

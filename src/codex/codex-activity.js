@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
+import { relativeProjectFile } from '../projects/project-path.js'
 
 // The writer uses a private Session method. Resolve the host's own module
 // instance, never a bundled second copy of dsh-session.
@@ -71,8 +72,9 @@ function hunks(path, diff) {
   return result
 }
 
-function fileCard(change) {
-  const path = change.path
+function fileCard(change, target) {
+  // SSHFS paths retain the mount ID for desktop reveal and mapping checks.
+  const path = target.mappingId ? change.path : relativeProjectFile(target.remotePath, change.path)
   const raw = String(change.diff || '')
   const kind = change.kind?.type ?? change.kind
   const diffs = raw.length > 100000 ? [] : kind === 'add'
@@ -101,7 +103,7 @@ function cards(item, target, output) {
         args: { command: item.command, description: commandTitle(item.command), workdir: cwd },
         meta: { cwd }, output: (item.aggregatedOutput ?? output).slice(-4000) + '\n[exit code: ' + code + ']' }]
     }
-    case 'fileChange': return (item.changes || []).filter(c => c.path).map(fileCard)
+    case 'fileChange': return (item.changes || []).filter(c => c.path).map(c => fileCard(c, target))
     case 'webSearch': return [{ name: 'web_search', args: { query: item.query || '' } }]
     case 'mcpToolCall':
     case 'dynamicToolCall': {

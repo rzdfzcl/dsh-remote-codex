@@ -47,6 +47,41 @@ test('native terminal keeps one row on replay and retains bounded output and exi
   assert.equal(root.content[0].text, 'x'.repeat(4000) + '\n[exit code: 1]')
 })
 
+test('edit links, diff metadata and shell patches use the same workspace path', () => {
+  for (const [remotePath, path] of [
+    ['C:\\WorkSpace\\dsh-remote-codex', 'C:\\WorkSpace\\dsh-remote-codex\\src\\index.js'],
+    ['C:\\WorkSpace\\dsh-remote-codex', '\\\\?\\c:\\workspace\\DSH-REMOTE-CODEX\\src\\index.js'],
+    ['/repo/', '/repo/src/index.js'],
+  ]) {
+    const records = []
+    const a = activityRecorder({ remotePath }, data => records.push(data))
+    const diff = '@@ -1 +1 @@\n-old\n+new\n'
+    const item = { id: 'file', type: 'fileChange', changes: [{ kind: 'update', path, diff }] }
+    a.itemEvent(item, false)
+    a.itemEvent(item, true)
+    a.finish('diff --git a/src/index.js b/src/index.js\n+++ b/src/index.js\n' + diff, 'completed')
+    const roots = project(records)
+    assert.equal(roots.length, 1)
+    assert.equal(roots[0].args.text('file_path'), 'src/index.js')
+    assert.equal(roots[0].meta.path, 'src/index.js')
+    assert.equal(roots[0].meta.diffs[0].path, 'src/index.js')
+  }
+})
+
+test('activity preserves mount identity and paths outside the remote project', () => {
+  for (const [target, path] of [
+    [{ remotePath: '/repo' }, '/repo-other/file'],
+    [{ remotePath: '/repo' }, '/repo/../file'],
+    [{ remotePath: '/repo' }, '/Repo/file'],
+    [{ remotePath: '/.dsh-map-id/workspace', mappingId: 'id' }, '/.dsh-map-id/workspace/file'],
+  ]) {
+    const records = []
+    const a = activityRecorder(target, data => records.push(data))
+    a.itemEvent({ id: '1', type: 'fileChange', changes: [{ kind: 'add', path, diff: 'new' }] }, true)
+    assert.equal(records[0].args.file_path, path)
+  }
+})
+
 test('file items and final shell patch produce distinct native diffs without duplicate paths', () => {
   const records = []
   const a = activityRecorder({}, data => records.push(data))

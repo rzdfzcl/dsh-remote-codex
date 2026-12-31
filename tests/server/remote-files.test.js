@@ -20,6 +20,11 @@ test('pending previews are discarded after rebinding, changing server or unloadi
   const ctx = { fiber: { entry: { options: { config: { servers: [server] } } } } }
   const cwd = join(serverWorkspaceDir(server), 'project')
   const service = { stat() {}, config: {} }
+  writeWorkspaceMeta(cwd, server, { path: 'C:\\WorkSpace\\dsh-remote-codex' })
+  const restore = installRemoteFiles(ctx, service, (_, request) => request.path)
+  const scope = { workspaceRoot: cwd, sessionId: 'windows' }
+  assert.equal(await service.stat(scope, 'C:/WorkSpace/dsh-remote-codex/index.js'), 'index.js')
+  restore()
   for (const change of ['directory', 'host', 'unload']) {
     server.host = 'example.org'
     writeWorkspaceMeta(cwd, server, { path: '/repo' })

@@ -10,6 +10,7 @@ import { writeWorkspaceMeta,serverWorkspaceDir } from '../../src/server/server-c
 import { sharedThreadStore } from '../../src/codex/codex-threads.js'
 import { RemoteCodexAdapter } from '../../src/codex/codex-bridge.js'
 import { sessionProjectDirectory } from '../../src/codex/codex-sessions.js'
+import { installRemoteFiles } from '../../src/server/remote-files.js'
 
 function setup(t) {
   // Git expands Windows 8.3 aliases in --show-toplevel.
@@ -40,6 +41,24 @@ function setup(t) {
   writeFileSync(join(repo, 'file'), 'dirty')
   return { target, git, run, start: (id, opts = {}) => enterTask(id, target, { run, ...opts }) }
 }
+
+test('preview reads the worktree belonging to the session that edited the file', async t => {
+  const { target, start } = setup(t)
+  chooseIsolation('edit', target, true)
+  const lease = await start('edit')
+  t.after(() => lease.release())
+  const server = { id: target.serverId, host: 'example.org', dirName: 'test' }
+  const ctx = { fiber: { entry: { options: { config: { servers: [server] } } } } }
+  const workspaceRoot = join(serverWorkspaceDir(server), 'project')
+  writeWorkspaceMeta(workspaceRoot, server, { path: target.remotePath })
+  const files = { read() {}, config: { maxLines: 10 } }
+  t.after(installRemoteFiles(ctx, files, (remote, req) => readFileSync(join(remote.remotePath, req.path), 'utf8')))
+  writeFileSync(join(lease.cwd, 'file'), 'edited')
+  const scope = { workspaceRoot, sessionId: 'edit' }
+  assert.equal(await files.read(scope, 'file'), 'edited')
+  assert.equal(await files.read(scope, join(lease.cwd, 'file')), 'edited')
+  assert.equal(await files.read({ workspaceRoot, sessionId: 'direct' }, 'file'), 'dirty')
+})
 
 test('separate branches preserve the source and resume the original dirty worktree', async t => {
   const { target, start, run, git } = setup(t)

@@ -8,7 +8,7 @@ import { createSshAuth, ensureHostKey, sshArguments, runSshCollect, posixQuote }
 import { resolveRemoteHome } from '../remote/remote-home.js'
 import { serveMappedFiles } from './mapped-sftp.js'
 import { mappingAccess } from './mapping-access.js'
-import { projectPathKey } from './project-path.js'
+import { projectPathKey, windowsDrivePath } from './project-path.js'
 
 const active=new Map()
 const pending=new Set()
@@ -54,7 +54,7 @@ function folderId(root){
 // mount before translating it, even when the host and remote use different OSes.
 export function mappedRevealPath(path, workspaceRoot) {
   if (typeof path !== 'string' || !/\.dsh-map-/i.test(path)) return path
-  const input = path.replaceAll('\\', '/')
+  const input = windowsDrivePath(path)
   const mappings = workspaceRoot ? [readMapping(workspaceRoot)] : listMappings()
   for (const mapping of mappings) {
     if (!mapping) continue

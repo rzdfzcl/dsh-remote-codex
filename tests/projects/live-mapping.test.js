@@ -474,6 +474,11 @@ for (const remotePath of ['/data', 'D:\\My Projects']) {
     const restore = installRemoteFiles({}, files)
     assert.equal(await files.stat(scope, path), file)
     assert.equal(await files.read(scope, path), 'example')
+    if (remotePath.startsWith('D:')) {
+      const extended = '\\\\?\\' + mapping.remotePath + '\\a b.txt'
+      assert.equal(await files.read(scope, extended), 'example')
+      assert.equal(await reveal(extended), file)
+    }
     assert.deepEqual(await files.readBytes(scope, 'image.png', { baseFile: path }), ['image.png', file])
     assert.equal((await files.changes(scope, path).next()).value, file)
     assert.equal(await files.stat({ workspaceRoot: dirname(root) }, path), path)
