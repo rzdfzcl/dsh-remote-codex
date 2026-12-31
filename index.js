@@ -65,7 +65,9 @@ export async function apply(ctx, config) {
 
   registerServerApi(ctx, config)
   registerTurnInbox(ctx)
-  registerSessionArchive(ctx)
+  ctx.inject(['workspaceRegistry'], inner => {
+    registerSessionArchive(inner)
+  })
   ctx.inject(['workspaceFiles'], inner => {
     inner.effect(() => installRemoteFiles(ctx, inner.workspaceFiles), 'remote-codex: workspace file preview')
   })

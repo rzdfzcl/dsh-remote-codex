@@ -1589,20 +1589,34 @@ export function mappedRemoteThread(sessionId) {
   return entry?.serverId && entry.threadId ? entry : undefined
 }
 
-// DSH emits this after committing each archive, including bulk operations.
-// Keep the mapping so a later refresh cannot import a duplicate session.
+// DSH publishes the entire archive set on workspace writes. Start from the
+// registry snapshot so plugin reloads never replay historical archives.
 export function registerSessionArchive(ctx, connect = openThreadConnection) {
-  return ctx.on('workspace/session-archived', async ({ sessionId }) => {
+  let archived = new Set(ctx.workspaceRegistry.archivedSessionIds)
+  return ctx.on('domain/changed', change => {
+    if (change.domain !== 'workspace' || change.table !== '' || change.operation !== 'put') return
+    const ids = change.value?.archivedSessionIds
+    if (!Array.isArray(ids)) return
+    const previous = archived
+    archived = new Set(ids)
+    const added = [...archived].filter(id => !previous.has(id))
+    return Promise.all(added.map(archive))
+  })
+
+  async function archive(sessionId) {
     try {
       const threads = sharedThreadStore()
       const entry = mappedRemoteThread(sessionId)
       // Managed tasks can have a thread before their first reply is synced.
       const threadId = entry?.threadId || threads.get(sessionId)
       if (!threadId) return
-      const sessionCwd = resolveSessionCwd(ctx, sessionId)
-        || (await sessionSnapshot(ctx, sessionId))?.header?.cwd
-      if (!sessionCwd) throw new Error('Session workspace unavailable.')
-      const target = await resolveRemoteTarget(ctx, { sessionCwd })
+      const archiveTarget = async () => {
+        const sessionCwd = resolveSessionCwd(ctx, sessionId)
+          || (await sessionSnapshot(ctx, sessionId))?.header?.cwd
+        if (!sessionCwd) throw new Error('Session workspace unavailable.')
+        return resolveRemoteTarget(ctx, { sessionCwd })
+      }
+      const target = await archiveTarget()
       const cwd = sessionProjectDirectory(sessionId, target, entry, threads.get(sessionId))
       if (!cwd) throw new Error('Remote project unavailable.')
       const connection = await connect(target, threadId)
@@ -1610,11 +1624,16 @@ export function registerSessionArchive(ctx, connect = openThreadConnection) {
         const { thread } = await connection.request('thread/read', { threadId, includeTurns: false })
         if (thread?.id !== threadId || !thread.cwd) throw new Error('Remote thread unavailable.')
         assertProjectDirectory(cwd, thread.cwd)
+        const latest = await archiveTarget()
         const current = mappedRemoteThread(sessionId)
-        if ((threads.get(sessionId) || current?.threadId) !== threadId ||
-            (current && (current.threadId !== threadId || current.serverId !== target.serverId))) {
+        if (latest?.serverId !== target.serverId || (entry && !current) ||
+            (threads.get(sessionId) || current?.threadId) !== threadId) {
           throw new Error('Remote session binding changed.')
         }
+        const currentCwd = sessionProjectDirectory(sessionId, latest, current, threadId)
+        if (!currentCwd) throw new Error('Remote project unavailable.')
+        assertProjectDirectory(cwd, currentCwd)
+        if (!archived.has(sessionId)) return
         await connection.request('thread/archive', { threadId })
         releaseGoalBridge(sessionId, threadId)
       } finally {
@@ -1623,7 +1642,7 @@ export function registerSessionArchive(ctx, connect = openThreadConnection) {
     } catch (error) {
       ctx.logger?.warn?.(`remote-codex: failed to archive remote thread for session ${sessionId}: ${error?.message || error}`)
     }
-  })
+  }
 }
 
 /**
