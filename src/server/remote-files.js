@@ -3,6 +3,27 @@ import { dirname, isAbsolute, relative, sep } from 'node:path'
 import { findServer, readCodexWorkspaceMeta, serverWorkspaceDir, workspaceRoot } from './server-config.js'
 import { resolveRemoteTarget } from '../remote/remote-context.js'
 import { runSshCollect } from '../remote/remote-ssh.js'
+import { mappedRevealPath } from '../projects/live-mapping.js'
+
+export function installMappedReveal(service) {
+  const controller = service.typertRemote?.service ?? service
+  const original = controller.openWorkspacePath
+  if (typeof original !== 'function') return () => {}
+  const descriptor = Object.getOwnPropertyDescriptor(controller, 'openWorkspacePath')
+  controller.openWorkspacePath = wrapped
+  async function wrapped(request, ...args) {
+    if (request?.action === 'reveal') {
+      const path = mappedRevealPath(request.path)
+      if (path !== request.path) request = { ...request, path }
+    }
+    return original.call(this, request, ...args)
+  }
+  return () => {
+    if (controller.openWorkspacePath !== wrapped) return
+    if (descriptor) Object.defineProperty(controller, 'openWorkspacePath', descriptor)
+    else delete controller.openWorkspacePath
+  }
+}
 
 const reader = readFileSync(new URL('../remote/read-workspace.cjs', import.meta.url), 'utf8')
 

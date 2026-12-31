@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { mkdtempSync,rmSync,mkdirSync,realpathSync,lstatSync,readFileSync,writeFileSync,readdirSync,symlinkSync,linkSync } from 'node:fs'
 import { serveMappedFiles } from '../../src/projects/mapped-sftp.js'
 import { readMapping,removeMapping,connectMapping,mappingOnline,stopMappings,mappingCommands,registerMapping } from '../../src/projects/live-mapping.js'
@@ -14,6 +14,7 @@ import { addWorkspace } from '../../src/projects/local-projects.js'
 import { describeServers } from '../../src/server/server-config.js'
 import { resolveRemoteTarget } from '../../src/remote/remote-context.js'
 import { registerServerApi } from '../../src/server/server-api.js'
+import { installMappedReveal } from '../../src/server/remote-files.js'
 
 let SFTP
 let ssh2Version=''
@@ -439,6 +440,46 @@ test('registration rejects empty or unknown mapping permissions without mounting
   assert.equal(readMapping(root),undefined)
   assert.deepEqual(readdirSync(root),[])
 })
+
+for (const remotePath of ['/data', 'D:\\My Projects']) {
+  test('desktop reveal translates only registered mount paths under ' + remotePath, async t => {
+    const { root, server } = fixture(t)
+    server.remotePath = remotePath
+    await registerMapping(server, server, root, async () => ({}), async () => ({
+      done: new Promise(() => {}), probe: async () => true,
+    }))
+    const mapping = readMapping(root)
+    const file = join(root, 'a b.txt')
+    writeFileSync(file, 'example')
+    const signal = new AbortController().signal
+    const controller = {
+      openWorkspacePath(request, received) {
+        assert.equal(this, controller)
+        assert.equal(received, signal)
+        return request.path
+      },
+    }
+    const original = controller.openWorkspacePath
+    const dispose = installMappedReveal({ typertRemote: { service: controller } })
+    const reveal = path => controller.openWorkspacePath({ path, action: 'reveal' }, signal)
+    const mount = mapping.remotePath.replaceAll('\\', '/')
+    const path = mount + '/a b.txt'
+    assert.equal(await reveal(path), file)
+    const upper = mount.toUpperCase() + '/a b.txt'
+    assert.equal(await reveal(upper), remotePath.startsWith('/') ? upper : file)
+    const outside = join(root, 'outside')
+    symlinkSync(dirname(root), outside, 'junction')
+    await assert.rejects(reveal(mount + '/outside'), /Outside mapped workspace/)
+    assert.equal(await reveal(file), file)
+    assert.equal(await reveal(mount + '-other'), mount + '-other')
+    assert.equal(await controller.openWorkspacePath({ path }, signal), path)
+    await assert.rejects(reveal(mount + '/../outside'), /Invalid mapped/)
+    removeMapping(root, mapping.id)
+    assert.equal(await reveal(path), path)
+    dispose()
+    assert.equal(controller.openWorkspacePath, original)
+  })
+}
 
 test('the mapping transport receives the registered access level',async t=>{
   const { root, server } = fixture(t)

@@ -18,7 +18,7 @@ import {
   restoreGlobalDefault,
 } from './src/server/dsh-sync.js'
 import { registerServerApi } from './src/server/server-api.js'
-import { installRemoteFiles } from './src/server/remote-files.js'
+import { installMappedReveal, installRemoteFiles } from './src/server/remote-files.js'
 import { stopMappings } from './src/projects/live-mapping.js'
 import { installConfiguredHostedDsh } from './src/hosted/dsh/hosted-dsh-configured.js'
 import { closeTurnConnections, registerTurnInbox } from './src/codex/codex-turns.js'
@@ -65,6 +65,9 @@ export async function apply(ctx, config) {
 
   registerServerApi(ctx, config)
   registerTurnInbox(ctx)
+  ctx.inject(['sessionController'], inner => {
+    inner.effect(() => installMappedReveal(inner.sessionController), 'remote-codex: reveal mapped files')
+  })
   ctx.inject(['workspaceRegistry'], inner => {
     registerSessionArchive(inner)
   })

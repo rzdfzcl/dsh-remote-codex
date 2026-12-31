@@ -50,6 +50,31 @@ function folderId(root){
   return String(s.dev)+':'+s.ino
 }
 
+// The desktop request carries only a path. Match the complete, unique SSHFS
+// mount before translating it, even when the host and remote use different OSes.
+export function mappedRevealPath(path) {
+  if (typeof path !== 'string' || !/\.dsh-map-/i.test(path)) return path
+  const input = path.replaceAll('\\', '/')
+  for (const mapping of listMappings()) {
+    if (typeof mapping.remotePath !== 'string' || !mapping.remotePath) continue
+    const mount = mapping.remotePath.replaceAll('\\', '/')
+    const windows = /^[a-z]:\//i.test(mount)
+    const prefix = input.slice(0, mount.length)
+    if (windows ? prefix.toLowerCase() !== mount.toLowerCase() : prefix !== mount) continue
+    if (input.length !== mount.length && input[mount.length] !== '/') continue
+    const parts = input.slice(mount.length).split('/').filter(Boolean)
+    if (parts.some(part => part === '..' || part.includes(':')) || folderId(mapping.root) !== mapping.identity) {
+      throw new Error('Invalid mapped file location')
+    }
+    const local = join(mapping.root, ...parts)
+    const actual = key(realpathSync(local))
+    const root = key(mapping.root)
+    if (actual !== root && !actual.startsWith(root + '/')) throw new Error('Outside mapped workspace')
+    return local
+  }
+  return path
+}
+
 export function mappingCommands(m,windows){
   const path=windows?win32:posix
   const mount=path.dirname(m.remotePath)
