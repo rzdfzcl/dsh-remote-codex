@@ -4,6 +4,7 @@
 // bridge removes when the turn ends.
 
 import { Buffer } from 'node:buffer'
+import { windowsLineReader } from '../remote/windows-stdin.js'
 import { runSshCollect, posixQuote } from '../remote/remote-ssh.js'
 
 const IMAGE_EXTENSIONS = {
@@ -19,13 +20,12 @@ function powershell(script) {
 }
 
 const WINDOWS_UPLOAD_SCRIPT = [
-  "$ErrorActionPreference = 'Stop'",
   "$dir = Join-Path ([IO.Path]::GetTempPath()) ('dsh-codex-images-' + [Guid]::NewGuid().ToString('N'))",
   'New-Item -ItemType Directory -Path $dir | Out-Null',
   'try {',
-  '  while (($header = [Console]::In.ReadLine()) -ne "END") {',
+  '  while (($header = Read-DshLine) -ne "END") {',
   "    if ($header -notmatch '^(image-[0-9]+[.](?:png|jpg|webp|gif))[|]([0-9]+)$') { throw 'invalid image header' }",
-  '    $line = [Console]::In.ReadLine()',
+  '    $line = Read-DshLine',
   "    if ($null -eq $line -or $line.Length -ne [int]$Matches[2]) { throw 'incomplete image' }",
   '    [IO.File]::WriteAllBytes((Join-Path $dir $Matches[1]), [Convert]::FromBase64String($line))',
   '  }',
@@ -75,13 +75,14 @@ export async function uploadRemoteImages(target, images, options = {}) {
       return `${names[index]}|${data.length}\n${data}\n`
     })
     .join('') + 'END\n'
+  const timeoutMs = options.timeoutMs || target.timeoutMs || 120000
   const script = target.isWindows
-    ? powershell(WINDOWS_UPLOAD_SCRIPT)
+    ? powershell(windowsLineReader(timeoutMs) + '\n' + WINDOWS_UPLOAD_SCRIPT)
     : `sh -lc ${posixQuote(POSIX_UPLOAD_SCRIPT)}`
   const run = options.run || runSshCollect
   const result = await run(target, script, {
     input: payload,
-    timeoutMs: options.timeoutMs || target.timeoutMs || 120000,
+    timeoutMs,
     maxOutputChars: 4000,
     signal: options.signal,
   }).catch(error => {

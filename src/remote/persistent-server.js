@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { windowsLineReader } from './windows-stdin.js'
 import { posixQuote, runSshCollect } from './remote-ssh.js'
 
 export const FIRST_PORT = 17890
@@ -6,9 +7,10 @@ const LAST_PORT = FIRST_PORT + 15
 const psQuote = value => "'" + value.replaceAll("'", "''") + "'"
 
 function powerShellPayload(script) {
-  const loader = '& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))))'
+  const loader = windowsLineReader(15000) + '\n' +
+    '& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String((Read-DshLine)))))'
   return {
-    input: Buffer.from(script, 'utf16le').toString('base64'),
+    input: Buffer.from(script, 'utf16le').toString('base64') + '\n',
     shell: 'powershell -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(loader, 'utf16le').toString('base64'),
   }
 }
