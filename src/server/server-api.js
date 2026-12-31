@@ -425,7 +425,7 @@ async function handleApi(ctx, state, url, method, bodyText) {
           return jsonResponse(400, { ok: false, error: 'sessionId, approvalId and decision are required' })
         }
         verifySessionProject(ctx, sessionId)
-        decideRemoteApproval(sessionId, approvalId, decision, body.answers)
+        await decideRemoteApproval(sessionId, approvalId, decision, body.answers)
         return jsonResponse(200, { ok: true })
       }
       return jsonResponse(405, { ok: false, error: 'method not allowed' })

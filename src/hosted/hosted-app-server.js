@@ -1,7 +1,7 @@
 // App-server transport for the remote host's own service. Connects only to an
 // already-running loopback endpoint, never launches another Codex session as
 // fallback, and never manually changes credentials or permission presets.
-import { win32, posix } from 'node:path'
+import { checkThread, findTaskTurn, verifyOpenedThread } from '../managed/thread-history.mjs'
 import { createHash } from 'node:crypto'
 import { openHostedAppServerConnection } from '../remote/remote-projects.js'
 
@@ -43,7 +43,7 @@ const knownStatus = status => ({
 
 export function createHostedAppServerTransport({
   port = 17890, loadRequest, onServerRequest, onNotification, onDisconnect, prepareEnvironment, onTurnSnapshot,
-  connect = openHostedAppServerConnection, now = Date.now,
+  connect = openHostedAppServerConnection, now = Date.now, verifyPreparedEnvironment,
 } = {}) {
   if (typeof loadRequest !== 'function' || typeof onServerRequest !== 'function') {
     throw new Error('Trusted request loader and approval handler are required')
@@ -86,23 +86,18 @@ export function createHostedAppServerTransport({
     if (!thread?.id || (expected && thread.id !== expected)) throw new Error('Remote thread mismatch')
     return thread
   }
-  function verifyWorkspace(thread, task) {
-    if (!thread.cwd) return
-    const windows = /^[A-Za-z]:[\\/]/.test(task.workspace) || task.workspace.startsWith('\\\\')
-    const canonical = p => windows ? win32.normalize(p).toLowerCase() : posix.normalize(p)
-    if (canonical(thread.cwd) !== canonical(task.workspace)) throw new Error('Remote thread workspace mismatch')
-  }
-  async function readThread(conn, task) {
+  async function readThread(conn, task, lookup = false) {
     const result = await conn.request('thread/read', { threadId: task.threadId, includeTurns: true })
+    if (conn !== connection) throw new Error('App-server connection changed')
     const thread = exactThread(result?.thread, task.threadId)
-    verifyWorkspace(thread, task)
-    return thread
+    if (lookup && !thread.cwd) return null
+    return checkThread(thread, task.threadId, task.workspace)
   }
   async function subscribe(conn, task) {
     if (subscriptions.has(task.threadId)) return
     await readThread(conn, task)
     const result = await conn.request('thread/resume', { threadId: task.threadId })
-    verifyWorkspace(exactThread(result?.thread, task.threadId), task)
+    await verifyOpenedThread(conn.request, result?.thread, task.threadId, task.workspace)
     if (conn !== connection) throw new Error('App-server connection changed')
     subscriptions.add(task.threadId)
   }
@@ -112,9 +107,17 @@ export function createHostedAppServerTransport({
       const request = validInput(await loadRequest(task.requestId, task), task)
       if (task.environmentVersion) {
         if (typeof prepareEnvironment !== 'function') throw new Error('Configured task environment not available')
-        checkpoint('environment')
-        const initialized = await prepareEnvironment(task)
-        if (initialized?.cacheKey !== task.environmentVersion) throw new Error('Task environment snapshot mismatch')
+        if (task.environmentPrepared) {
+          // Recheck the pinned configuration without re-running side effects.
+          if (verifyPreparedEnvironment && !await verifyPreparedEnvironment(task)) {
+            throw new Error('Task environment snapshot mismatch')
+          }
+        } else {
+          checkpoint('environment')
+          const initialized = await prepareEnvironment(task)
+          if (initialized?.cacheKey !== task.environmentVersion) throw new Error('Task environment snapshot mismatch')
+          checkpoint('environmentPrepared')
+        }
       }
       let conn
       try { conn = await getConnection() }
@@ -129,20 +132,21 @@ export function createHostedAppServerTransport({
       const result = task.threadId
         ? await conn.request('thread/resume', { threadId: task.threadId })
         : await conn.request('thread/start', { cwd: task.workspace, model: request.model })
-      const thread = exactThread(result?.thread, task.threadId)
-      verifyWorkspace(thread, task)
+      const opened = exactThread(result?.thread, task.threadId)
+      const thread = await verifyOpenedThread(conn.request, opened, opened.id, task.workspace)
       if (thread.status?.type === 'active' || thread.turns?.at(-1)?.status === 'inProgress') {
         throw new Error('Remote thread is already active')
       }
       if (conn !== connection) throw new Error('App-server connection changed')
       subscriptions.add(thread.id)
-      prepared.set(task.id, { request, threadId: thread.id, conn })
+      prepared.set(task.id, { request, threadId: thread.id, conn, requestId: task.requestId, workspace: task.workspace })
       return { threadId: thread.id }
     },
     async startTurn(task) {
       const entry = prepared.get(task.id)
       prepared.delete(task.id)
-      if (!entry || entry.threadId !== task.threadId || entry.conn !== connection) {
+      if (!entry || entry.threadId !== task.threadId || entry.conn !== connection ||
+          entry.requestId !== task.requestId || entry.workspace !== task.workspace) {
         throw new Error('Prepared request is no longer connected')
       }
       const { turn } = await entry.conn.request('turn/start', {
@@ -155,24 +159,21 @@ export function createHostedAppServerTransport({
     async findSubmittedTurn(task) {
       if (!task.threadId || task.turnId || !task.requestId) return null
       const conn=await getConnection()
-      const thread=await readThread(conn,task)
+      const thread=await readThread(conn,task,true)
       // Do not adopt a turn just because it is latest/active or has similar
       // prompt text. Old servers may not echo clientId; keep those uncertain.
-      if (typeof thread.cwd!=='string'||!thread.cwd) return null
-      const marker=hostedClientMessageId(task)
-      const matches=(thread.turns||[]).flatMap(turn=>(turn.items||[]).filter(item=>
-        item.type==='userMessage'&&item.clientId===marker).map(()=>turn))
-      if(matches.length!==1||typeof matches[0].id!=='string'||!matches[0].id||
-        conn!==connection) return null
-      return {threadId:thread.id,turnId:matches[0].id}
+      if (!thread) return null
+      const { turn } = await findTaskTurn(conn.request, thread, { marker: hostedClientMessageId(task) })
+      if (!turn || conn !== connection) return null
+      return { threadId: thread.id, turnId: turn.id }
     },
     async readTurn(task) {
       if (!task.threadId || !task.turnId) throw new Error('Missing remote turn identity')
       const conn = await getConnection()
       await subscribe(conn, task)
       const thread = await readThread(conn, task)
+      const { turn } = await findTaskTurn(conn.request, thread, { turnId: task.turnId })
       if (conn!==connection) throw new Error('App-server connection changed')
-      const turn = thread.turns?.find(entry => entry.id === task.turnId)
       // During startup a history read can report interrupted before the
       // first model request. Do not release the slot on one unsolicited
       // observation. Recheck the exact turn through the normal poll loop.
@@ -192,6 +193,7 @@ export function createHostedAppServerTransport({
       if (!task.threadId || !task.turnId) throw new Error('Missing remote turn identity')
       const conn = await getConnection()
       await subscribe(conn, task)
+      await readThread(conn, task)
       // The caller has durably recorded the interrupt intent. No retries.
       await conn.request('turn/interrupt', { threadId: task.threadId, turnId: task.turnId })
     },

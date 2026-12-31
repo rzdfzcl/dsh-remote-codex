@@ -89,6 +89,41 @@ test('configured runner plans a pinned environment before queueing and runs setu
   assert.deepEqual(calls.slice(0,4),['setup:allow','test:deny','thread','turn'])
 })
 
+test('reconnecting a prepared task rechecks its lockfiles without running setup twice', async t => {
+  const f = setup(t)
+  f.config.intervalMs = 100
+  f.config.projects[0].environment = {
+    image: 'registry.example.invalid/node@sha256:' + 'a'.repeat(64),
+    config: {
+      schemaVersion: 1, version: '1', runtime: { name: 'node', version: '24.24.0' },
+      setup: [['npm', 'ci']], lockfiles: ['file'],
+    },
+  }
+  let cwd, setups = 0, connections = 0
+  const daemon = await f.start({
+    runnerFactory: async () => ({
+      networkIsolation: true, workspaceIsolation: true,
+      async probeRuntime() { return { platform: 'linux', arch: 'amd64', version: '24.24.0' } },
+      async run(command) { setups++; cwd = command.cwd; return { exitCode: 0 } },
+    }),
+    async connect() {
+      connections++
+      writeFileSync(join(cwd, 'file'), 'changed while disconnected')
+      throw new Error('offline')
+    },
+  })
+  const client = createHostedTaskClient({ port: daemon.port, token: f.secrets.DSH_TEST_TOKEN })
+  let task = await client.enqueue('repo', 'retry', { input: [{ type: 'text', text: 'work' }] })
+  for (let i = 0; i < 50 && task.status !== 'failed'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    task = await client.read('repo', task.id)
+  }
+  assert.equal(task.status, 'failed')
+  assert.equal(task.turnId, null)
+  assert.equal(setups, 1)
+  assert.equal(connections, 1)
+})
+
 test('project settings expose only permitted capabilities and bounded safe config metadata',async t=>{
   const f=setup(t)
   f.config.projects[0].environment={image:'registry.example.invalid/node@sha256:'+'a'.repeat(64),

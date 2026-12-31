@@ -4,7 +4,7 @@
 // it is the client the app-server talks to while a Goal turn waits on a human
 // decision.
 
-import { hydrateThread, openThreadConnection, REQUEST_CLEARED } from '../remote/remote-projects.js'
+import { assertGoalMount, hydrateThread, openThreadConnection, REQUEST_CLEARED, verifyGoalThread } from '../remote/remote-projects.js'
 
 const RETRY_DELAY_MS = 5000
 const bridges = new Map()
@@ -196,7 +196,8 @@ export function attachTurnApprovals(sessionId, threadId, request, ctx) {
     notify: message => resolveRequest(bridge, 1, message),
     close() {
       disposeBridge(bridge, sessionId)
-      if (previous && !previous.existingOnly && previous.threadId === threadId && !bridge.unloading) {
+      if (previous && !previous.existingOnly && previous.threadId === threadId && !bridge.unloading &&
+          !previous.target.mountSignal?.aborted) {
         ensureApprovalBridge(sessionId, previous.target, previous.threadId, false, previous.connect, previous.onThread)
       }
     },
@@ -250,13 +251,28 @@ function startBridgeConnection(bridge, activate) {
         return
       }
       bridge.connection = connection
-      const goal = activate ? await activate(connection.request) : undefined
+      const request = (method, params) => {
+        assertGoalMount(bridge.target)
+        if (bridge.disposed || generation !== bridge.generation || bridge.connection !== connection) {
+          throw approvalError('APPROVAL_BRIDGE_CLOSED', 'Goal connection closed.')
+        }
+        return connection.request(method, params)
+      }
+      const goal = activate ? await activate(request) : undefined
       if (activate && (bridge.disposed || generation !== bridge.generation || bridge.connection !== connection)) {
         throw approvalError('APPROVAL_BRIDGE_CLOSED', 'Connection lost after Goal update. Refresh its status.')
       }
-      const resumed = await connection.request('thread/resume', { threadId: bridge.threadId })
+      // The binding can change during goal/set or between reconnects.
+      if (bridge.target.remotePath || bridge.target.mountSignal) {
+        try {
+          await verifyGoalThread(bridge.target, bridge.threadId, request)
+        } catch (error) {
+          if (!activate) throw error
+          throw approvalError('APPROVAL_BRIDGE_CLOSED', 'Goal updated but resume could not be verified. Refresh its status. ' + error.message)
+        }
+      }
+      const resumed = await request('thread/resume', { threadId: bridge.threadId })
       if (bridge.disposed || bridge.generation !== generation || bridge.connection !== connection) {
-        await connection.close()
         if (activate) throw approvalError('APPROVAL_BRIDGE_CLOSED', 'Connection lost during resume. Refresh its status.')
         return
       }
@@ -281,7 +297,7 @@ function startBridgeConnection(bridge, activate) {
         disposeBridge(bridge, bridge.sessionId)
         throw error
       }
-      if (connection) {
+      if (connection && bridge.connection === connection) {
         try { await connection.close() } catch {}
       }
       if (bridge.disposed || bridge.generation !== generation) return
@@ -484,6 +500,8 @@ async function handleServerRequest(bridge, generation, message) {
 function disposeBridge(bridge, key) {
   if (!bridge || bridge.disposed) return
   bridge.disposed = true
+  const mount = bridge.target?.mountSignal
+  if (mount) mount.removeEventListener('abort', bridge.onRevoke)
   clearTimeout(bridge.idleTimer)
   if (bridge.retryTimer) {
     clearTimeout(bridge.retryTimer)
@@ -495,7 +513,7 @@ function disposeBridge(bridge, key) {
   bridge.connected = false
   bridge.connecting = false
   if (connection) {
-    if (bridge.ownsSubscription && typeof connection.request === 'function') {
+    if (!mount?.aborted && bridge.ownsSubscription && typeof connection.request === 'function') {
       // Release this client's subscription before closing so the app-server can
       // unload the thread and hand its writer back to another Codex client.
       void Promise.resolve()
@@ -521,6 +539,7 @@ export function ensureApprovalBridge(sessionId, target, threadId, existingOnly =
   const key = typeof sessionId === 'string' ? sessionId : ''
   const id = typeof threadId === 'string' ? threadId.trim() : ''
   if (!key || !id || !target) return
+  assertGoalMount(target)
   const existing = bridges.get(key)
   if (activate && (existing?.live || existing?.pending.size || existing?.connecting)) {
     throw approvalError('APPROVAL_BRIDGE_BUSY', 'Finish the current turn or approval before continuing the Goal.')
@@ -544,6 +563,10 @@ export function ensureApprovalBridge(sessionId, target, threadId, existingOnly =
     retryTimer: null,
   }
   bridges.set(key, bridge)
+  if (target.mountSignal) {
+    bridge.onRevoke = () => disposeBridge(bridge, key)
+    target.mountSignal.addEventListener('abort', bridge.onRevoke, { once: true })
+  }
   touchApprovalBridge(key, id, existingOnly)
   return startBridgeConnection(bridge, activate)
 }
@@ -602,13 +625,23 @@ export function approvalBridgeStatus(sessionId) {
  * Resolve one pending approval with a decision id from its advertised
  * decisions. The result shape matches the app-server's request:
  * command/file-change use {decision}, permissions use {permissions, scope}.
- * @returns {boolean} true when the approval was found and resolved
+ * @returns {boolean|Promise<boolean>} Bound Goal requests recheck the directory asynchronously.
  */
 export function decideApprovalRequest(sessionId, approvalId, decisionId, answers) {
   const bridge = bridges.get(sessionId)
   if (!bridge) throw approvalError('APPROVAL_NOT_FOUND', 'No approval bridge is active for this session.')
   const record = bridge.pending.get(approvalId)
   if (!record || record.native) throw approvalError('APPROVAL_NOT_FOUND', 'The approval request is no longer pending.')
+  if (bridge.target?.remotePath || bridge.target?.mountSignal) {
+    const connection = bridge.connection
+    if (!connection) throw approvalError('APPROVAL_BRIDGE_CLOSED', 'Goal connection closed.')
+    return verifyGoalThread(bridge.target, bridge.threadId, connection.request).then(() => {
+      if (bridge.connection !== connection || bridge.pending.get(approvalId) !== record) {
+        throw approvalError('APPROVAL_NOT_FOUND', 'The approval request is no longer pending.')
+      }
+      return settleApproval(bridge, record, decisionId, answers)
+    })
+  }
   return settleApproval(bridge, record, decisionId, answers)
 }
 

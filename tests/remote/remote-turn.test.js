@@ -55,6 +55,15 @@ test('status is read only', async () => {
   assert.equal(calls.length, 1)
 })
 
+test('a missing cwd still permits status but never a bound steer or interrupt', async () => {
+  const { calls, run } = fixture()
+  assert.equal((await run({ action: 'status', cwd: '/repo' })).turnId, 't1')
+  for (const action of ['steer', 'interrupt']) {
+    await assert.rejects(run({ action, cwd: '/repo', turnId: 't1', text: 'more' }), /workspace mismatch/)
+  }
+  assert.deepEqual(calls.map(([method]) => method), ['thread/read', 'thread/read', 'thread/read'])
+})
+
 test('composer steers once when active and leaves idle threads to exec', async () => {
   for (const status of ['active', 'idle']) {
     const { calls, request } = fixture(status)

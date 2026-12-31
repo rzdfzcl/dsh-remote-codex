@@ -9,8 +9,8 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-hosted-'))
   const path = join(root, 'tasks.sqlite')
   const stores = new Set()
-  const open = () => {
-    const store = openHostedTaskStore(path)
+  const open = options => {
+    const store = openHostedTaskStore(path, options)
     stores.add(store)
     return store
   }
@@ -19,6 +19,58 @@ function fixture(t) {
   const meta = (serverId = 'server-a') => ({ serverId, projectId: 'repo', workspace: '/srv/repo', branch: 'dsh/task-a', baseSha: 'a'.repeat(40), environmentVersion: '1' })
   return { path, meta, open, close }
 }
+
+test('delivery previews cannot cross rounds even with identical changes and destination', t => {
+  const { open, meta } = fixture(t)
+  const options = { eventKey: Buffer.alloc(32, 1) }
+  const store = open(options), other = open(options)
+  const { id } = store.enqueue('first', meta())
+  function complete(turn) {
+    const { lease } = store.claimNext('server-a', 1)
+    store.submissionIntent(id, 'thread', lease)
+    store.acknowledge(id, 'thread', turn)
+    return store.finishTurn(id, 'thread', turn, 'completed')
+  }
+  const args = ['a'.repeat(64), 'owner', ['file'], { repository: 'org/repo', baseBranch: 'main' }, 'message']
+  const first = complete('turn-1')
+  const token = store.createDeliveryPreview(id, ...args, first)
+  other.appendRound(id, 'second')
+  const second = complete('turn-2')
+  assert.throws(() => store.consumeDeliveryPreview(id, token, ...args, second), /preview expired or changed/)
+  assert.throws(() => store.createDeliveryPreview(id, ...args, first), /preview expired or changed/)
+  const current = store.createDeliveryPreview(id, ...args, second)
+  assert.throws(() => other.consumeDeliveryPreview(id, current, ...args, first), /preview expired or changed/)
+  other.consumeDeliveryPreview(id, current, ...args, second)
+  assert.throws(() => store.consumeDeliveryPreview(id, current, ...args, second), /preview expired or changed/)
+  other.endDelivery(id, args[0])
+})
+
+test('recovery, turn and project queries stay scoped with historical and ambiguous turns', t => {
+  const { open, meta } = fixture(t)
+  const store = open()
+  const first = store.enqueue('first', meta())
+  const other = store.enqueue('other', meta('server-b'))
+  const second = store.enqueue('second', { ...meta(), projectId: 'second-project' })
+  function start(task) {
+    const { lease } = store.claimNext(task.serverId, 1)
+    store.submissionIntent(task.id, 'thread', lease)
+    store.acknowledge(task.id, 'thread', 'turn')
+  }
+  start(first)
+  start(other)
+  assert.deepEqual(store.listActiveTasks('server-a').map(t => t.id), [first.id])
+  assert.deepEqual(store.listActiveTasks('server-a', 'different'), [])
+  store.finishTurn(first.id, 'thread', 'turn', 'completed')
+  assert.deepEqual(store.listActiveTasks('server-a'), [])
+  assert.equal(store.findTurnTask('server-a', 'thread', 'turn').id, first.id)
+  start(second)
+  assert.equal(store.findTurnTask('server-a', 'thread', 'turn'), null)
+  assert.equal(store.findTurnTask('server-b', 'thread', 'turn').id, other.id)
+  assert.deepEqual(store.listActiveTasks('server-a', 'thread').map(t => t.id), [second.id])
+  assert.deepEqual(store.listTasks('server-a', 'repo').map(t => t.id), [first.id])
+  assert.deepEqual(store.listTasks('server-a', 'second-project').map(t => t.id), [second.id])
+  assert.deepEqual(store.listTasks('server-a').map(t => t.id), [first.id, second.id])
+})
 
 test('idempotent requests survive restart and conflicting metadata is rejected', t => {
   const { path, meta, open, close } = fixture(t)

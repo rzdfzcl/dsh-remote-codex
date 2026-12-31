@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { hydrateThread, openCodexAppServerConnection, withCurrentServer, openThreadConnection, readTerminalTurn, operateLiveTurn } from '../remote/remote-projects.js'
-import { assertProjectDirectory } from '../projects/project-path.js'
+import { openCodexAppServerConnection, withCurrentServer, openThreadConnection, readTerminalTurn, operateLiveTurn } from '../remote/remote-projects.js'
+import { checkThread, findTaskTurn, verifyOpenedThread } from '../managed/thread-history.mjs'
 import { attachTurnApprovals } from './codex-approvals.js'
 
 const servers = new Map()
@@ -122,6 +122,14 @@ export async function* runAppTurn({
   signal?.throwIfAborted()
   if (active.has(sessionId)) throw new Error('Remote session is already busy.')
   const epoch = generation
+  if (target.mappingId && !target.remotePath) throw new Error('Cannot verify mapped workspace directory.')
+  async function verifyBeforeResume(request) {
+    // resume may apply the supplied cwd, hiding an earlier workspace change.
+    const result = await request('thread/read', { threadId, includeTurns: false })
+    checkThread(result?.thread, threadId, target.remotePath)
+    signal?.throwIfAborted()
+    if (epoch !== generation || server.closed) throw new Error('Remote Codex connection closed.')
+  }
   const agent = ctx?.get?.('agents')?.get(sessionId)
   const inbox = agent?.inbox
   // Do not consume backlog from an earlier turn. Busy Enter defaults to
@@ -248,6 +256,7 @@ export async function* runAppTurn({
       cwd: target.remotePath || undefined, model: model || undefined,
       sandbox: permissions.sandbox, ...approvalSettings,
     }
+    if (threadId && target.remotePath) await verifyBeforeResume(connection.request)
     let thread
     try {
       const result = await connection.request(threadId ? 'thread/resume' : 'thread/start',
@@ -259,8 +268,7 @@ export async function* runAppTurn({
     }
     if (!thread?.id || (threadId && thread.id !== threadId)) throw new Error('Unexpected remote thread.')
     try {
-      if (target.mappingId && !thread.cwd) throw new Error('Cannot verify mapped workspace directory.')
-      assertProjectDirectory(target.remotePath, thread.cwd)
+      if (target.remotePath) thread = await verifyOpenedThread(connection.request, thread, thread.id, target.remotePath)
       // Interrupt acknowledgement can precede the thread becoming idle.
       const previous = snapshots.get(sessionId)
       if (!resumeTurnId && previous?.status === 'interrupted' && previous.threadId === thread.id) {
@@ -270,6 +278,7 @@ export async function* runAppTurn({
           await delay(wait, undefined, { signal })
           const result = await connection.request('thread/read', { threadId: thread.id, includeTurns: true })
           if (result.thread?.id !== thread.id) throw new Error('Unexpected remote thread.')
+          if (target.remotePath) checkThread(result.thread, thread.id, target.remotePath)
           thread = result.thread
         }
       }
@@ -423,12 +432,16 @@ export async function* runAppTurn({
         if (epoch !== generation) throw new Error('Remote Codex plugin stopped.')
         if (stopped) continue
         if (!current) {
+          if (target.remotePath) await verifyBeforeResume(next.request)
+          if (stopped) continue
           bind(next.request)
           // Resume only the original live subscription. Never replay the prompt.
           const result = await next.request('thread/resume', { threadId })
-          const resumed = await hydrateThread(next.request, threadId, result)
-          assertProjectDirectory(target.remotePath, resumed.cwd)
-          current = resumed.turns?.find(t => t.id === route.id)
+          if (result?.thread?.id !== threadId) throw new Error('Unexpected remote thread.')
+          const resumed = target.remotePath
+            ? await verifyOpenedThread(next.request, result.thread, threadId, target.remotePath)
+            : result.thread
+          current = (await findTaskTurn(next.request, resumed, { turnId: route.id })).turn
         }
         if (!current) throw new Error('Remote turn unavailable after reconnect. Refresh sessions.')
         const replay = (current.items || []).filter(item => !completedItems.has(item.id))

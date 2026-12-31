@@ -3,7 +3,8 @@
 // The plugin turns each of them into one DSH workspace.
 
 import { spawn } from 'node:child_process'
-import { projectPathKey, assertProjectDirectory } from '../projects/project-path.js'
+import { projectPathKey } from '../projects/project-path.js'
+import { checkThread, findTaskTurn } from '../managed/thread-history.mjs'
 import net from 'node:net'
 import {
   FIRST_PORT as PERSISTENT_APP_SERVER_PORT, createRetirementMonitor, inspectServers, verifyServerVersion,
@@ -206,44 +207,49 @@ async function withCodexAppServer(target, work, options = {}) {
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : APP_SERVER_TIMEOUT_MS
   await ensureHostKey(target)
   const auth = await createSshAuth(target)
-  const child = spawn(target.sshBinary || 'ssh', sshArguments(target, appServerCommand(target, command)), {
-    windowsHide: true,
-    env: auth.env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  })
+  let child
+  try {
+    child = spawn(target.sshBinary || 'ssh', sshArguments(target, appServerCommand(target, command)), {
+      windowsHide: true,
+      env: auth.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+  } catch (error) {
+    await auth.cleanup()
+    throw error
+  }
 
   let buffer = ''
   let stderr = ''
   let nextId = 0
-  let disposed = false
-  let timer
+  const lifetime = new AbortController()
+  const { signal } = lifetime
   const pending = new Map()
 
-  const rejectPending = (error) => {
+  // A transport failure ends the whole batch, including requests made by
+  // per-thread error handlers after the original deadline has fired.
+  const terminate = (error) => {
+    if (signal.aborted) return
+    lifetime.abort(error)
     for (const waiter of pending.values()) waiter.reject(error)
     pending.clear()
-  }
-  const cleanup = async () => {
-    if (disposed) return
-    disposed = true
-    if (timer) clearTimeout(timer)
-    rejectPending(new Error('Codex app server query ended.'))
     try { child.stdin.end() } catch {}
     try { child.kill() } catch {}
-    await auth.cleanup()
   }
   const request = (method, params) => new Promise((resolve, reject) => {
+    signal.throwIfAborted()
     const id = ++nextId
     pending.set(id, { resolve, reject })
     try {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
     } catch (error) {
-      pending.delete(id)
-      reject(error)
+      terminate(error)
     }
   })
 
-  child.stdin.on('error', () => {})
+  child.stdin.on('error', terminate)
+  child.stdout.on('error', terminate)
+  child.stderr.on('error', terminate)
   child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString('utf8')).slice(-4000) })
   child.stdout.setEncoding('utf8').on('data', (chunk) => {
     buffer += chunk
@@ -265,15 +271,12 @@ async function withCodexAppServer(target, work, options = {}) {
       }
     }
   })
-  child.on('error', (error) => {
-    rejectPending(error)
-    void cleanup()
-  })
+  child.on('error', terminate)
   child.on('close', () => {
-    rejectPending(new Error(stderr.trim() || 'Codex app server exited.'))
+    terminate(new Error(stderr.trim() || 'Codex app server exited.'))
   })
-  timer = setTimeout(() => {
-    rejectPending(new Error(`Codex app server timed out after ${timeoutMs} ms.`))
+  const timer = setTimeout(() => {
+    terminate(new Error(`Codex app server timed out after ${timeoutMs} ms.`))
   }, timeoutMs)
 
   try {
@@ -281,10 +284,13 @@ async function withCodexAppServer(target, work, options = {}) {
       clientInfo: { name: 'dsh-remote-codex', version: '1.0.0' },
       capabilities: { experimentalApi: true },
     })
+    signal.throwIfAborted()
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'initialized' }) + '\n')
-    return await work(request)
+    return await work(request, signal)
   } finally {
-    await cleanup()
+    clearTimeout(timer)
+    terminate(new Error('Codex app server query ended.'))
+    await auth.cleanup()
   }
 }
 
@@ -728,7 +734,7 @@ export async function openThreadConnection(target, threadId, options = {}) {
 export async function operateLiveTurn(request, threadId, { action, turnId, text, cwd }, signal) {
   const { thread } = await request('thread/read', { threadId, includeTurns: true })
   if (thread.id !== threadId) throw new Error('Unexpected remote thread.')
-  assertProjectDirectory(cwd, thread.cwd)
+  if (cwd && (thread.cwd || action !== 'status')) checkThread(thread, threadId, cwd)
   let turn = thread.turns?.at(-1)
   if (!turn && thread.status?.type === 'active') {
     const page = await request('thread/turns/list', { threadId, sortDirection: 'desc', limit: 1 })
@@ -753,6 +759,25 @@ async function withCodexAppServerWebSocket(target, threadId, work, options = {})
     return await work(connection.request)
   } finally {
     await connection.close()
+  }
+}
+
+export function assertGoalMount(target, submitted = false) {
+  if (target.mountSignal?.aborted) {
+    throw goalControlError('GOAL_MOUNT_REVOKED', submitted
+      ? 'Mount access revoked during Goal update. Refresh its status before retrying.'
+      : 'Mount access revoked. Reconnect the project before continuing the Goal.')
+  }
+}
+
+export async function verifyGoalThread(target, threadId, request) {
+  assertGoalMount(target)
+  const result = await request('thread/read', { threadId, includeTurns: false })
+  assertGoalMount(target)
+  checkThread(result?.thread, threadId, target.remotePath)
+  if (target.verifyMount) {
+    await target.verifyMount()
+    assertGoalMount(target)
   }
 }
 
@@ -789,8 +814,11 @@ export async function controlCodexThreadGoal(target, threadId, action, objective
         const result = await request('thread/goal/get', { threadId: id })
         return normalizeCodexGoal(result && result.goal) || null
       }
+      if (target.remotePath || target.mountSignal) await verifyGoalThread(target, id, request)
+      assertGoalMount(target)
       if (action === 'clear') {
         await request('thread/goal/clear', { threadId: id, origin: 'user' })
+        assertGoalMount(target, true)
         return null
       }
       const params = { threadId: id, origin: 'user' }
@@ -798,16 +826,21 @@ export async function controlCodexThreadGoal(target, threadId, action, objective
       if (action === 'pause') params.status = 'paused'
       if (action === 'resume') params.status = 'active'
       const result = await request('thread/goal/set', params)
+      assertGoalMount(target, true)
       const goal = normalizeCodexGoal(result && result.goal)
       if (!goal) throw new Error('Codex returned no Goal after the update.')
       if (action === 'resume' && !resumeWithBridge) {
         // Codex app-server records an active Goal but does not start a turn for
         // an idle thread. Resuming the thread lets the app-server schedule the
         // Goal continuation after its resume response.
+        if (target.remotePath || target.mountSignal) await verifyGoalThread(target, id, request)
+        assertGoalMount(target, true)
         await request('thread/resume', { threadId: id })
+        assertGoalMount(target, true)
       }
       return goal
     }
+    assertGoalMount(target)
     if (action === 'resume' && resumeWithBridge) return await resumeWithBridge(update)
     return await withCodexAppServerWebSocket(target, id, update, { requireCurrent: action === 'resume' })
   } catch (error) {
@@ -1089,11 +1122,11 @@ export async function readTerminalTurn(target, threadId, turnId, read = withCode
   if (!threadId || !turnId) return null
   return read(target, async request => {
     const result = await request('thread/read', { threadId, includeTurns: true })
-    const thread = await hydrateThread(request, threadId, result)
-    assertProjectDirectory(target.remotePath, thread.cwd)
-    const matches = thread.turns.filter(turn => turn.id === turnId)
-    if (matches.length !== 1 || !['completed','interrupted','failed'].includes(matches[0].status)) return null
-    return matches[0]
+    const thread = result?.thread
+    if (thread?.id !== threadId) throw new Error('Unexpected remote thread.')
+    if (target.remotePath) checkThread(thread, threadId, target.remotePath)
+    const { turn } = await findTaskTurn(request, thread, { turnId })
+    return ['completed','interrupted','failed'].includes(turn?.status) ? turn : null
   }, {timeoutMs: APP_SERVER_TIMEOUT_MS})
 }
 
@@ -1115,7 +1148,7 @@ export async function readCodexThreads(target, threadIds, options = {}) {
     ids.push(id)
   }
   if (ids.length === 0) return { threads: [], errors: [], goals: {}, goalErrors: [] }
-  return withCodexAppServer(target, async (request) => {
+  return withCodexAppServer(target, async (request, signal) => {
     const threads = []
     const errors = []
     const goals = {}
@@ -1128,6 +1161,7 @@ export async function readCodexThreads(target, threadIds, options = {}) {
         if (detail) threads.push(detail)
         else errors.push({ threadId, error: 'Codex returned no thread data.' })
       } catch (error) {
+        signal.throwIfAborted()
         errors.push({ threadId, error: String(error?.message || error) })
       }
       try {
@@ -1138,6 +1172,7 @@ export async function readCodexThreads(target, threadIds, options = {}) {
         // the remote goal RPC failed.
         goals[threadId] = goal || null
       } catch (error) {
+        signal.throwIfAborted()
         // Older Codex builds may not expose thread goals. Content sync must
         // continue even when no goal API is available.
         goalErrors.push({ threadId, error: String(error?.message || error) })

@@ -163,7 +163,7 @@ export async function previewHostedDelivery({ task, paths, run = runLocalTaskGit
   return { branch: task.branch, base: task.baseSha, head, selected, committed, newFileHashes,newFileDiffs, diff, fingerprint }
 }
 
-export async function deliverHostedTask({ task, preview, message, destination, authorize, publisher, run = runLocalTaskGit }) {
+export async function deliverHostedTask({ task, preview, message, destination, authorize, publisher, run = runLocalTaskGit, onProgress = () => {} }) {
   if (typeof authorize !== 'function' || !publisher || typeof publisher.lookupBranch !== 'function' ||
       typeof publisher.pushBranch !== 'function' || typeof publisher.findPullRequest !== 'function' ||
       typeof publisher.createPullRequest !== 'function') throw new Error('Explicit delivery authorization and trusted publisher are required')
@@ -179,6 +179,13 @@ export async function deliverHostedTask({ task, preview, message, destination, a
   const verified = await previewHostedDelivery({ task, paths: expected.selected, run })
   if (verified.fingerprint !== expected.fingerprint) throw new Error('Changes since approval; review again')
   const cwd = task.workspace
+  // Record each external write phase durably before and after it can have an
+  // effect. The host persists these checkpoints so an interrupted delivery can
+  // be reconciled read-only instead of duplicated.
+  const progress = async (phase, head) => { await onProgress(phase, head) }
+  const beforeHead = (await git(run, cwd, ['rev-parse', 'HEAD'])).trim()
+  if (!sha(beforeHead)) throw new Error('Invalid task head')
+  await progress('committing', beforeHead)
   // Determine whether selected files still have working changes relative to
   // current HEAD. Prior subset commits are allowed if already selected.
   const dirty = new Set([
@@ -212,14 +219,18 @@ export async function deliverHostedTask({ task, preview, message, destination, a
     const match = /^(100644|100755) blob ([a-f0-9]+)\t/.exec(tree)
     if (!match || match[2] !== oid) throw new Error('New file content differs from approved preview')
   }
+  await progress('committed', head)
   // Trusted publisher must compare-and-update the branch without force. Check
   // the existing ref first so retrying an acknowledged push is not duplicated.
   const target = { repository: approvedDestination.repository, baseBranch: approvedDestination.baseBranch, branch: task.branch, head, message }
+  await progress('pushing', head)
   const existing = await publisher.lookupBranch(target)
   if (existing !== head) {
     await publisher.pushBranch({ ...target, previousHead: existing || null, force: false })
   }
   if (await publisher.lookupBranch(target) !== head) throw new Error('Published branch head not verified')
+  await progress('pushed', head)
+  await progress('creatingPR', head)
   let pr = await publisher.findPullRequest(target)
   if (!pr) pr = await publisher.createPullRequest(target)
   if (!pr || pr.branch !== target.branch || pr.baseBranch !== target.baseBranch || pr.head !== head ||

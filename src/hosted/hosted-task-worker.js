@@ -92,7 +92,7 @@ export function createHostedTaskWorker(store, transport) {
     reconcile,
     async recover(serverId) {
       const results = []
-      for (const task of store.listTasks(serverId)) {
+      for (const task of store.listActiveTasks(serverId)) {
         if (task.status === 'submitting') {
           store.connectionLost(task.id,task.requestId)
           results.push(await reconcile(task.id))

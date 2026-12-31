@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { openQueue, terminal } from './managed-queue.mjs'
 import { prepareEnvironment, runStep } from './managed-environment.mjs'
+import { checkThread, findTaskTurn, verifyOpenedThread } from './thread-history.mjs'
 
 export function openServer(cwd, receive, disconnected, binary = process.env.DSH_CODEX_BIN || 'codex') {
   const env = { ...process.env }
@@ -149,11 +150,18 @@ export function startWorker(dir, { limit = 2, connect = openServer, verify = ver
     function lost() {
       if (finished || stopped || testing) return
       if (recovering && !job.turn) return unresolved('unavailable')
-      finish(['preparing','setup'].includes(q.get(id).phase) ? 'failed' : 'unknown')
+      const current = q.get(id)
+      // A failed passive recheck should not add another identical event every
+      // 15 seconds. Still persist a newly established turn ID on first sight.
+      if (recovering && current.phase === 'unknown' && current.turn === job.turn) return detach()
+      finish(['preparing','setup'].includes(current.phase) ? 'failed' : 'unknown')
     }
     function unresolved(issue) {
       // Polling an ambiguous submission must not append duplicate status events.
       q.db.prepare('UPDATE submission_markers SET issue=? WHERE job=? AND issue<>?').run(issue,id,issue)
+      detach()
+    }
+    function detach() {
       finished = true
       sessions.delete(id)
       connection?.close()
@@ -284,36 +292,43 @@ export function startWorker(dir, { limit = 2, connect = openServer, verify = ver
       await connection.request('initialize',{ clientInfo:{ name:'dsh-managed-worker',version:'1.0.0' },capabilities:{ experimentalApi:true } })
       if (finished) return
       connection.send({ method:'initialized' })
-      if (recovering && !job.turn) {
-        // Inspect passively. Never resume a thread or interrupt a turn on a guess.
-        const { marker } = q.db.prepare('SELECT marker FROM submission_markers WHERE job=?').get(id)
+      if (job.thread) {
+        // Check the original directory before resume can apply a new cwd.
         const { thread } = await connection.request('thread/read',{threadId:job.thread,includeTurns:true})
         if (finished) return
-        if (thread?.id !== job.thread || !thread.cwd || resolve(thread.cwd) !== resolve(cwd)) return unresolved('mismatch')
-        const matches = thread.turns.flatMap(turn => (turn.items ?? [])
-          .filter(item => item.type === 'userMessage' && item.clientId === marker).map(() => turn))
-        if (!matches.length) return unresolved('none')
-        if (matches.length !== 1) return unresolved('duplicate')
-        const [match] = matches
-        if (typeof match.id !== 'string' || !match.id.trim()) return unresolved('unavailable')
-        job.turn = match.id
-        if (terminal.has(match.status)) return finish(match.status,match)
-        q.atomic(() => q.change(id,'unknown',job.thread,job.turn))
-        if (match.status !== 'inProgress') return lost()
+        try { checkThread(thread, job.thread, cwd) }
+        catch { return recovering && !job.turn ? unresolved('mismatch') : lost() }
+        if (recovering) {
+          const identity = job.turn ? { turnId: job.turn } :
+            q.db.prepare('SELECT marker FROM submission_markers WHERE job=?').get(id)
+          const { turn, issue } = await findTaskTurn(connection.request, thread, identity)
+          if (finished) return
+          if (!turn) return job.turn ? lost() : unresolved(issue)
+          const missingReceipt = !job.turn
+          job.turn = turn.id
+          if (terminal.has(turn.status)) return finish(turn.status, turn)
+          if (missingReceipt) q.atomic(() => q.change(id,'unknown',job.thread,job.turn))
+          if (turn.status !== 'inProgress') return lost()
+        } else if (thread.status?.type === 'active' || thread.turns?.at(-1)?.status === 'inProgress') {
+          return finish('failed')
+        }
       }
+      if (!recovering && q.get(id).cancel) return finish('cancelled')
       const config = recovering ? { cwd } : { cwd, model:job.model || undefined,
         sandbox:job.sandbox || 'workspace-write', approvalPolicy:job.approval || 'on-request' }
-      const { thread } = job.thread
+      const { thread: opened } = job.thread
         ? await connection.request('thread/resume',{ ...config,threadId:job.thread })
         : await connection.request('thread/start',config)
       if (finished) return
-      if (!thread?.id || (job.thread && thread.id !== job.thread) || (thread.cwd && resolve(thread.cwd) !== resolve(cwd))) return lost()
+      const thread = await verifyOpenedThread(connection.request, opened, job.thread || opened?.id, cwd)
+      if (finished) return
       job.thread = thread.id
       if (recovering) {
         const result = await connection.request('thread/read',{ threadId:job.thread,includeTurns:true })
         if (finished) return
-        if (result.thread?.cwd && resolve(result.thread.cwd) !== resolve(cwd)) return lost()
-        const turn = result.thread?.id === job.thread && result.thread.turns?.find(t => t.id === job.turn)
+        checkThread(result.thread, job.thread, cwd)
+        const { turn } = await findTaskTurn(connection.request, result.thread, { turnId: job.turn })
+        if (finished) return
         if (!turn) return lost()
         if (terminal.has(turn.status)) return finish(turn.status,turn)
         if (turn.status !== 'inProgress') return lost()

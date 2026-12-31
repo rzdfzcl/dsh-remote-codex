@@ -203,6 +203,38 @@ test('restart reconciles exact turn without repeating the prompt',async t => {
   assert.equal(calls.filter(c=>c.method==='turn/start').length,1)
 })
 
+for (const scenario of ['completed', 'moved', 'duplicate', 'changedOnResume']) {
+  test('known managed turn checks its original history before resume: ' + scenario, { timeout: 5000 }, async t => {
+    const { q, submit, start, waitFor, command } = setup(t)
+    const { id, cwd } = submit()
+    q.claim(1)
+    q.atomic(() => q.change(id, 'running', 'th', 'original'))
+    const calls = []
+    const checked = Promise.withResolvers()
+    start({ connect: () => ({
+      send() {}, close() { checked.resolve() },
+      async request(method, params) {
+        calls.push(method)
+        if (method === 'initialize') return {}
+        if (method === 'thread/read') return { thread: { id: 'th', cwd: scenario === 'moved' ? join(cwd, 'other') : cwd } }
+        if (method === 'thread/resume') return { thread: { id: 'th', cwd: join(cwd, 'other') } }
+        if (method !== 'thread/turns/list') throw new Error('Unexpected operation')
+        const turn = { id: 'original', status: scenario === 'changedOnResume' ? 'inProgress' : 'completed' }
+        if (params.cursor) return { data: [turn] }
+        return { data: scenario === 'duplicate' ? [turn] : [{ id: 'earlier' }], nextCursor: 'last' }
+      },
+    }) })
+    await checked.promise
+    await waitFor(id, scenario === 'completed' ? 'completed' : 'unknown')
+    assert.equal(q.get(id).turn, 'original')
+    const expected = ['initialize', 'thread/read']
+    if (scenario !== 'moved') expected.push('thread/turns/list', 'thread/turns/list')
+    if (scenario === 'changedOnResume') expected.push('thread/resume')
+    assert.deepEqual(calls, expected)
+    assert.equal(command({ op: 'read', id }).events.filter(e => e.kind === 'unknown').length, 1)
+  })
+}
+
 test('status pages capture terminal-only activity and token counts without command output or prompts',async t => {
   const { submit,command,start,waitFor,notify } = setup(t)
   const { id } = submit()
@@ -275,6 +307,63 @@ test('process exits at turn/start before saving a receipt and recovers without r
   await waitFor(id,'completed')
   assert.equal(q.get(id).turn,'actual')
   assert.deepEqual(calls,['initialize','thread/read'])
+})
+
+for (const scenario of ['last', 'duplicate', 'cycle', 'offline', 'missingDirectory']) {
+  test('managed metadata-only submission recovery: ' + scenario, async t => {
+    const { q, submit, start, waitFor } = setup(t)
+    const { id, cwd } = submit()
+    q.claim(1)
+    const marker = randomUUID()
+    q.atomic(() => {
+      q.db.prepare('INSERT INTO submission_markers(job,marker) VALUES(?,?)').run(id, marker)
+      q.change(id, 'submitting', 'th')
+    })
+    const calls = []
+    const item = { type: 'userMessage', clientId: marker }
+    start({ connect: () => ({
+      close() {}, send() {},
+      async request(method, params) {
+        calls.push(method)
+        if (method === 'initialize') return {}
+        if (method === 'thread/read') return { thread: { id: 'th', cwd: scenario === 'missingDirectory' ? null : cwd } }
+        if (method !== 'thread/turns/list') throw new Error('Unexpected mutation')
+        if (!params.cursor) return { data: [{ id: 'old', status: 'completed', items: scenario === 'last' ? [] : [item] }], nextCursor: 'next' }
+        if (scenario === 'cycle') return { data: [], nextCursor: 'next' }
+        if (scenario === 'offline') throw new Error('offline')
+        return { data: [{ id: 'found', status: 'completed', items: [item] }] }
+      },
+    }) })
+    if (scenario === 'last') {
+      await waitFor(id, 'completed')
+      assert.equal(q.get(id).turn, 'found')
+    } else {
+      for (let i = 0; i < 50 && q.get(id).receiptIssue === 'pending'; i++) await sleep(10)
+      const job = q.get(id)
+      assert.equal(job.phase, 'unknown')
+      assert.equal(job.turn, null)
+      assert.equal(job.receiptIssue, scenario === 'missingDirectory' ? 'mismatch' : scenario === 'duplicate' ? 'duplicate' : 'unavailable')
+    }
+    const reads = ['initialize', 'thread/read']
+    if (scenario !== 'missingDirectory') reads.push('thread/turns/list', 'thread/turns/list')
+    assert.deepEqual(calls, reads)
+  })
+}
+
+test('managed submission refuses an unverified directory even after re-reading the thread', async t => {
+  const { submit, start, waitFor } = setup(t)
+  const { id } = submit()
+  const calls = []
+  start({ connect: () => ({
+    close() {}, send() {},
+    async request(method) {
+      calls.push(method)
+      if (method === 'turn/start') throw new Error('unexpected submission')
+      return { thread: { id: 'th' } }
+    },
+  }) })
+  await waitFor(id, 'failed')
+  assert.deepEqual(calls, ['initialize', 'thread/start', 'thread/read'])
 })
 
 for (const scenario of ['unique','none','duplicate','wrongDirectory','wrongThread']) {

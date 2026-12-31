@@ -36,10 +36,6 @@ export function createHostedItemRecorder({ store,serverId }) {
     if (!snapshot) return
     store.recordItemSnapshot(task.id,threadId,turnId,snapshot)
   }
-  function matching(threadId,turnId) {
-    const matches=store.listTasks(serverId).filter(task=>task.threadId===threadId&&task.turnId===turnId)
-    return matches.length===1?matches[0]:null
-  }
   return {
     notify(message) {
       if (!['item/started','item/completed'].includes(message?.method)) return
@@ -47,9 +43,9 @@ export function createHostedItemRecorder({ store,serverId }) {
       if (typeof p?.threadId!=='string'||typeof p.turnId!=='string') return
       const snapshot=hostedItemSnapshot(p.item,message.method.endsWith('completed')?'completed':'started')
       if (!snapshot) return
-      const task=matching(p.threadId,p.turnId)
+      const task=store.findTurnTask(serverId,p.threadId,p.turnId)
       if(task) { store.recordItemSnapshot(task.id,p.threadId,p.turnId,snapshot);return }
-      if(!store.listTasks(serverId).some(t=>t.threadId===p.threadId&&t.status==='submitting'&&!t.turnId)) return
+      if(!store.listActiveTasks(serverId,p.threadId).some(t=>t.status==='submitting'&&!t.turnId)) return
       const key=JSON.stringify([p.threadId,p.turnId])
       const queue=buffered.get(key)||[]
       if(queue.length<100&&buffered.size<32) {queue.push(snapshot);buffered.set(key,queue)}

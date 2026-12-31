@@ -18,7 +18,7 @@ export function createHostedApprovalRouter({ store, serverId, describeApproval }
   let generation = 0
   const getMatchingTask = params => {
     if (typeof params?.threadId !== 'string' || typeof params.turnId !== 'string') return null
-    const matches = store.listTasks(serverId).filter(t => t.threadId === params.threadId && t.turnId === params.turnId &&
+    const matches = store.listActiveTasks(serverId, params.threadId).filter(t => t.turnId === params.turnId &&
       ['running', 'waitingApproval', 'cancelling', 'unconfirmed'].includes(t.status))
     return matches.length === 1 ? matches[0] : null
   }
@@ -28,7 +28,8 @@ export function createHostedApprovalRouter({ store, serverId, describeApproval }
     for (let i = 0; i < 40; i++) {
       const task = getMatchingTask(params)
       if (task) return task
-      const submitting = store.listTasks(serverId).some(t => t.threadId === params?.threadId &&
+      if (typeof params?.threadId !== 'string') break
+      const submitting = store.listActiveTasks(serverId, params.threadId).some(t =>
         ['submitting', 'unconfirmed', 'cancelling'].includes(t.status) && !t.turnId)
       if (!submitting) break
       await delay(50)
@@ -104,7 +105,7 @@ export function createHostedApprovalRouter({ store, serverId, describeApproval }
       // Some app-server versions omit turnId on the resolved notice. Only
       // accept an unambiguous request on the exact currently recorded thread.
       if (!task && params.turnId == null) {
-        const candidates = store.listTasks(serverId).filter(t => t.threadId === params.threadId && t.turnId &&
+        const candidates = store.listActiveTasks(serverId, params.threadId).filter(t => t.turnId &&
           ['running', 'waitingApproval', 'unconfirmed', 'cancelling'].includes(t.status) &&
           store.listApprovals(t.id).some(row => row.requestId === id && !row.resolved))
         if (candidates.length === 1) task = candidates[0]

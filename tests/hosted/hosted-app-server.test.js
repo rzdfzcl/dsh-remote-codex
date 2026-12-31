@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHostedAppServerTransport } from '../../src/hosted/hosted-app-server.js'
+import { createHostedAppServerTransport, hostedClientMessageId } from '../../src/hosted/hosted-app-server.js'
 import { openHostedAppServerConnection } from '../../src/remote/remote-projects.js'
 
 function fixture(overrides = {}) {
@@ -102,6 +102,99 @@ test('transport requires trusted loader, exact request id, approval handler and 
   await f.transport.close()
 })
 
+test('a missing directory must be confirmed before a hosted turn or resume', async t => {
+  const f = fixture()
+  t.after(() => f.transport.close())
+  f.setThreadCwd(undefined)
+  await assert.rejects(f.transport.prepare(f.task), /workspace mismatch/)
+  await assert.rejects(f.transport.prepare({ ...f.task, threadId: 'existing' }), /workspace mismatch/)
+  assert.deepEqual(f.calls.map(c => c.method), ['thread/start', 'thread/read', 'thread/read'])
+})
+
+test('a hosted start can recover the original Windows directory by a read-only lookup', async t => {
+  const calls = []
+  const f = fixture({ async connect() {
+    return { close() {}, async request(method) {
+      calls.push(method)
+      if (method === 'thread/start') return { thread: { id: 'thread' } }
+      if (method === 'thread/read') return { thread: { id: 'thread', cwd: '//?/C:/WORK/repo/', turns: [] } }
+      throw new Error('Unexpected write')
+    } }
+  } })
+  t.after(() => f.transport.close())
+  assert.deepEqual(await f.transport.prepare({ ...f.task, workspace: 'c:/work/repo' }), { threadId: 'thread' })
+  assert.deepEqual(calls, ['thread/start', 'thread/read'])
+})
+
+test('a prepared request cannot start a different round or workspace', async t => {
+  for (const change of [{ requestId: 'other' }, { workspace: '/other' }]) {
+    const f = fixture()
+    t.after(() => f.transport.close())
+    const identity = await f.transport.prepare(f.task)
+    await assert.rejects(f.transport.startTurn({ ...f.task, ...identity, ...change }), /no longer connected/)
+    assert.deepEqual(f.calls.map(c => c.method), ['thread/start'])
+  }
+})
+
+for (const scenario of ['last', 'duplicate', 'cycle', 'offline', 'wrongThread', 'malformed']) {
+  test('hosted metadata-only recovery: ' + scenario, async t => {
+    const task = { id: 'task', requestId: 'req', workspace: '/repo', threadId: 'thread' }
+    const marker = { type: 'userMessage', clientId: hostedClientMessageId(task) }
+    const calls = []
+    const f = fixture({ async connect() {
+      return { close() {}, async request(method, params) {
+        calls.push(method)
+        if (method === 'thread/read') return { thread: { id: 'thread', cwd: '/repo' } }
+        assert.equal(method, 'thread/turns/list')
+        assert.equal(params.threadId, 'thread')
+        assert.equal(params.itemsView, 'full')
+        if (!params.cursor) return { data: [{ id: 'first', items: scenario === 'last' ? [] : [marker] }], nextCursor: 'more' }
+        assert.equal(params.cursor, 'more')
+        if (scenario === 'offline') throw new Error('disconnected')
+        if (scenario === 'malformed') return { data: null }
+        if (scenario === 'wrongThread') return { threadId: 'elsewhere', data: [] }
+        if (scenario === 'cycle') return { data: [], nextCursor: 'more' }
+        return { data: [{ id: 'last', items: [marker] }] }
+      } }
+    } })
+    t.after(() => f.transport.close())
+    const pending = f.transport.findSubmittedTurn(task)
+    if (scenario === 'last') assert.deepEqual(await pending, { threadId: 'thread', turnId: 'last' })
+    else if (scenario === 'duplicate') assert.equal(await pending, null)
+    else await assert.rejects(pending, /history|disconnected/)
+    assert.deepEqual(calls, ['thread/read', 'thread/turns/list', 'thread/turns/list'])
+  })
+}
+
+test('a hosted subscription rechecks its workspace before an interrupt', async t => {
+  const f = fixture()
+  t.after(() => f.transport.close())
+  const task = { ...f.task, ...await f.transport.prepare(f.task) }
+  Object.assign(task, await f.transport.startTurn(task))
+  f.setThreadCwd('/other')
+  await assert.rejects(f.transport.interrupt(task), /workspace mismatch/)
+  assert.equal(f.calls.at(-1).method, 'thread/read')
+  assert.ok(!f.calls.some(c => c.method === 'turn/interrupt'))
+})
+
+test('a known hosted turn must be unique across all pages before completion', async t => {
+  let duplicate = false
+  const turn = { id: 'original', status: 'completed', items: [] }
+  const f = fixture({ async connect() {
+    return { close() {}, async request(method, params) {
+      if (method === 'thread/read' || method === 'thread/resume') return { thread: { id: 'th', cwd: '/repo' } }
+      assert.equal(method, 'thread/turns/list')
+      if (params.cursor) return { data: [turn] }
+      return { data: duplicate ? [turn] : [{ id: 'old' }], nextCursor: 'more' }
+    } }
+  } })
+  t.after(() => f.transport.close())
+  const task = { ...f.task, threadId: 'th', turnId: 'original' }
+  assert.equal((await f.transport.readTurn(task)).status, 'completed')
+  duplicate = true
+  assert.equal((await f.transport.readTurn(task)).status, 'unknown')
+})
+
 test('existing task workspace is verified before any resume or start', async t => {
   const f = fixture()
   t.after(() => f.transport.close())
@@ -162,9 +255,9 @@ test('versioned environment must be prepared and match before opening app-server
 })
 
 test('missing start acknowledgement is recoverable only by a unique authoritative client message marker', async t=>{
-  const { hostedClientMessageId }=await import('../../src/hosted/hosted-app-server.js')
   let turns=[],cwd='/repo'
   const f=fixture({async connect(_port,cb){return{close(){cb.onClose()},async request(method,{threadId}){
+    if (method === 'thread/turns/list') return { data: [] }
     assert.equal(method,'thread/read')
     return {thread:{id:threadId,cwd,turns}}
   }}}})

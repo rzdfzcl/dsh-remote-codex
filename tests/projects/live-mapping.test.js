@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { mkdtempSync,rmSync,mkdirSync,realpathSync,lstatSync,readFileSync,writeFileSync,readdirSync,symlinkSync,linkSync } from 'node:fs'
 import { serveMappedFiles } from '../../src/projects/mapped-sftp.js'
+import { verifyGoalThread } from '../../src/remote/remote-projects.js'
 import { readMapping,removeMapping,connectMapping,mappingOnline,stopMappings,mappingCommands,registerMapping } from '../../src/projects/live-mapping.js'
 import { MAPPING_ACCESS_LEVELS, mappingAccess, resolveMappingAccess } from '../../src/projects/mapping-access.js'
 import { addWorkspace } from '../../src/projects/local-projects.js'
@@ -104,6 +105,22 @@ test('independent ssh2 SFTP client edits live files and cannot escape the local 
   }finally{input.end();await task}
 })
 
+test('Goal probe stops a stale mount and cannot follow its replacement',async t=>{
+  const {root,ctx,input}=fixture(t)
+  let healthy=true, probes=0
+  const launch=async()=>({done:new Promise(()=>{}),probe:async()=>{probes++;return healthy}})
+  await addWorkspace(ctx,input,undefined,launch,homeRun)
+  const target=await resolveRemoteTarget(ctx,{sessionCwd:root,requireMount:true})
+  healthy=false
+  const read=async()=>({thread:{id:'thread',cwd:target.remotePath}})
+  await assert.rejects(verifyGoalThread(target,'thread',read),/mapping unavailable/)
+  assert.equal(target.mountSignal.aborted,true)
+  assert.equal(mappingOnline(target.mappingId),false)
+  const previous=probes
+  await assert.rejects(target.verifyMount(),/disconnected/)
+  assert.equal(probes,previous)
+})
+
 test('registration verifies a fresh live mount, shares it with Codex, and disconnects without a copy',async t=>{
   const {root,server,ctx,input}=fixture(t)
   const launch=async(target,m,signal,proof)=>{
@@ -126,6 +143,8 @@ test('registration verifies a fresh live mount, shares it with Codex, and discon
   await assert.rejects(connectMapping({...server,host:'other'},target,m,launch),/changed/)
   assert.equal(target.mountSignal.aborted,true)
   const signal=await connectMapping(server,target,m,launch)
+  await assert.rejects(target.verifyMount(),/disconnected/)
+  assert.equal(signal.aborted,false)
   const routes=new Map(),web=new Map()
   const host={
     ...ctx,inject(_,fn){fn(this)},effect(fn){fn()},

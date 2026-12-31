@@ -59,6 +59,8 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
         sequence INTEGER NOT NULL DEFAULT 0, round INTEGER NOT NULL DEFAULT 1
       );
       CREATE INDEX IF NOT EXISTS hosted_tasks_queue ON hosted_tasks(server_id, status);
+      CREATE INDEX IF NOT EXISTS hosted_tasks_turn ON hosted_tasks(server_id, thread_id, turn_id);
+      CREATE INDEX IF NOT EXISTS hosted_tasks_project ON hosted_tasks(server_id, json_extract(metadata, '$.projectId'));
       CREATE TABLE IF NOT EXISTS hosted_task_rounds (
         request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES hosted_tasks(id),
         round INTEGER NOT NULL, metadata TEXT NOT NULL, start_sequence INTEGER NOT NULL,
@@ -178,9 +180,45 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
     if (conflict||delivering) throw new Error('Remote thread is already assigned to another active task')
   }
   const startSequence = task => db.prepare('SELECT start_sequence FROM hosted_task_rounds WHERE request_id=?').get(task.requestId).start_sequence
-  const hasIntent = id => {
-    const task = requireTask(id)
-    return Boolean(db.prepare("SELECT 1 FROM hosted_task_events WHERE task_id=? AND type='submissionIntent' AND sequence>? LIMIT 1").get(id, startSequence(task)))
+  const roundForSequence = sequence => Number(db.prepare('SELECT round FROM hosted_task_rounds WHERE start_sequence<=? ORDER BY start_sequence DESC LIMIT 1').get(sequence)?.round || 0)
+  const hasRoundEvent = (task, type) => Boolean(db.prepare(
+    'SELECT 1 FROM hosted_task_events WHERE task_id=? AND type=? AND sequence>? LIMIT 1'
+  ).get(task.id, type, startSequence(task)))
+  const hasIntent = id => hasRoundEvent(requireTask(id), 'submissionIntent')
+  const reviewPreparation = row => {
+    const reason = row.preparation_phase || 'legacy'
+    db.prepare('UPDATE hosted_tasks SET preparation_review=?, lease_owner=NULL, lease_until=NULL WHERE id=?').run(reason, row.id)
+    return event(row.id, 'preparationReviewRequired', { reason })
+  }
+  const deliveryDigest = (task, expected, fingerprint, actor, selected, destination, message) => {
+    if (expected?.requestId !== task.requestId || expected.round !== task.round) {
+      throw new Error('Delivery preview expired or changed')
+    }
+    const { id, requestId, round } = task
+    return createHmac('sha256', secret).update(JSON.stringify({
+      id, requestId, round, fingerprint, actor, selected, destination, message,
+    })).digest('hex')
+  }
+  // Use the latest delivery event as a compare-and-swap version. Other
+  // events (e.g. late item snapshots) must not invalidate the attempt.
+  function deliveryState(task) {
+    // A task can have several rounds. The latest delivery event may belong to
+    // an earlier round and must not describe the current one.
+    const rows=db.prepare(`SELECT sequence FROM hosted_task_events WHERE task_id=? AND sequence>?
+      AND type IN ('deliveryStarted','deliveryProgress','deliveryEnded') ORDER BY sequence DESC`)
+      .all(task.id,startSequence(task))
+    const row=rows.find(entry=>roundForSequence(entry.sequence)===task.round)
+    if(!row)return null
+    if(!row)return null
+    const data=decodeEventPayload(task.id,row.sequence)
+    return data && {...data,sequence:row.sequence}
+  }
+  function deliveryLock(id,fingerprint,sequence) {
+    const row=db.prepare('SELECT fingerprint FROM hosted_task_delivery_locks WHERE task_id=?').get(id)
+    if(!row||row.fingerprint!==fingerprint)throw new Error('Delivery lock mismatch')
+    const task=requireTask(id)
+    if(sequence!==undefined && deliveryState(task)?.sequence!==sequence)throw new Error('Delivery attempt changed')
+    return task
   }
   const eventAad = (id, sequence) => Buffer.from(JSON.stringify(['dsh-hosted-item-v1',id,sequence]))
   function encodeEventPayload(id, sequence, payload) {
@@ -212,9 +250,28 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
     getTaskByRequest(requestId) {
       return parse(db.prepare('SELECT task.* FROM hosted_tasks task JOIN hosted_task_rounds round ON task.id=round.task_id WHERE round.request_id=?').get(str(requestId, 'request id')))
     },
-    listTasks(serverId) {
+    listTasks(serverId, projectId) {
+      if (projectId !== undefined) {
+        return db.prepare("SELECT * FROM hosted_tasks WHERE server_id=? AND json_extract(metadata, '$.projectId')=? ORDER BY rowid")
+          .all(str(serverId, 'server id'), str(projectId, 'project id')).map(parse)
+      }
       return db.prepare('SELECT * FROM hosted_tasks WHERE server_id=? ORDER BY rowid')
         .all(str(serverId, 'server id')).map(parse)
+    },
+    listActiveTasks(serverId, threadId) {
+      const query = 'SELECT * FROM hosted_tasks WHERE server_id=? AND status IN (' + activeSql + ')'
+      const params = [str(serverId, 'server id'), ...active]
+      if (threadId === undefined) return db.prepare(query + ' ORDER BY rowid').all(...params).map(parse)
+      if (typeof threadId !== 'string' || !threadId) return []
+      return db.prepare(query + ' AND thread_id=? ORDER BY rowid').all(...params, threadId).map(parse)
+    },
+    findTurnTask(serverId, threadId, turnId) {
+      // Late item notifications can belong to a terminal task. Reject
+      // ambiguous identities instead of picking the first matching row.
+      if (typeof threadId !== 'string' || typeof turnId !== 'string') return null
+      const matches = db.prepare('SELECT * FROM hosted_tasks WHERE server_id=? AND thread_id=? AND turn_id=? LIMIT 2')
+        .all(str(serverId, 'server id'), threadId, turnId)
+      return matches.length === 1 ? parse(matches[0]) : null
     },
     enqueue(requestId, input) {
       requestId = str(requestId, 'request id')
@@ -252,6 +309,7 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
         if (!terminal.has(task.status) || !task.threadId || db.prepare('SELECT 1 FROM hosted_task_delivery_locks WHERE task_id=?').get(id)) throw new Error('Existing task is not ready for a follow-up')
         const next = task.round + 1
         const row = select.get(id)
+        db.prepare('DELETE FROM hosted_task_delivery_previews WHERE task_id=?').run(id)
         db.prepare('INSERT INTO hosted_task_rounds VALUES (?,?,?,?,?,?,?,?)')
           .run(requestId,id,next,row.metadata,task.sequence,'queued',task.threadId,null)
         db.prepare("UPDATE hosted_tasks SET request_id=?,round=?,status='queued',turn_id=NULL,connection='unknown',cancel_requested=0 WHERE id=?")
@@ -259,31 +317,54 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
         return event(id, 'roundQueued', { status:'queued', round:next })
       })
     },
-    createDeliveryPreview(id, fingerprint, actor, selected, destination, message) {
+    createDeliveryPreview(id, fingerprint, actor, selected, destination, message, expected) {
       if(!secret||!/^[a-f0-9]{64}$/.test(fingerprint||''))throw new Error('Invalid delivery fingerprint')
       return transaction(()=>{
         const task=requireTask(id)
         if(!terminal.has(task.status))throw new Error('Task is not terminal')
         const token=randomUUID()
-        const digest=createHmac('sha256',secret).update(JSON.stringify({id,fingerprint,actor,selected,destination,message})).digest('hex')
+        const digest=deliveryDigest(task,expected,fingerprint,actor,selected,destination,message)
+        if(db.prepare('SELECT 1 FROM hosted_task_delivery_locks WHERE task_id=?').get(id))throw new Error('Task delivery already locked')
         db.prepare('DELETE FROM hosted_task_delivery_previews WHERE expires_at<?').run(Date.now())
         db.prepare('INSERT INTO hosted_task_delivery_previews VALUES (?,?,?,?)').run(token,id,digest,Date.now()+10*60*1000)
         return token
       })
     },
-    consumeDeliveryPreview(id, token, fingerprint, actor, selected, destination, message) {
+    consumeDeliveryPreview(id, token, fingerprint, actor, selected, destination, message, expected) {
       if(!secret||!/^[a-f0-9]{64}$/.test(fingerprint||''))throw new Error('Invalid delivery fingerprint')
       return transaction(()=>{
         const task=requireTask(id)
         if(!terminal.has(task.status))throw new Error('Task is not terminal')
         const row=db.prepare('SELECT task_id,digest,expires_at FROM hosted_task_delivery_previews WHERE token=?').get(str(token,'preview token'))
-        const digest=createHmac('sha256',secret).update(JSON.stringify({id,fingerprint,actor,selected,destination,message})).digest('hex')
+        const digest=deliveryDigest(task,expected,fingerprint,actor,selected,destination,message)
         if(!row||row.task_id!==id||row.digest!==digest||row.expires_at<Date.now())throw new Error('Delivery preview expired or changed')
         if(task.threadId)ensureThreadAvailable(task,task.threadId)
         if(db.prepare('SELECT 1 FROM hosted_task_delivery_locks WHERE task_id=?').get(id))throw new Error('Task delivery already locked')
         db.prepare('DELETE FROM hosted_task_delivery_previews WHERE token=?').run(token)
         db.prepare('INSERT INTO hosted_task_delivery_locks VALUES (?,?)').run(id,fingerprint)
-        return event(id,'deliveryStarted',{round:task.round})
+        const started=event(id,'deliveryStarted',{round:task.round})
+        encodeEventPayload(id,started.sequence,{phase:'started',actor,destination,fingerprint})
+        return started
+      })
+    },
+    deliveryState(id) {
+      return transaction(()=>{
+        const task=requireTask(id)
+        const state=deliveryState(task)
+        if(!state && db.prepare('SELECT 1 FROM hosted_task_delivery_locks WHERE task_id=?').get(id))return {phase:'legacy'}
+        return state
+      })
+    },
+    recordDelivery(id,fingerprint,sequence,phase,head) {
+      return transaction(()=>{
+        const task=deliveryLock(id,fingerprint,sequence)
+        const prior=deliveryState(task)
+        const next={started:['committing','committed'],committing:['committed'],committed:['pushing','pushed'],pushing:['pushed'],pushed:['creatingPR']}
+        if(!next[prior.phase]?.includes(phase)||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)||
+           (prior.head && prior.phase!=='committing' && prior.head!==head))throw new Error('Invalid delivery progress')
+        const updated=event(id,'deliveryProgress',{round:task.round,phase})
+        encodeEventPayload(id,updated.sequence,{actor:prior.actor,destination:prior.destination,fingerprint,phase,head})
+        return updated.sequence
       })
     },
     beginDelivery(id,fingerprint) {
@@ -297,12 +378,19 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
         return event(id,'deliveryStarted',{round:task.round})
       })
     },
-    endDelivery(id,fingerprint) {
+    hasDeliveryLock(id) {
+      return Boolean(db.prepare('SELECT 1 FROM hosted_task_delivery_locks WHERE task_id=?').get(requireTask(id).id))
+    },
+    endDelivery(id,fingerprint,sequence,receipt) {
       return transaction(()=>{
-        const row=db.prepare('SELECT fingerprint FROM hosted_task_delivery_locks WHERE task_id=?').get(id)
-        if(!row||row.fingerprint!==fingerprint)throw new Error('Delivery lock mismatch')
+        const task=deliveryLock(id,fingerprint,sequence)
+        const prior=sequence===undefined?null:deliveryState(task)
+        if(receipt && (!['pushed','creatingPR'].includes(prior?.phase)||receipt.head!==prior.head||
+            receipt.branch!==task.branch||typeof receipt.url!=='string'||!receipt.url.startsWith('https://')))throw new Error('Delivery receipt mismatch')
         db.prepare('DELETE FROM hosted_task_delivery_locks WHERE task_id=?').run(id)
-        return event(id,'deliveryEnded',{round:requireTask(id).round})
+        const ended=event(id,'deliveryEnded',{round:task.round})
+        if(receipt)encodeEventPayload(id,ended.sequence,{phase:'delivered',actor:prior.actor,receipt})
+        return ended
       })
     },
     claimNext(serverId, limit) {
@@ -320,15 +408,32 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
         const lease = { owner: randomUUID(), generation: row.lease_generation + 1 }
         db.prepare("UPDATE hosted_tasks SET lease_owner=?, lease_generation=?, lease_until=?, preparation_phase='claimed' WHERE id=?")
           .run(lease.owner, lease.generation, Date.now() + preparationLeaseMs, row.id)
-        return { ...transition(parse(row), 'preparing', 'claimed'), lease }
+        const task = transition(parse(row), 'preparing', 'claimed')
+        // The round pins both workspace and environmentVersion. A follow-up
+        // starts a fresh event range even when it reuses the same worktree.
+        if (task.environmentVersion && hasRoundEvent(task, 'environmentPrepared')) {
+          task.environmentPrepared = true
+        }
+        return { ...task, lease }
       })
     },
     renewPreparation(id, lease, phase) {
       return transaction(() => {
         const row = requireLease(id, lease)
         if (phase !== undefined) {
-          if (!['environment', 'thread', 'adapter'].includes(phase)) throw new Error('Invalid preparation phase')
           if (row.cancel_requested) throw new Error('Preparation cancelled')
+          if (phase === 'environmentPrepared') {
+            const task = parse(row)
+            if (row.preparation_phase !== 'environment' || !task.environmentVersion) {
+              throw new Error('Unexpected environment checkpoint')
+            }
+            // Only the read-only connection step remains before the next
+            // checkpoint. Commit this fact atomically with the completion.
+            event(id, 'environmentPrepared', { round: task.round })
+            phase = 'claimed'
+          } else if (!['environment', 'thread', 'adapter'].includes(phase)) {
+            throw new Error('Invalid preparation phase')
+          }
         }
         db.prepare('UPDATE hosted_tasks SET lease_until=?, preparation_phase=? WHERE id=?')
           .run(Date.now() + preparationLeaseMs, phase ?? row.preparation_phase, id)
@@ -346,9 +451,7 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
             ? transition(task, 'cancelled', 'cancelledBeforeSubmission')
             : transition(task, 'queued', 'preparationLeaseExpired')
         }
-        const reason = row.preparation_phase || 'legacy'
-        db.prepare('UPDATE hosted_tasks SET preparation_review=?, lease_owner=NULL, lease_until=NULL WHERE id=?').run(reason, id)
-        return event(id, 'preparationReviewRequired', { reason })
+        return reviewPreparation(row)
       })
     },
     // Persist before sending turn/start. A crash here MUST NOT replay a prompt.
@@ -437,8 +540,9 @@ export function openHostedTaskStore(path, { eventKey } = {}) {
       return transaction(() => {
         const task = requireTask(id)
         requireState(task, ['preparing'])
-        requireLease(id, lease)
+        const row = requireLease(id, lease)
         if (hasIntent(id) || task.turnId || task.cancelRequested) throw new Error('Cannot safely requeue task')
+        if (row.preparation_phase !== 'claimed') return reviewPreparation(row)
         return transition(task, 'queued', 'preSubmissionConnectionUnavailable', { connection: 'disconnected' })
       })
     },

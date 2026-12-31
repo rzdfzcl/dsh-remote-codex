@@ -4,7 +4,7 @@
 import { join } from 'node:path'
 import { openHostedTaskStore } from './hosted-task-store.js'
 import { openHostedRequestStore, enqueueHostedRequest } from './hosted-request-store.js'
-import { hostedChanges,previewHostedDelivery,deliverHostedTask } from './hosted-delivery.js'
+import { hostedChanges,previewHostedDelivery,deliverHostedTask,runLocalTaskGit } from './hosted-delivery.js'
 import { createHostedItemRecorder } from './hosted-item-events.js'
 import { createHostedApprovalRouter } from './hosted-approval-router.js'
 import { createHostedAppServerTransport } from './hosted-app-server.js'
@@ -14,7 +14,7 @@ const valid = value => typeof value === 'string' && value.trim() && value.length
 
 export function openHostedTaskHost({
   root, key, serverId, authorize, resolveWorkspace, describeApproval, prepareEnvironment, deliveryForTask, describeProject,
-  connect, port, concurrency = 2, intervalMs = 1000, onError,
+  connect, port, verifyPreparedEnvironment, concurrency = 2, intervalMs = 1000, onError,
 }) {
   if (!valid(root) || !valid(serverId) || typeof authorize !== 'function' || typeof resolveWorkspace !== 'function') {
     throw new Error('Trusted project resolver and authorization policy are required')
@@ -26,7 +26,7 @@ export function openHostedTaskHost({
   const approval = createHostedApprovalRouter({ store, serverId, describeApproval })
   const items=createHostedItemRecorder({store,serverId})
   const transport = createHostedAppServerTransport({
-    connect, port, prepareEnvironment,
+    connect, port, prepareEnvironment, verifyPreparedEnvironment,
     loadRequest: (requestId, task) => requests.load(requestId, task),
     onServerRequest: message => approval.request(message),
     onNotification: message => {approval.notify(message);items.notify(message)},
@@ -119,7 +119,7 @@ export function openHostedTaskHost({
       },
       async list(context, projectId) {
         await permitted(context, projectId, 'read')
-        return store.listTasks(serverId).filter(task => task.projectId === projectId)
+        return store.listTasks(serverId, projectId)
       },
       async read(context, projectId, id) {
         return (await taskFor(context, projectId, id, 'read')).task
@@ -145,12 +145,13 @@ export function openHostedTaskHost({
       async previewDelivery(context,projectId,id,paths,message){
         const {task,actor}=await taskFor(context,projectId,id,'deliverPreview')
         if(!['completed','failed','cancelled'].includes(task.status)||typeof deliveryForTask!=='function')throw new Error('Delivery unavailable')
+        if(store.hasDeliveryLock(id))throw new Error('Task delivery already locked')
         const binding=await deliveryForTask(task)
         if(!binding?.destination||typeof message!=='string'||!message.trim())throw new Error('Invalid delivery request')
         const preview=await previewHostedDelivery({task,paths,run:binding.run})
         if(preview.diff.length+preview.newFileDiffs.reduce((n,[,diff])=>n+diff.length,0)>200000)throw new Error('Invalid delivery preview size; select fewer files')
         const destination={repository:binding.destination.repository,baseBranch:binding.destination.baseBranch}
-        const previewToken=store.createDeliveryPreview(id,preview.fingerprint,actor,preview.selected,destination,message)
+        const previewToken=store.createDeliveryPreview(id,preview.fingerprint,actor,preview.selected,destination,message,task)
         return {...preview,destination,message,previewToken}
       },
       async confirmDelivery(context,projectId,id,approval){
@@ -161,12 +162,57 @@ export function openHostedTaskHost({
         if(!binding?.destination||approval.destination?.repository!==binding.destination.repository||
           approval.destination?.baseBranch!==binding.destination.baseBranch)throw new Error('Delivery destination changed')
         const destination={repository:binding.destination.repository,baseBranch:binding.destination.baseBranch}
-        store.consumeDeliveryPreview(id,approval.previewToken,approval.fingerprint,actor,approval.selected,destination,approval.message)
+        const started=store.consumeDeliveryPreview(id,approval.previewToken,approval.fingerprint,actor,approval.selected,destination,approval.message,task)
+        const fingerprint=approval.fingerprint
+        let sequence=started.sequence
+        let receipt
         try{
-          return await deliverHostedTask({task,preview:approval,message:approval.message,destination:binding.destination,
+          receipt=await deliverHostedTask({task,preview:approval,message:approval.message,destination:binding.destination,
             publisher:binding.publisher,run:binding.run,
+            onProgress:async(phase,head)=>{sequence=store.recordDelivery(id,fingerprint,sequence,phase,head)},
             authorize:async exact=>exact.fingerprint===approval.fingerprint&&await authorize(context,{serverId,projectId,action:'deliver',taskId:id})===actor})
-        }finally{store.endDelivery(id,approval.fingerprint)}
+          store.endDelivery(id,fingerprint,sequence,receipt)
+          return receipt
+        }catch(error){
+          // Keep the lock when a write may already have happened. Only a
+          // failure before the first external phase can safely release it.
+          if(store.deliveryState(id)?.phase==='started'){
+            try{store.endDelivery(id,fingerprint,sequence)}catch{}
+          }
+          throw error
+        }
+      },
+      async checkDelivery(context,projectId,id){
+        const {task}=await taskFor(context,projectId,id,'read')
+        const state=store.deliveryState(id)
+        if(!state||state.phase==='legacy')return {status:'unconfirmed',phase:state?.phase||'none'}
+        if(state.phase==='delivered')return {status:'delivered',receipt:state.receipt}
+        const head=state.head
+        if(!['committing','committed','pushing','pushed','creatingPR'].includes(state.phase)||!head){
+          return {status:'unconfirmed',phase:state.phase}
+        }
+        const currentHead=(await runLocalTaskGit(task.workspace,['rev-parse','HEAD'])).stdout?.trim()
+        if(['committing','committed'].includes(state.phase)&&currentHead!==head)return {status:'unconfirmed',phase:state.phase}
+        if(typeof deliveryForTask!=='function')throw new Error('Delivery unavailable')
+        const binding=await deliveryForTask(task)
+        if(!binding||state.destination?.repository!==binding.destination?.repository||
+           state.destination?.baseBranch!==binding.destination?.baseBranch)throw new Error('Delivery destination changed')
+        const target={repository:binding.destination.repository,baseBranch:binding.destination.baseBranch,
+          branch:task.branch,head,message:''}
+        if(['pushing','pushed','creatingPR'].includes(state.phase)){
+          const remote=await binding.publisher.lookupBranch(target)
+          if(remote!==head)return {status:'unconfirmed',phase:state.phase}
+        }
+        if(state.phase==='creatingPR'){
+          const pr=await binding.publisher.findPullRequest(target)
+          if(!pr)return {status:'unconfirmed',phase:state.phase}
+          if(pr.branch!==target.branch||pr.baseBranch!==target.baseBranch||pr.head!==head||
+             typeof pr.url!=='string'||!pr.url.startsWith('https://'))throw new Error('Pull request identity mismatch')
+          const receipt={head,branch:target.branch,url:pr.url}
+          store.endDelivery(id,state.fingerprint,state.sequence,receipt)
+          return {status:'delivered',receipt}
+        }
+        return {status:'unconfirmed',phase:state.phase}
       },
       async approvals(context, projectId, id) {
         await taskFor(context, projectId, id, 'readApproval')

@@ -25,10 +25,12 @@ function fixture(t, start, extra = {}) {
         calls.push({ method, params })
         if (method === 'turn/interrupt') return extra.onInterrupt?.()
         if (method === 'turn/steer') return extra.onSteer?.(params, { send, done })
-        if (method === 'thread/read') return extra.onRead?.() || { thread: { id: 'th', turns: [
+        if (method === 'thread/read') return extra.onRead?.(params) || { thread: { id: 'th', cwd: '/app', turns: [
           { id: 't', status: 'interrupted' },
         ] } }
-        if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'th', turns: [] } }
+        if (method === 'thread/start' || method === 'thread/resume') {
+          return extra.onOpen?.(method) || { thread: { id: 'th', cwd: '/app', turns: [] } }
+        }
         if (method === 'turn/start') {
           await start({ send, done, socket })
           return { turn: { id: 't', status: 'inProgress' } }
@@ -42,6 +44,36 @@ function fixture(t, start, extra = {}) {
   }))
   return { calls, run }
 }
+
+test('a thread cannot be resumed into a different or unverified project', async t => {
+  for (const cwd of [undefined, '/App', '/other/app', '/app/task']) {
+    const { run, calls } = fixture(t, assert.fail, {
+      threadId: 'th', onRead: () => ({ thread: { id: 'th', cwd } }),
+    })
+    await assert.rejects(run(), /workspace mismatch/)
+    assert.deepEqual(calls.map(c => c.method), ['thread/read'])
+    closeTurnConnections()
+  }
+})
+
+test('start without a directory requires a matching read before sending the prompt', async t => {
+  const { run, calls } = fixture(t, ({ done }) => done(), {
+    onOpen: () => ({ thread: { id: 'th' } }),
+    onRead: () => ({ thread: { id: 'th', cwd: '/app', turns: [] } }),
+  })
+  await run()
+  assert.deepEqual(calls.map(c => c.method), ['thread/start', 'thread/read', 'turn/start', 'thread/unsubscribe'])
+})
+
+test('a reconnect with no directory evidence cannot reactivate a mapped thread', async t => {
+  const { run, calls } = fixture(t, ({ socket }) => socket.onClose(), {
+    target: { serverId: 'server', remotePath: '/app', mappingId: 'grant' },
+    onRead: () => ({ thread: { id: 'th', turns: [{ id: 't', status: 'inProgress' }] } }),
+  })
+  await assert.rejects(run(), /workspace mismatch/)
+  assert.deepEqual(calls.map(c => c.method), ['thread/start', 'turn/start', 'thread/read'])
+  assert.equal(turnSnapshot('s').status, 'unknown')
+})
 
 test('a session imported after startup resumes its original thread with only the follow-up', async t => {
   const old = process.env.DSH_HOME
@@ -66,9 +98,10 @@ test('a session imported after startup resumes its original thread with only the
     threadId, prompt, onThread: id => threads.set('s', id),
   })
   await run()
-  assert.equal(calls[0].method, 'thread/resume')
-  assert.equal(calls[0].params.threadId, 'th')
-  assert.deepEqual(calls[1].params.input, [{ type: 'text', text: 'continue' }])
+  assert.deepEqual(calls[0], { method: 'thread/read', params: { threadId: 'th', includeTurns: false } })
+  assert.equal(calls[1].method, 'thread/resume')
+  assert.equal(calls[1].params.threadId, 'th')
+  assert.deepEqual(calls[2].params.input, [{ type: 'text', text: 'continue' }])
   assert.equal(createThreadStore().get('another'), 'second')
   assert.equal(threads.get('s'), 'th')
   threads.delete('s')
@@ -84,7 +117,7 @@ test('reattaching after unload streams a fast reply without starting another tur
   let completed
   const { run, calls } = fixture(t, assert.fail, {
     threadId: 'th', resumeTurnId: 't', idleMs: 1000,
-    onRead: () => ({ thread: { id: 'th', turns: [{ id: 't', status: 'inProgress' }] } }),
+    onRead: () => ({ thread: { id: 'th', cwd: '/app', turns: [{ id: 't', status: 'inProgress' }] } }),
     onSteer(params, { send, done }) {
       assert.equal(params.expectedTurnId, 't')
       send('item/completed', { item: { type: 'agentMessage', id: 'answer', text: 'done' } })
@@ -96,27 +129,27 @@ test('reattaching after unload streams a fast reply without starting another tur
   assert.deepEqual(events.map(e => e.type), ['item.completed', 'turn.completed'])
   assert.equal(events[0].item.text, 'done')
   assert.deepEqual(completed, ['th', 't'])
-  assert.deepEqual(calls.map(c => c.method), ['thread/resume', 'thread/read', 'turn/steer', 'thread/unsubscribe'])
-  assert.deepEqual(calls[0].params, { threadId: 'th' })
+  assert.deepEqual(calls.map(c => c.method), ['thread/read', 'thread/resume', 'thread/read', 'turn/steer', 'thread/unsubscribe'])
+  assert.deepEqual(calls[1].params, { threadId: 'th' })
 })
 
 test('lost steering acknowledgement during reattachment never retries the prompt', async t => {
   const { run, calls } = fixture(t, assert.fail, {
     threadId: 'th', resumeTurnId: 't',
-    onRead: () => ({ thread: { id: 'th', turns: [{ id: 't', status: 'inProgress' }] } }),
+    onRead: () => ({ thread: { id: 'th', cwd: '/app', turns: [{ id: 't', status: 'inProgress' }] } }),
     onSteer() { throw new Error('lost acknowledgement') },
   })
   await assert.rejects(run(), /lost acknowledgement/)
-  assert.deepEqual(calls.map(c => c.method), ['thread/resume', 'thread/read', 'turn/steer', 'thread/unsubscribe'])
+  assert.deepEqual(calls.map(c => c.method), ['thread/read', 'thread/resume', 'thread/read', 'turn/steer', 'thread/unsubscribe'])
 })
 
 test('reattaching never submits input to a replacement turn', async t => {
   const { run, calls } = fixture(t, assert.fail, {
     threadId: 'th', resumeTurnId: 't',
-    onRead: () => ({ thread: { id: 'th', turns: [{ id: 'new', status: 'inProgress' }] } }),
+    onRead: () => ({ thread: { id: 'th', cwd: '/app', turns: [{ id: 'new', status: 'inProgress' }] } }),
   })
   await assert.rejects(run(), { code: 'TURN_CHANGED' })
-  assert.deepEqual(calls.map(c => c.method), ['thread/resume', 'thread/read', 'thread/unsubscribe'])
+  assert.deepEqual(calls.map(c => c.method), ['thread/read', 'thread/resume', 'thread/read', 'thread/unsubscribe'])
 })
 
 test('resuming a loaded thread applies the live DSH selection to each turn', async t => {

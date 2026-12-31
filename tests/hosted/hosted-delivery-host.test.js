@@ -8,14 +8,15 @@ import {spawnSync} from 'node:child_process'
 import {openHostedTaskHost} from '../../src/hosted/hosted-task-host.js'
 import {ensureHostedWorkspace} from '../../src/hosted/hosted-workspace.js'
 
-test('hosted delivery requires exact owner preview token and explicitly confirmed destination',async t=>{
+for (const lost of [false,true]) test(lost?'lost PR acknowledgement survives restart without republishing':'hosted delivery requires exact owner preview token and explicitly confirmed destination',async t=>{
  const root=mkdtempSync(join(tmpdir(),'dsh-delivery-host-')),source=join(root,'repo')
  mkdirSync(source)
  const git=(cwd,...args)=>{const r=spawnSync('git',args,{cwd,encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout.trim()}
  git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid')
  writeFileSync(join(source,'file'),'base');git(source,'add','.');git(source,'commit','-m','base')
  let turnStatus='inProgress',worktree,remoteHead=null,pr=null,pushes=0
- const host=openHostedTaskHost({
+ let creates=0
+ const config={
   root:join(root,'state'),key:randomBytes(32),serverId:'remote',
   authorize(context,capability){return context==='owner'&&capability.projectId==='repo'?'owner':null},
   resolveWorkspace:async({requestId,projectId})=>{worktree=await ensureHostedWorkspace({sourceRoot:source,taskRoot:join(root,'tasks'),requestId,projectId});return worktree},
@@ -29,9 +30,15 @@ test('hosted delivery requires exact owner preview token and explicitly confirme
    async lookupBranch(){return remoteHead},
    async pushBranch(args){pushes++;remoteHead=args.head},
    async findPullRequest(){return pr},
-   async createPullRequest(args){return pr={branch:args.branch,baseBranch:args.baseBranch,head:args.head,url:'https://github.com/owner/repo/pull/1'}},
+   async createPullRequest(args){
+    creates++
+    pr={branch:args.branch,baseBranch:args.baseBranch,head:args.head,url:'https://github.com/owner/repo/pull/1'}
+    if(lost)throw new Error('lost response')
+    return pr
+   },
   }}),
- })
+ }
+ let host=openHostedTaskHost(config)
  t.after(async()=>{await host.close();rmSync(root,{recursive:true,force:true})})
  const task=await host.api.enqueue('owner','repo','request',{input:[{type:'text',text:'work'}]})
  await host.tick()
@@ -49,7 +56,30 @@ test('hosted delivery requires exact owner preview token and explicitly confirme
  await assert.rejects(()=>host.api.confirmDelivery('owner','repo',task.id,{...confirmation,confirmed:false}),/confirmation/)
  await assert.rejects(()=>host.api.confirmDelivery('owner','repo',task.id,{...confirmation,message:'changed after preview'}),/preview expired or changed/)
  assert.equal(pushes,0)
- const delivered=await host.api.confirmDelivery('owner','repo',task.id,confirmation)
+ const confirm=()=>host.api.confirmDelivery('owner','repo',task.id,confirmation)
+ let delivered
+ if(lost){
+  await assert.rejects(confirm(),/lost response/)
+  await host.close()
+  host=openHostedTaskHost(config)
+  await assert.rejects(host.api.checkDelivery('guest','repo',task.id),/denied/)
+  const check=()=>host.api.checkDelivery('owner','repo',task.id)
+  const original=pr
+  pr=null
+  assert.equal((await check()).status,'unconfirmed')
+  await assert.rejects(host.api.previewDelivery('owner','repo',task.id,['file'],'again'),/locked/)
+  pr={...original,head:'a'.repeat(40)}
+  await assert.rejects(check(),/identity/)
+  pr=original
+  delivered=(await check()).receipt
+  assert.deepEqual((await check()).receipt,delivered)
+  assert.equal(git(worktree.cwd,'rev-list','--count','HEAD'),'2')
+ }else delivered=await confirm()
+ assert.equal(creates,1)
+ assert.deepEqual((await host.api.checkDelivery('owner','repo',task.id)).receipt,delivered)
+ const events=await host.api.events('owner','repo',task.id,0,100)
+ assert.deepEqual(events.filter(e=>e.type==='deliveryProgress').map(e=>e.phase),['committing','committed','pushing','pushed','creatingPR'])
+ assert.doesNotMatch(JSON.stringify(events),/owner\/repo|approved change|github\.com/)
  assert.equal(delivered.url,'https://github.com/owner/repo/pull/1')
  assert.equal(pushes,1)
  await assert.rejects(()=>host.api.confirmDelivery('owner','repo',task.id,confirmation),/preview expired or changed/)

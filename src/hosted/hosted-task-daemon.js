@@ -96,6 +96,16 @@ export async function startHostedTaskDaemon(config, {
       }
       return runners.get(project.id)
     }
+    async function environmentVersionFor(project, workspace) {
+      if (!project) throw new Error('Task project unavailable')
+      if (!project.environment) return project.environmentVersion
+      const { config } = project.environment
+      const runtime = await (await runnerFor(project)).probeRuntime(config.runtime.name)
+      const plan = await planHostedEnvironment(config, {
+        workspace, platform: runtime.platform, arch: runtime.arch, runtimeVersion: runtime.version,
+      })
+      return plan.cacheKey
+    }
     const prepareConfiguredEnvironment=async task=>{
       const project=projects.get(task.projectId)
       if(project?.environment){
@@ -109,6 +119,8 @@ export async function startHostedTaskDaemon(config, {
     host = openHostedTaskHost({
       root: config.stateRoot, key, serverId: config.serverId, port: appServerPort,
       connect, prepareEnvironment:prepareConfiguredEnvironment, describeApproval, concurrency, intervalMs, onError,
+      verifyPreparedEnvironment: async task =>
+        await environmentVersionFor(projects.get(task.projectId), task.workspace) === task.environmentVersion,
       authorize(identity, capability) {
         const project = projects.get(capability.projectId)
         return identity && identities.has(identity) && identity.projectId === capability.projectId &&
@@ -128,12 +140,7 @@ export async function startHostedTaskDaemon(config, {
         const project = projects.get(projectId)
         if (!project) throw new Error('Task project unavailable')
         const workspace=await ensureHostedWorkspace({projectId,requestId,sourceRoot:project.sourceRoot,taskRoot:project.taskRoot})
-        let environmentVersion=project.environmentVersion
-        if(project.environment){
-          const runtime=await (await runnerFor(project)).probeRuntime(project.environment.config.runtime.name)
-          const plan=await planHostedEnvironment(project.environment.config,{workspace:workspace.cwd,platform:runtime.platform,arch:runtime.arch,runtimeVersion:runtime.version})
-          environmentVersion=plan.cacheKey
-        }
+        const environmentVersion = await environmentVersionFor(project, workspace.cwd)
         return {...workspace,environmentVersion}
       },
     })

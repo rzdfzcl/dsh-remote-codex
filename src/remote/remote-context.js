@@ -89,7 +89,18 @@ export async function resolveRemoteTarget(ctx, options = {}) {
   const target = await targetFromServer(ctx, server, meta)
   if (target && meta?.mapping) {
     target.mappingId = meta.mapping.id
-    if (options.requireMount) target.mountSignal = await connectMapping(server, target, meta.mapping)
+    if (options.requireMount) {
+      const signal = await connectMapping(server, target, meta.mapping)
+      target.mountSignal = signal
+      // Reuse the live transport's proof probe. An old Goal must never
+      // initiate a fresh mount or follow a replacement transport.
+      target.verifyMount = async () => {
+        signal.throwIfAborted()
+        const current = await connectMapping(server, target, meta.mapping)
+        signal.throwIfAborted()
+        if (current !== signal) throw new Error('Local mapping changed. Reopen the project.')
+      }
+    }
   }
   return target
 }

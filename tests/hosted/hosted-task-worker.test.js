@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openHostedTaskStore } from '../../src/hosted/hosted-task-store.js'
 import { createHostedTaskWorker } from '../../src/hosted/hosted-task-worker.js'
+import { createHostedAppServerTransport } from '../../src/hosted/hosted-app-server.js'
 
 function setup(t, adapter = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-worker-'))
@@ -47,6 +48,15 @@ test('worker persists intent before starting, and explicitly reconciles matching
   assert.equal(recovered.turnId, 'exact-turn')
   assert.deepEqual(f.calls, ['read'])
   assert.equal(f.store.getTask(f.second.id).status, 'queued')
+})
+
+test('recovery skips queued and terminal history without listing every task', async t => {
+  const f = setup(t)
+  f.store.requestCancel(f.first.id)
+  t.mock.method(f.store, 'listTasks', () => assert.fail('unexpected history scan'))
+  assert.deepEqual(await f.worker.recover('server'), [])
+  await f.worker.dispatchOne('server', 1)
+  assert.deepEqual((await f.worker.recover('server')).map(task => task.id), [f.second.id])
 })
 
 test('failed acknowledgement does not retry on restart or release the slot', async t => {
@@ -99,13 +109,74 @@ test('duplicate interrupt requests are not sent again, including after process r
 })
 
 test('explicit pre-submission connection outage requeues without a turn mutation', async t => {
-  const f = setup(t, { async prepare() { throw Object.assign(new Error('unavailable'), { code:'HOSTED_CONNECTION_UNAVAILABLE' }) } })
+  const f = setup(t, { preparationCheckpoints: true, async prepare() { throw Object.assign(new Error('unavailable'), { code:'HOSTED_CONNECTION_UNAVAILABLE' }) } })
   const queued = await f.worker.dispatchOne('server', 1)
   assert.equal(queued.status, 'queued')
   assert.equal(f.store.getTask(queued.id).turnId, null)
   assert.deepEqual(f.calls, [])
   assert.equal(f.store.getTask(f.second.id).status,'queued')
 })
+
+test('a completed environment survives connection retries and restart but not a new round', async t => {
+  const f = setup(t)
+  f.store.requestCancel(f.first.id)
+  f.store.requestCancel(f.second.id)
+  const task = f.store.enqueue('with-env', {
+    serverId: 'server', projectId: 'repo', workspace: '/repo', environmentVersion: 'v1',
+  })
+  let attempts = 0, starts = 0
+  const prepared = []
+  function worker() {
+    const transport = createHostedAppServerTransport({
+      loadRequest: requestId => ({ requestId, input: [{ type: 'text', text: 'work' }] }),
+      onServerRequest: assert.fail,
+      async prepareEnvironment(task) {
+        prepared.push(task.requestId)
+        return { cacheKey: 'v1' }
+      },
+      async connect() {
+        if (++attempts <= 2) throw new Error('offline')
+        return {
+          close() {},
+          async request(method) {
+            if (method === 'turn/start') return { turn: { id: 'turn-' + ++starts } }
+            return { thread: { id: 'thread', cwd: '/repo', turns: [] } }
+          },
+        }
+      },
+    })
+    t.after(() => transport.close())
+    return createHostedTaskWorker(f.store, transport)
+  }
+  assert.equal((await worker().dispatchOne('server', 1)).status, 'queued')
+  f.restart()
+  const resumed = worker()
+  assert.equal((await resumed.dispatchOne('server', 1)).status, 'queued')
+  assert.deepEqual(prepared, ['with-env'])
+  assert.equal(starts, 0)
+  assert.equal((await resumed.dispatchOne('server', 1)).turnId, 'turn-1')
+  f.store.finishTurn(task.id, 'thread', 'turn-1', 'completed')
+  f.store.appendRound(task.id, 'follow-up')
+  assert.equal((await resumed.dispatchOne('server', 1)).turnId, 'turn-2')
+  assert.deepEqual(prepared, ['with-env', 'follow-up'])
+})
+
+for (const phase of ['adapter', 'environment', 'thread']) {
+  test('a connection error during ' + phase + ' cannot replay unverified preparation', async t => {
+    const f = setup(t, {
+      preparationCheckpoints: phase !== 'adapter',
+      async prepare(task, checkpoint) {
+        if (phase !== 'adapter') checkpoint(phase)
+        throw Object.assign(new Error('offline'), { code: 'HOSTED_CONNECTION_UNAVAILABLE' })
+      },
+    })
+    const review = await f.worker.dispatchOne('server', 1)
+    assert.equal(review.preparationReview, phase)
+    f.restart()
+    assert.deepEqual((await f.worker.recover('server'))[0], review)
+    assert.equal(await f.worker.dispatchOne('server', 1), null)
+  })
+}
 
 test('lost acknowledgement reconciles exact correlated turn after restart without another submission',async t=>{
   let exact=false, status='inProgress'

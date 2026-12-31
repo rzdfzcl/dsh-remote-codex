@@ -101,7 +101,7 @@ test('real loopback lost turn/start reply reconciles a server-echoed clientId wi
   writeFileSync(join(source,'file'),'base');git('add','.');git('commit','-m','base')
   const wss=new WebSocketServer({host:'127.0.0.1',port:0})
   await new Promise(resolve=>wss.once('listening',resolve))
-  let starts=0,thread,allowRecovery=false
+  let starts=0,thread,allowRecovery=false,finalPages=0
   wss.on('connection',socket=>{
     socket.on('message',bytes=>{
       const m=JSON.parse(bytes.toString())
@@ -122,7 +122,16 @@ test('real loopback lost turn/start reply reconciles a server-echoed clientId wi
         return
       }
       if(m.method==='thread/read'||m.method==='thread/resume'){
-        return reply({thread:allowRecovery?thread:{...thread,turns:[]}})
+        return reply({thread:{...thread,turns:[]}})
+      }
+      if(m.method==='thread/turns/list'){
+        if(!allowRecovery)return reply({data:[]})
+        assert.equal(m.params.threadId,'thread')
+        assert.equal(m.params.itemsView,'full')
+        if(!m.params.cursor)return reply({data:[{id:'old',status:'completed',items:[]}],nextCursor:'last'})
+        assert.equal(m.params.cursor,'last')
+        finalPages++
+        return reply({data:thread.turns,nextCursor:null})
       }
     })
   })
@@ -153,5 +162,6 @@ test('real loopback lost turn/start reply reconciles a server-echoed clientId wi
   thread.turns[0].status='completed'
   thread.status={type:'idle'}
   await until(async()=> (await second.client.read('project',task.id)).status==='completed','terminal task')
+  assert.ok(finalPages >= 2)
   assert.equal(starts,1)
 })
