@@ -79,6 +79,33 @@ test('DSH workspace file preview runs the SSH reader only for registered project
       return { ...result, exitCode: result.status }
     }))
   assert.equal(await service.read({ workspaceRoot: temp }, name, {}), 'local')
+  // Sidebar uses the displayed path, while the host can supply the canonical
+  // session directory. Neither the listing nor the preview should hit disk there.
+  const alias = join(temp, 'profile-link')
+  symlinkSync(temp, alias, 'junction')
+  const displayed = join(alias, 'codex-workspaces', server.dirName, 'project')
+  const sidebar = { sessionId: 'sidebar', roots: [{ host: { kind: 'local' }, rootDir: displayed }] }
+  const location = Object.freeze({ path: cwd })
+  const feed = service.changes(sidebar, location)
+  assert.equal((await feed.next()).value.kind, 'ready')
+  const listing = await service.list(sidebar, location)
+  assert.deepEqual(listing.entries, [{ name: 'src', type: 'directory' }])
+  assert.deepEqual(requests, ['observe'])
+  await feed.return()
+  writeFileSync(join(root, 'remote-only.txt'), 'created after initial listing')
+  assert.ok((await service.list(sidebar, location)).entries.some(e => e.name === 'remote-only.txt'))
+  rmSync(join(root, 'remote-only.txt'))
+  assert.ok((await service.list(sidebar, { path: cwd + '/src' })).entries.some(e => e.name === 'image.png'))
+  const doc = { path: cwd + '/' + name }
+  assert.equal((await service.stat(sidebar, doc)).bytes, 15)
+  assert.equal((await service.read(sidebar, doc, {})).text, 'abc\n文字')
+  const resource = await service.readBytes(sidebar, { path: 'image.png' }, { baseFile: doc.path })
+  assert.deepEqual([...resource.data], [0, 255, 12])
+  assert.equal(await service.list(sidebar, { path: cwd, hostId: 'other' }), 'local')
+  const other = { sessionId: 'sidebar', roots: [{ host: { kind: 'exec-host', id: 'other' }, rootDir: cwd }] }
+  assert.equal(await service.list(other, location), 'local')
+  assert.equal((await service.changes(other, location).next()).value.kind, 'local')
+  requests.length = 0
   const controller = new AbortController()
   const changes = service.changes(scope, join(cwd, 'src'), controller.signal)
   assert.deepEqual((await changes.next()).value, { kind: 'ready' })

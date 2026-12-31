@@ -1,6 +1,6 @@
 import timers from 'node:timers/promises'
-import { readFileSync } from 'node:fs'
-import { dirname, isAbsolute, relative, sep } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { findServer, readCodexWorkspaceMeta, serverWorkspaceDir, workspaceRoot } from './server-config.js'
 import { resolveRemoteTarget } from '../remote/remote-context.js'
 import { runSshCollect } from '../remote/remote-ssh.js'
@@ -30,13 +30,39 @@ export function installMappedReveal(service) {
 
 const reader = readFileSync(new URL('../remote/read-workspace.cjs', import.meta.url), 'utf8')
 
-// DSH may send a path already expanded against the local placeholder.
+// The sidebar builds absolute child paths from the session's displayed cwd.
+// The host may have canonicalized that cwd (junctions, Windows short names).
+function sameDirectory(a, b) {
+  if (relative(a, b) === '') return true
+  try { return relative(realpathSync.native(a), realpathSync.native(b)) === '' }
+  catch { return false }
+}
+
 function projectPath(cwd, path) {
   if (typeof path !== 'string') throw new Error('Invalid workspace path')
   if (!isAbsolute(path)) return path
-  const rel = relative(cwd, path)
-  if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return path
-  return rel.split(sep).join('/') || '.'
+  function child(root) {
+    const rel = relative(root, path)
+    if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return
+    return rel.split(sep).join('/') || '.'
+  }
+  const direct = child(cwd)
+  if (direct !== undefined) return direct
+  // Only resolve trusted roots locally. Children exist on the SSH host.
+  const registered = join(workspaceRoot(), basename(dirname(resolve(cwd))), basename(cwd))
+  if (sameDirectory(registered, cwd)) {
+    return child(registered) ?? child(realpathSync.native(cwd)) ?? path
+  }
+  return path
+}
+
+// DSH 0.4 passes a WorkspaceLocation. Native calls must retain its host
+// selection and any other fields, including when translating SSHFS paths.
+function mappedLocation(location, cwd) {
+  const path = typeof location === 'string' ? location : location?.path
+  const local = mappedRevealPath(path, cwd)
+  if (local === path) return location
+  return typeof location === 'string' ? local : { ...location, path: local }
 }
 
 export async function remoteFile(target, request, signal, run = runSshCollect) {
@@ -63,15 +89,25 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
   // Hand off the initial snapshot to the first request following ready.
   // Never reuse it across workspaces, endpoints or subsequent refreshes.
   const snapshots = new Map()
+  function scopeRoot(scope, location) {
+    if (location?.hostId !== undefined) return
+    // The gateway supplies authorized roots. Never infer a local binding
+    // from the session header when a host-specific scope was supplied.
+    if (scope?.roots !== undefined) {
+      const local = scope.roots.filter(root => root.host.kind === 'local')
+      return local.length === 1 ? local[0].rootDir : undefined
+    }
+    return scope?.workspaceRoot
+  }
   function remoteMeta(cwd) {
-    if (!cwd || relative(workspaceRoot(), dirname(dirname(cwd))) !== '') return
+    if (!cwd || !sameDirectory(workspaceRoot(), dirname(dirname(resolve(cwd))))) return
     const meta = readCodexWorkspaceMeta(cwd)
     if (meta?.remotePath && !meta.mapping) return meta
   }
 
-  async function bind(scope, cwd, meta) {
+  async function bind(scope, cwd, meta, location) {
     const server = findServer(ctx, meta.serverId)
-    if (!server || relative(serverWorkspaceDir(server), dirname(cwd)) !== '') {
+    if (!server || !sameDirectory(serverWorkspaceDir(server), dirname(resolve(cwd)))) {
       throw new Error('Unknown remote workspace')
     }
     const project = await resolveRemoteTarget(ctx, { sessionCwd: cwd })
@@ -82,7 +118,7 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
     function checkBinding() {
       const current = readCodexWorkspaceMeta(cwd)
       const endpoint = findServer(ctx, server.id)
-      if (disposed || scope.workspaceRoot !== cwd || scope.sessionId !== sessionId || !project || !endpoint ||
+      if (disposed || scopeRoot(scope, location) !== cwd || scope.sessionId !== sessionId || !project || !endpoint ||
           current?.mapping || current?.serverId !== server.id || current.remotePath !== meta.remotePath ||
           target.serverId !== server.id || project.remotePath !== meta.remotePath || previewRoot() !== target.remotePath ||
           endpoint.dirName !== server.dirName ||
@@ -121,18 +157,19 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
     const original = files[op]
     if (typeof original !== 'function') continue
     const descriptor = Object.getOwnPropertyDescriptor(files, op)
-    const wrapped = op === 'changes' ? async function* (scope, path, signal) {
-      const cwd = scope?.workspaceRoot
+    const wrapped = op === 'changes' ? async function* (scope, location, signal) {
+      const cwd = scopeRoot(scope, location)
       const meta = remoteMeta(cwd)
       if (!meta) {
-        yield* original.call(this, scope, cwd ? mappedRevealPath(path, cwd) : path, signal)
+        yield* original.call(this, scope, cwd ? mappedLocation(location, cwd) : location, signal)
         return
       }
       // DSH starts the initial directory listing only after the ready frame.
       const stop = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])])
       if (stop.aborted) return
       try {
-        const query = await bind(scope, cwd, meta)
+        const path = typeof location === 'string' ? location : location.path
+        const query = await bind(scope, cwd, meta, location)
         const request = { op: 'observe', path: projectPath(cwd, path) }
         let previous = await query({ ...request, initial: true, maxEntries: files.config.maxEntries }, stop)
         if (stop.aborted) return
@@ -151,8 +188,8 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
           if (snapshot.signal === stop) snapshots.delete(key)
         }
       }
-    } : async function (scope, path, ...args) {
-      const cwd = scope?.workspaceRoot
+    } : async function (scope, location, ...args) {
+      const cwd = scopeRoot(scope, location)
       if (!cwd) return original.apply(this, arguments)
       const meta = remoteMeta(cwd)
       if (!meta) {
@@ -160,11 +197,12 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
           const baseFile = mappedRevealPath(args[0].baseFile, cwd)
           if (baseFile !== args[0].baseFile) args[0] = { ...args[0], baseFile }
         } else {
-          path = mappedRevealPath(path, cwd)
+          location = mappedLocation(location, cwd)
         }
-        return original.call(this, scope, path, ...args)
+        return original.call(this, scope, location, ...args)
       }
-      const query = await bind(scope, cwd, meta)
+      const path = typeof location === 'string' ? location : location.path
+      const query = await bind(scope, cwd, meta, location)
       const { maxBytes, maxLines, maxEntries, maxFileBytes } = files.config
       const request = { op, path: projectPath(cwd, path), maxBytes, maxEntries, maxFileBytes }
       const options = args[0] ?? {}

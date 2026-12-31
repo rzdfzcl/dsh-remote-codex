@@ -473,6 +473,12 @@ for (const remotePath of ['/data', 'D:\\My Projects']) {
     const scope = { workspaceRoot: root }
     const restore = installRemoteFiles({}, files)
     assert.equal(await files.stat(scope, path), file)
+    const modern = { sessionId: 'mapped', roots: [{ host: { kind: 'local' }, rootDir: root }] }
+    const location = Object.freeze({ path })
+    assert.deepEqual(await files.stat(modern, location), { path: file })
+    assert.deepEqual((await files.changes(modern, location).next()).value, { path: file })
+    const hosted = { path, hostId: 'other' }
+    assert.equal(await files.stat(modern, hosted), hosted)
     assert.equal(await files.read(scope, path), 'example')
     if (remotePath.startsWith('D:')) {
       const extended = '\\\\?\\' + mapping.remotePath + '\\a b.txt'
