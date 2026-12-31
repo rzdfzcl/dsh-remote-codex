@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { hydrateThread, openCodexAppServerConnection, withCurrentServer, openThreadConnection, readTerminalTurn } from '../remote/remote-projects.js'
+import { hydrateThread, openCodexAppServerConnection, withCurrentServer, openThreadConnection, readTerminalTurn, operateLiveTurn } from '../remote/remote-projects.js'
 import { assertProjectDirectory } from '../projects/project-path.js'
 import { attachTurnApprovals } from './codex-approvals.js'
 
@@ -111,7 +111,7 @@ function timeout(value, fallback) {
 export async function* runAppTurn({
   target, sessionId, threadId, prompt, images = [], model, effort, permissions = {},
   signal, activity, ctx, prepareSteerImages, onThread, onStarted, onComplete, connect = openCodexAppServerConnection,
-  recoverTerminal = readTerminalTurn,
+  recoverTerminal = readTerminalTurn, resumeTurnId,
   idleMs = timeout(process.env.DSH_REMOTE_CODEX_IDLE_MS, 1800000),
   totalMs = timeout(process.env.DSH_REMOTE_CODEX_TOTAL_MS, 0),
 }) {
@@ -230,10 +230,11 @@ export async function* runAppTurn({
   try {
     let connection
     try {
-      server = await acquireServer(target, connect, epoch)
+      server = await acquireServer(target, connect, epoch, resumeTurnId ? threadId : undefined)
       connection = await server.ready
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted()
+      if (resumeTurnId) throw error
       return false
     }
     signal?.throwIfAborted()
@@ -250,10 +251,10 @@ export async function* runAppTurn({
     let thread
     try {
       const result = await connection.request(threadId ? 'thread/resume' : 'thread/start',
-        threadId ? { ...config, threadId } : config)
+        threadId ? { ...(resumeTurnId ? {} : config), threadId } : config)
       thread = result.thread
     } catch (error) {
-      if (error.rpcCode === -32601) return false
+      if (!resumeTurnId && error.rpcCode === -32601) return false
       throw error
     }
     if (!thread?.id || (threadId && thread.id !== threadId)) throw new Error('Unexpected remote thread.')
@@ -262,7 +263,7 @@ export async function* runAppTurn({
       assertProjectDirectory(target.remotePath, thread.cwd)
       // Interrupt acknowledgement can precede the thread becoming idle.
       const previous = snapshots.get(sessionId)
-      if (previous?.status === 'interrupted' && previous.threadId === thread.id) {
+      if (!resumeTurnId && previous?.status === 'interrupted' && previous.threadId === thread.id) {
         for (const wait of [100, 200, 400, 800]) {
           const last = thread.turns?.at(-1)
           if (last?.id !== previous.turnId || (last.status !== 'inProgress' && thread.status?.type !== 'active')) break
@@ -272,7 +273,7 @@ export async function* runAppTurn({
           thread = result.thread
         }
       }
-      if (thread.status?.type === 'active' || thread.turns?.at(-1)?.status === 'inProgress') {
+      if (!resumeTurnId && (thread.status?.type === 'active' || thread.turns?.at(-1)?.status === 'inProgress')) {
         throw new Error('Remote thread is already busy.')
       }
     } catch (error) {
@@ -281,27 +282,38 @@ export async function* runAppTurn({
     }
     threadId = thread.id
     bind(connection.request)
-    await onThread(threadId)
-    signal?.throwIfAborted()
-    if (server.closed) throw new Error('Remote Codex connection closed before turn submission.')
-    state = { threadId, status: 'running' }
+    if (resumeTurnId) {
+      // Recheck the writer after subscribing. Never replay the prompt via turn/start.
+      route.id = resumeTurnId
+      await operateLiveTurn(connection.request, threadId, {
+        action: 'steer', turnId: resumeTurnId, text: prompt, cwd: target.remotePath,
+      }, signal)
+    } else {
+      await onThread(threadId)
+      signal?.throwIfAborted()
+      if (server.closed) throw new Error('Remote Codex connection closed before turn submission.')
+    }
+    state = { threadId, status: 'running', ...(resumeTurnId && { turnId: resumeTurnId }) }
     snapshots.set(sessionId, state)
     signal?.addEventListener('abort', abort)
+    if (signal?.aborted) abort()
     if (totalMs) total = setTimeout(() => stop(new Error('Remote Codex total timeout.')), totalMs)
-    const input = [{ type: 'text', text: prompt }, ...images.map(path => ({ type: 'localImage', path }))]
-    // A loaded thread can retain its previous settings across thread/resume.
-    const type = sandboxTypes[permissions.sandbox]
-    const { turn } = await connection.request('turn/start', {
-      threadId, input, effort: effort || undefined,
-      ...(type && { sandboxPolicy: { type } }),
-      ...approvalSettings,
-    })
-    if (!turn?.id) throw new Error('Missing remote turn id.')
-    state.turnId = route.id = turn.id
-    onStarted?.(threadId, route.id)
-    if (turn.status && turn.status !== 'inProgress') {
-      for (const item of turn.items || []) route.push({ method: 'item/completed', params: { turnId: turn.id, item } })
-      route.push({ method: 'turn/completed', params: { turn } })
+    if (!resumeTurnId) {
+      const input = [{ type: 'text', text: prompt }, ...images.map(path => ({ type: 'localImage', path }))]
+      // A loaded thread can retain its previous settings across thread/resume.
+      const type = sandboxTypes[permissions.sandbox]
+      const { turn } = await connection.request('turn/start', {
+        threadId, input, effort: effort || undefined,
+        ...(type && { sandboxPolicy: { type } }),
+        ...approvalSettings,
+      })
+      if (!turn?.id) throw new Error('Missing remote turn id.')
+      state.turnId = route.id = turn.id
+      onStarted?.(threadId, route.id)
+      if (turn.status && turn.status !== 'inProgress') {
+        for (const item of turn.items || []) route.push({ method: 'item/completed', params: { turnId: turn.id, item } })
+        route.push({ method: 'turn/completed', params: { turn } })
+      }
     }
     // DSH normally claims steering input between model calls. A remote
     // turn spans one call, so wake the same serialized notification loop.

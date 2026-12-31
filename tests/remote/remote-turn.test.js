@@ -41,6 +41,14 @@ test('reject stale IDs, finished turns, idle threads and empty input before writ
   }
 })
 
+test('composer defers steering its own pending turn until subscribed', async () => {
+  const { calls, request } = fixture()
+  const connect = async () => ({ request, close() {} })
+  assert.deepEqual(await steerComposerText({}, 'a', 'continue', undefined, connect, undefined, 't1'),
+    { resumeTurnId: 't1' })
+  assert.deepEqual(calls.map(([method]) => method), ['thread/read'])
+})
+
 test('status is read only', async () => {
   const { calls, run } = fixture()
   assert.equal((await run({ action: 'status' })).turnId, 't1')

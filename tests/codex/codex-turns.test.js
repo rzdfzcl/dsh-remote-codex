@@ -18,7 +18,7 @@ function fixture(t, start, extra = {}) {
       async request(method, params) {
         calls.push({ method, params })
         if (method === 'turn/interrupt') return extra.onInterrupt?.()
-        if (method === 'turn/steer') return extra.onSteer?.(params)
+        if (method === 'turn/steer') return extra.onSteer?.(params, { send, done })
         if (method === 'thread/read') return extra.onRead?.() || { thread: { id: 'th', turns: [
           { id: 't', status: 'interrupted' },
         ] } }
@@ -36,6 +36,45 @@ function fixture(t, start, extra = {}) {
   }))
   return { calls, run }
 }
+
+test('reattaching after unload streams a fast reply without starting another turn', async t => {
+  let completed
+  const { run, calls } = fixture(t, assert.fail, {
+    threadId: 'th', resumeTurnId: 't', idleMs: 1000,
+    onRead: () => ({ thread: { id: 'th', turns: [{ id: 't', status: 'inProgress' }] } }),
+    onSteer(params, { send, done }) {
+      assert.equal(params.expectedTurnId, 't')
+      send('item/completed', { item: { type: 'agentMessage', id: 'answer', text: 'done' } })
+      done()
+    },
+    onComplete(thread, turn) { completed = [thread, turn] },
+  })
+  const events = await run()
+  assert.deepEqual(events.map(e => e.type), ['item.completed', 'turn.completed'])
+  assert.equal(events[0].item.text, 'done')
+  assert.deepEqual(completed, ['th', 't'])
+  assert.deepEqual(calls.map(c => c.method), ['thread/resume', 'thread/read', 'turn/steer', 'thread/unsubscribe'])
+  assert.deepEqual(calls[0].params, { threadId: 'th' })
+})
+
+test('lost steering acknowledgement during reattachment never retries the prompt', async t => {
+  const { run, calls } = fixture(t, assert.fail, {
+    threadId: 'th', resumeTurnId: 't',
+    onRead: () => ({ thread: { id: 'th', turns: [{ id: 't', status: 'inProgress' }] } }),
+    onSteer() { throw new Error('lost acknowledgement') },
+  })
+  await assert.rejects(run(), /lost acknowledgement/)
+  assert.deepEqual(calls.map(c => c.method), ['thread/resume', 'thread/read', 'turn/steer', 'thread/unsubscribe'])
+})
+
+test('reattaching never submits input to a replacement turn', async t => {
+  const { run, calls } = fixture(t, assert.fail, {
+    threadId: 'th', resumeTurnId: 't',
+    onRead: () => ({ thread: { id: 'th', turns: [{ id: 'new', status: 'inProgress' }] } }),
+  })
+  await assert.rejects(run(), { code: 'TURN_CHANGED' })
+  assert.deepEqual(calls.map(c => c.method), ['thread/resume', 'thread/read', 'thread/unsubscribe'])
+})
 
 test('resuming a loaded thread applies the live DSH selection to each turn', async t => {
   const session = { id: 's', preset: 'danger-full-access' }

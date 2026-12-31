@@ -23,7 +23,7 @@ export const REMOTE_CODEX_PROVIDER = 'remote-codex'
 export const REMOTE_CODEX_MODEL = FALLBACK_MODEL
 
 // Only a missing endpoint or an idle thread may fall through to codex exec.
-export async function steerComposerText(target, threadId, text, signal, connect = openThreadConnection, stoppedId) {
+export async function steerComposerText(target, threadId, text, signal, connect = openThreadConnection, stoppedId, pendingTurnId) {
   signal?.throwIfAborted()
   let connection
   try {
@@ -37,6 +37,8 @@ export async function steerComposerText(target, threadId, text, signal, connect 
     const { turnId } = await operateLiveTurn(connection.request, threadId, { action: 'status', cwd: target.remotePath })
     signal?.throwIfAborted()
     if (!turnId || turnId === stoppedId) return false
+    // Subscribe before steering our own detached turn so a fast reply cannot be lost.
+    if (turnId === pendingTurnId) return { resumeTurnId: turnId }
     await operateLiveTurn(connection.request, threadId, { action: 'steer', turnId, text, cwd: target.remotePath }, signal)
     return true
   } finally {
@@ -325,9 +327,12 @@ export class RemoteCodexAdapter {
     const observed = mapping && observedThreadRequest(sessionId, threadId)
     const managed = sessionId && taskStatus(sessionId, target)?.managed
     if (managed && promptImages.length) throw new Error('Managed tasks currently require text input.')
-    if (!managed && !promptImages.length && mapping && mapping.threadId === threadId && mapping.serverId === target.serverId &&
-        await steerComposerText({ ...target, remotePath: cwd }, threadId, prompt, options.signal, observed
-          ? async () => ({ request: observed, close() {} }) : undefined, stoppedId)) {
+    const steering = !managed && !promptImages.length && mapping && mapping.threadId === threadId &&
+      mapping.serverId === target.serverId && await steerComposerText(
+        { ...target, remotePath: cwd }, threadId, prompt, options.signal,
+        observed ? async () => ({ request: observed, close() {} }) : undefined, stoppedId,
+        process.env.DSH_REMOTE_CODEX_TRANSPORT === 'exec' ? undefined : mapping.pendingTurnId)
+    if (steering === true) {
       const text = '已将指令发送到正在运行的远程轮次。'
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }
@@ -395,7 +400,7 @@ export class RemoteCodexAdapter {
       async function* events() {
         const handled = yield* runAppTurn({
           target, sessionId, threadId, prompt, signal: options.signal,
-          activity, prepareSteerImages,
+          activity, prepareSteerImages, resumeTurnId: steering?.resumeTurnId,
           ctx,
           images: remoteImages?.paths, model: selectedModel, effort: selectedEffort, permissions,
           onThread(id) {
