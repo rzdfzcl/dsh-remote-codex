@@ -587,7 +587,7 @@ function projectMarkers(server) {
     if (!entry || !entry.isDirectory()) continue
     const localDir = join(dir, entry.name)
     const meta = readCodexWorkspaceMeta(localDir)
-    if (!meta || meta.serverId !== server.id || !meta.remotePath) continue
+    if (!meta || meta.removed || meta.serverId !== server.id || !meta.remotePath) continue
     markers.push({
       remoteCwd: meta.remotePath,
       remoteCwdNorm: normalizeThreadCwd(meta.remotePath),

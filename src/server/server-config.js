@@ -15,6 +15,7 @@ import { readMapping, reconcileMappingServers } from '../projects/live-mapping.j
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
+  deleteCodexProject,
   discoverCodexProjectGroups,
   discoverCodexProjects,
   updateCodexProject,
@@ -40,6 +41,7 @@ const OLD_PASSWORD_KEY = 'dsh-remote-codex/ssh-password'
 // Last DSH-side view of each Codex project workspace. DSH workspace saves are
 // compared with it and written back to the matching Codex project.
 const writeBackStates = new Map()
+const cleanupIds = new Set()
 let writeBackSuppressDepth = 0
 
 function dshHome() {
@@ -373,6 +375,8 @@ export function readCodexWorkspaceMeta(cwd) {
     if (!meta || typeof meta !== 'object' || typeof meta.serverId !== 'string' || !meta.serverId) return undefined
     return {
       serverId: meta.serverId,
+      ...(meta.removed === true ? { removed: true } : {}),
+      ...(typeof meta.pendingDelete === 'string' ? { pendingDelete: meta.pendingDelete } : {}),
       ...(meta.manualRemote === true ? { manualRemote: true } : {}),
       ...(typeof meta.remotePath === 'string' && meta.remotePath.trim()
         ? { remotePath: meta.remotePath.trim() }
@@ -403,6 +407,8 @@ export function writeWorkspaceMeta(dir, server, project) {
   const existing = readCodexWorkspaceMeta(dir)
   const meta = { version: project ? 2 : 1, serverId: server.id }
   if (project && project.path) {
+    if (project.removed) meta.removed = true
+    if (project.pendingDelete) meta.pendingDelete = project.pendingDelete
     meta.remotePath = project.path
     const sameRemote = existing?.serverId === server.id && existing.remotePath
       && normalizeComparePath(existing.remotePath) === normalizeComparePath(project.path)
@@ -415,7 +421,7 @@ export function writeWorkspaceMeta(dir, server, project) {
     else if (sameRemote && existing.projectName) meta.projectName = existing.projectName
     const codexProjectId = typeof project.codexProjectId === 'string' && project.codexProjectId.trim()
       ? project.codexProjectId.trim()
-      : (sameRemote && existing.codexProjectId ? existing.codexProjectId : '')
+      : (sameRemote && !existing.removed && existing.codexProjectId ? existing.codexProjectId : '')
     if (codexProjectId) meta.codexProjectId = codexProjectId
   }
   writeFileSync(join(dir, WORKSPACE_META), JSON.stringify(meta, null, 2), 'utf8')
@@ -489,7 +495,7 @@ export function workspaceMainDirectory(registry, workspace) {
  * marker under the server workspace is the durable record, so projects stay
  * listed even when the remote Codex config changes.
  */
-export function listProjectMetas(serverDir, serverId) {
+function projectMarkers(serverDir, serverId) {
   let entries = []
   try { entries = readdirSync(serverDir, { withFileTypes: true }) } catch { return [] }
   const result = []
@@ -498,10 +504,19 @@ export function listProjectMetas(serverDir, serverId) {
     const dir = join(serverDir, entry.name)
     const meta = readCodexWorkspaceMeta(dir)
     if (!meta || (serverId && meta.serverId !== serverId) || typeof meta.remotePath !== 'string' || !meta.remotePath.trim()) continue
+    result.push({ dir, meta })
+  }
+  return result
+}
+
+export function listProjectMetas(serverDir, serverId) {
+  const result = []
+  for (const { dir, meta } of projectMarkers(serverDir, serverId)) {
+    if (meta.removed) continue
     result.push({
       path: meta.remotePath.trim(),
       manualRemote: meta.manualRemote === true,
-      name: meta.projectName || basenameAny(meta.remotePath) || entry.name,
+      name: meta.projectName || basenameAny(meta.remotePath) || basenameAny(dir),
       localPath: typeof meta.localPath === 'string' && meta.localPath.trim() ? meta.localPath.trim() : '',
       dir,
     })
@@ -552,14 +567,66 @@ function projectGroup(server, name, id, roots) {
   }
 }
 
-async function discoverServerProjects(ctx, server) {
-  const target = await serverTargetFor(ctx, server)
+function endpointKey(server) {
+  return JSON.stringify([server.host, server.port || 22, server.username || ''])
+}
+
+function markRemoved(server, dir, meta, pendingDelete) {
+  writeWorkspaceMeta(dir, server, {
+    path: meta.remotePath, codexProjectId: meta.codexProjectId, removed: true, pendingDelete,
+  })
+}
+
+function finishDelete(server, projectId) {
+  for (const { dir, meta } of projectMarkers(serverWorkspaceDir(server), server.id)) {
+    if (meta.pendingDelete === endpointKey(server) && meta.codexProjectId === projectId) {
+      markRemoved(server, dir, meta)
+    }
+  }
+}
+
+function removeWorkspaceProject(ctx, rawConfig, snapshot, remote) {
+  const { dir, server, meta } = snapshot
+  const projectId = meta.codexProjectId
+  const current = readCodexWorkspaceMeta(dir)
+  if (current?.serverId !== server.id || current.remotePath !== meta.remotePath || current.codexProjectId !== projectId) return
+  if (!projectId) {
+    markRemoved(server, dir, meta)
+    return
+  }
+  const endpoint = endpointKey(server)
+  for (const marker of projectMarkers(serverWorkspaceDir(server), server.id)) {
+    if (marker.meta.codexProjectId === projectId) markRemoved(server, marker.dir, marker.meta, endpoint)
+  }
+  const run = async () => {
+    const latest = findServer(ctx, server.id, rawConfig)
+    if (!latest || endpointKey(latest) !== endpoint || readCodexWorkspaceMeta(dir)?.pendingDelete !== endpoint) return
+    const target = await remote.target(ctx, latest)
+    const binding = readCodexWorkspaceMeta(dir)
+    if (binding?.pendingDelete !== endpoint || binding.codexProjectId !== projectId) return
+    await remote.delete(target, projectId)
+    finishDelete(server, projectId)
+  }
+  syncChain = syncChain.then(run, run).catch(error => {
+    ctx.logger?.warn?.(`remote-codex: project deletion pending until next sync: ${error?.message || error}`)
+  })
+  return syncChain
+}
+
+function removedRoot(server, projectId, path) {
+  const dir = join(serverWorkspaceDir(server), projectDirName(path, server))
+  const meta = readCodexWorkspaceMeta(dir)
+  return meta?.removed && meta.serverId === server.id && (!projectId || meta.codexProjectId === projectId)
+}
+
+async function discoverServerProjects(ctx, server, remote) {
+  const target = await remote.target(ctx, server)
 
   let projects
   let groupsError
   try {
-    const groups = await discoverCodexProjectGroups(target)
-    if (Array.isArray(groups) && groups.length > 0) {
+    const groups = await remote.list(target)
+    if (Array.isArray(groups)) {
       const seenRoots = new Set()
       projects = []
       for (const group of groups) {
@@ -574,7 +641,6 @@ async function discoverServerProjects(ctx, server) {
         })
         if (project.roots.length > 0) projects.push(project)
       }
-      if (projects.length === 0) projects = undefined
     }
   } catch (error) {
     groupsError = error
@@ -586,7 +652,7 @@ async function discoverServerProjects(ctx, server) {
     if (groupsError && !/project\/list|method not found|unknown method|not supported|unsupported/i.test(String(groupsError?.message || groupsError))) {
       throw groupsError
     }
-    const flat = await discoverCodexProjects(target)
+    const flat = await remote.config(target)
     projects = []
     const rootNorm = server.remotePath ? normalizeComparePath(server.remotePath) : ''
     const seen = new Set()
@@ -602,6 +668,24 @@ async function discoverServerProjects(ctx, server) {
       })
     }
   }
+
+  // Retry only an outstanding deletion on the original endpoint and project id.
+  const removed = new Set()
+  for (const { meta } of projectMarkers(serverWorkspaceDir(server), server.id)) {
+    if (!meta.removed || !meta.codexProjectId || meta.pendingDelete !== endpointKey(server)) continue
+    if (removed.has(meta.codexProjectId)) continue
+    const project = projects.find(item => item.id === meta.codexProjectId)
+    if (!project) continue
+    removed.add(project.id)
+    try {
+      await remote.delete(target, project.id)
+      finishDelete(server, project.id)
+    } catch (error) {
+      ctx.logger?.warn?.(`remote-codex: project deletion still pending: ${error?.message || error}`)
+    }
+  }
+  projects = projects.filter(project => !removed.has(project.id)
+    && !project.roots.some(root => removedRoot(server, project.id, root.path)))
 
   // Keep manually selected remote directories without changing Codex trust.
   // Legacy download destinations are retained only for their original roots.
@@ -698,6 +782,10 @@ async function setWorkspaceDirectories(environments, workspace, managedDirs, ser
   return true
 }
 
+const codexProjects = {
+  target: serverTargetFor, list: discoverCodexProjectGroups, config: discoverCodexProjects, delete: deleteCodexProject,
+}
+
 /**
  * Register/refresh the sidebar hierarchy:
  *   <server> -> <Codex project> -> sessions.
@@ -705,7 +793,7 @@ async function setWorkspaceDirectories(environments, workspace, managedDirs, ser
  * workspace nested under its server by directory path. The old shared "Codex"
  * parent is retired so it does not add an extra first level.
  */
-export function syncCodexWorkspaces(ctx, servers) {
+export function syncCodexWorkspaces(ctx, servers, remote = codexProjects) {
   const run = async () => {
     const registry = ctx.get?.('workspaceRegistry')
     if (!registry || typeof registry.create !== 'function' || typeof registry.resolveByPath !== 'function') {
@@ -728,7 +816,7 @@ export function syncCodexWorkspaces(ctx, servers) {
 
     const discovered = await Promise.all(ready.map(async (server) => {
       try {
-        return { server, projects: await discoverServerProjects(ctx, server) }
+        return { server, projects: await discoverServerProjects(ctx, server, remote) }
       } catch (error) {
         ctx.logger?.warn?.(
           `remote-codex: project discovery failed for ${server.name || server.host}: ${error?.message || error}`,
@@ -759,6 +847,7 @@ export function syncCodexWorkspaces(ctx, servers) {
         const desiredPaths = new Set()
         for (const project of projects) {
           if (!project || !Array.isArray(project.roots) || project.roots.length === 0) continue
+          if (project.roots.some(root => removedRoot(server, project.id, root.path))) continue
           const entries = project.roots.map((root) => {
             const projectDir = join(dir, projectDirName(root.path, server))
             mkdirSync(projectDir, { recursive: true })
@@ -833,7 +922,8 @@ export function syncCodexWorkspaces(ctx, servers) {
             if (!pathNorm.startsWith(serverNorm + '/')) continue
             if (desiredPaths.has(pathNorm)) continue
             if (typeof registry.delete === 'function') {
-              await registry.delete(workspace.id)
+              cleanupIds.add(workspace.id)
+              try { await registry.delete(workspace.id) } finally { cleanupIds.delete(workspace.id) }
               writeBackStates.delete(workspace.id)
             }
           }
@@ -937,7 +1027,8 @@ async function pushWorkspaceEdit(ctx, rawConfig, workspaceId) {
  * @param {object} ctx - plugin Host context
  * @param {object} rawConfig - this plugin's Loader row config
  */
-export function registerCodexWorkspaceWriteBack(ctx, rawConfig) {
+export function registerCodexWorkspaceWriteBack(ctx, rawConfig, remote = codexProjects) {
+  let deleting
   let closed = false
   let timer
   let pending = new Set()
@@ -968,9 +1059,34 @@ export function registerCodexWorkspaceWriteBack(ctx, rawConfig) {
   }
 
   const onDomainChanged = (change) => {
-    if (closed || writeBackSuppressDepth > 0) return
+    if (closed) return
     if (!change || change.domain !== 'workspace') return
     try {
+      // DSH removes the entity before emitting the durable table deletion.
+      // Snapshot its path while it is still accessible, but never act on intent alone.
+      if (change.table === '' && change.operation === 'put') {
+        const mutation = change.value?.pendingMutation
+        deleting = undefined
+        if (mutation?.operation !== 'delete' || cleanupIds.has(mutation.workspaceId)) return
+        const registry = ctx.get?.('workspaceRegistry')
+        const dir = workspaceMainDirectory(registry, registry?.get?.(mutation.workspaceId))
+        if (!normalizeComparePath(dir).startsWith(normalizeComparePath(workspaceRoot()) + '/')) return
+        const meta = readCodexWorkspaceMeta(dir)
+        if (!meta?.remotePath || meta.mapping || meta.removed) return
+        const server = findServer(ctx, meta.serverId, rawConfig)
+        if (server && normalizeComparePath(dir) === normalizeComparePath(join(serverWorkspaceDir(server), projectDirName(meta.remotePath, server)))) {
+          deleting = { id: mutation.workspaceId, dir, meta, server }
+        }
+        return
+      }
+      if (change.table === 'workspaces' && change.operation === 'deleted' && deleting && deleting.id === change.key) {
+        const snapshot = deleting
+        deleting = undefined
+        pending.delete(change.key)
+        writeBackStates.delete(change.key)
+        return removeWorkspaceProject(ctx, rawConfig, snapshot, remote)
+      }
+      if (writeBackSuppressDepth > 0) return
       if (change.table === 'workspaces' && change.operation === 'put') {
         const state = writeBackStates.get(change.key)
         if (!state) return

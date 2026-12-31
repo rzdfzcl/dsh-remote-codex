@@ -901,6 +901,11 @@ export async function updateCodexProject(target, projectId, changes, options = {
   }, options)
 }
 
+export async function deleteCodexProject(target, projectId, options = {}) {
+  if (typeof projectId !== 'string' || !projectId.trim()) throw new Error('Codex project id is required.')
+  return withCodexAppServer(target, request => request('project/delete', { projectId }), options)
+}
+
 function rootDirectoryName(value) {
   return projectPathKey(value)
 }
