@@ -1,7 +1,6 @@
 // @local/dsh-remote-codex/codex-threads
-// DSH SessionId -> remote Codex thread id. This is derived cache data: losing
-// it only starts a new remote thread; DSH's own Session log remains the source
-// of truth for the conversation shown in the UI.
+// DSH SessionId -> remote Codex thread id. The bridge can also recover
+// imported bindings from session-sync.json.
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -23,12 +22,16 @@ export function createThreadStore() {
   const home = process.env.DSH_HOME || join(homedir(), '.dsh')
   const file = join(home, 'remote-codex', 'threads.json')
   let map = {}
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'))
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) map = parsed
-  } catch {
-    // No mapping yet.
+  // Preserve other sessions imported since this process loaded the cache.
+  function refresh() {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) map = parsed
+    } catch {
+      // Keep the in-memory cache if the file is unavailable.
+    }
   }
+  refresh()
   const persist = () => {
     try {
       mkdirSync(dirname(file), { recursive: true })
@@ -44,11 +47,15 @@ export function createThreadStore() {
     set(sessionId, threadId) {
       if (typeof sessionId !== 'string' || !sessionId || typeof threadId !== 'string' || !threadId) return
       if (map[sessionId] === threadId) return
+      refresh()
+      if (map[sessionId] === threadId) return
       map[sessionId] = threadId
       persist()
     },
     delete(sessionId) {
-      if (typeof sessionId !== 'string' || !(sessionId in map)) return
+      if (typeof sessionId !== 'string' || !sessionId) return
+      refresh()
+      if (!(sessionId in map)) return
       delete map[sessionId]
       persist()
     },

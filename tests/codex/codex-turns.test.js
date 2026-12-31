@@ -1,4 +1,10 @@
 import test from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { buildCodexPrompt, resolveConversation } from '../../src/codex/codex-bridge.js'
+import { createThreadStore } from '../../src/codex/codex-threads.js'
+import { rememberRemoteTurn } from '../../src/codex/codex-sessions.js'
 import assert from 'node:assert/strict'
 import { runAppTurn, closeTurnConnections, registerTurnInbox, turnSnapshot } from '../../src/codex/codex-turns.js'
 import { resolveCodexPermissions } from '../../src/server/dsh-sync.js'
@@ -36,6 +42,43 @@ function fixture(t, start, extra = {}) {
   }))
   return { calls, run }
 }
+
+test('a session imported after startup resumes its original thread with only the follow-up', async t => {
+  const old = process.env.DSH_HOME
+  const home = process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'codex-import-'))
+  t.after(() => {
+    if (old === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = old
+    rmSync(home, { recursive: true, force: true })
+  })
+  const target = { serverId: 'server', remotePath: '/app' }
+  const threads = createThreadStore()
+  const importer = createThreadStore()
+  importer.set('s', 'th')
+  importer.set('another', 'second')
+  await rememberRemoteTurn('s', target, 'th', 'old')
+  assert.equal(threads.get('s'), undefined)
+  const { threadId } = resolveConversation('s', target, threads)
+  const prompt = buildCodexPrompt(['old', 'answer', 'continue'].map((text, i) => ({
+    role: i === 1 ? 'assistant' : 'user', content: [{ type: 'text', text }],
+  })), Boolean(threadId))
+  const { run, calls } = fixture(t, ({ done }) => done(), {
+    threadId, prompt, onThread: id => threads.set('s', id),
+  })
+  await run()
+  assert.equal(calls[0].method, 'thread/resume')
+  assert.equal(calls[0].params.threadId, 'th')
+  assert.deepEqual(calls[1].params.input, [{ type: 'text', text: 'continue' }])
+  assert.equal(createThreadStore().get('another'), 'second')
+  assert.equal(threads.get('s'), 'th')
+  threads.delete('s')
+  assert.equal(resolveConversation('s', target, threads).threadId, 'th')
+  assert.equal(resolveConversation('new', target, threads).threadId, undefined)
+  assert.throws(() => resolveConversation('s', { ...target, serverId: 'other' }, threads), /binding changed/)
+  assert.throws(() => resolveConversation('s', { ...target, remotePath: '/other' }, threads), /directory changed/)
+  threads.set('s', 'different')
+  assert.throws(() => resolveConversation('s', target, threads), /binding changed/)
+})
 
 test('reattaching after unload streams a fast reply without starting another turn', async t => {
   let completed

@@ -194,6 +194,19 @@ export function buildCodexRemoteScript(target, command, options = {}) {
   return `${prefix}${posixQuote(cmd)} ${args.map(posixQuote).join(' ')}`
 }
 
+// A session can be imported after this process loaded threads.json.
+// Resolve it before deciding whether to replay the conversation history.
+export function resolveConversation(sessionId, target, threads) {
+  const cached = sessionId ? threads.get(sessionId) : undefined
+  const mapping = mappedRemoteThread(sessionId)
+  const threadId = cached || mapping?.threadId
+  const cwd = sessionProjectDirectory(sessionId, target, mapping, threadId)
+  if (!cached && mapping && (!cwd || !mapping.remoteCwd || typeof threadId !== 'string')) {
+    throw new Error('Cannot verify the imported session binding.')
+  }
+  return { threadId, mapping, cwd }
+}
+
 export class RemoteCodexAdapter {
   constructor(ctx) {
     this.ctx = ctx
@@ -299,7 +312,7 @@ export class RemoteCodexAdapter {
     const pending = pendingInterrupt(sessionId)
     if (pending) await pending
     options.signal?.throwIfAborted()
-    const threadId = sessionId ? this.threads.get(sessionId) : undefined
+    const { threadId, mapping, cwd } = resolveConversation(sessionId, target, this.threads)
     const previous = turnSnapshot(sessionId)
     const stoppedId = previous?.threadId === threadId && previous?.status === 'interrupted'
       ? previous.turnId : undefined
@@ -322,8 +335,6 @@ export class RemoteCodexAdapter {
     if (promptImages.length > 0 && !modelInputModalities(selectedEntry).includes('image')) {
       throw llmError(`Remote Codex model "${options.model}" does not support image input.`, 'UNSUPPORTED_CONTENT')
     }
-    const mapping = threadId && mappedRemoteThread(sessionId)
-    const cwd = sessionProjectDirectory(sessionId, target, mapping, threadId)
     const observed = mapping && observedThreadRequest(sessionId, threadId)
     const managed = sessionId && taskStatus(sessionId, target)?.managed
     if (managed && promptImages.length) throw new Error('Managed tasks currently require text input.')
