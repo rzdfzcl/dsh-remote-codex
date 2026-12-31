@@ -201,7 +201,7 @@ test('workspace dialog shows the path field with a permission dropdown, centers 
   const reopened=h.openDialog()
   assert.equal(h.permValue(reopened),'dialog.permsNone')
   h.find(reopened,'Tabs').props.onChange('remote')
-  await h.choose()
+  await h.click('dialog.browseSSH')
   assert.deepEqual(h.calls.at(-1),['folders',{serverId:'s',parent:''}])
   assert.equal(h.render().props.title,'dialog.browse')
   assert.equal(h.modalFooter(h.render(),'dialog.selectFolder').props.disabled,true)
@@ -225,7 +225,29 @@ test('workspace dialog shows the path field with a permission dropdown, centers 
   assert.equal(h.events.at(-1).type,'remote-codex-workspaces-changed')
 })
 
-test('remote chooser opens over the form, retries and ignores late results after close',async()=>{
+test('remote selection uses the system picker and preserves the local field and cancelled path',async()=>{
+  const h=harness()
+  const form=h.openDialog()
+  h.find(form,'Input').props.onChange({target:{value:'/device/Local'}})
+  h.find(form,'Tabs').props.onChange('remote')
+  h.find(h.render(),'Input').props.onChange({target:{value:'/server/Old'}})
+  await h.choose()
+  assert.equal(h.picks,1)
+  assert.equal(h.dialogs().length,1)
+  assert.equal(h.find(h.render(),'Input').props.value,'/server/Old')
+  const path='D:\\ai_workspace\\mypet'
+  h.runtimeCtx.uiWorkspace.pickDirectory=async()=>({ok:true,value:path})
+  await h.choose()
+  assert.deepEqual(h.calls,[])
+  assert.equal(h.find(h.render(),'Input').props.value,path)
+  h.find(h.render(),'Tabs').props.onChange('local')
+  assert.equal(h.find(h.render(),'Input').props.value,'/device/Local')
+  h.find(h.render(),'Tabs').props.onChange('remote')
+  await h.add()
+  assert.deepEqual(h.calls,[['create',{location:'remote',serverId:'s',path}]])
+})
+
+test('SSH browser opens over the form, retries and ignores late results after close',async()=>{
   let finish, attempt=0
   const h=harness({list:async()=>{
     if(++attempt===1)return new Promise(resolve=>{finish=resolve})
@@ -234,13 +256,13 @@ test('remote chooser opens over the form, retries and ignores late results after
   }})
   h.find(h.openDialog(),'Tabs').props.onChange('remote')
   h.find(h.render(),'Input').props.onChange({target:{value:'/server/App'}})
-  const pending=h.choose()
+  const pending=h.click('dialog.browseSSH')
   assert.deepEqual(h.dialogs().map(dialog=>dialog.props.title),['dialog.addTitle','dialog.browse'])
   assert.ok(h.findWhere(h.render(),node=>node.children?.includes('dialog.loadingFolders')))
   h.render().props.onClose()
   assert.equal(h.dialogs().length,1)
   assert.equal(h.find(h.render(),'Input').props.value,'/server/App')
-  await h.choose()
+  await h.click('dialog.browseSSH')
   await h.click('dialog.retry')
   finish({root:'/server',path:'/server',folders:['/server/Old']})
   await pending

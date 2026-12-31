@@ -329,6 +329,8 @@ window.__ModuleLoader__.load({
       'dialog.offline': '未挂载，下次发送消息时重连',
       'dialog.remote': '远程',
       'dialog.browse': '选择远程文件夹',
+      'dialog.browseSSH': '通过 SSH 浏览',
+      'dialog.remotePickerHint': '系统窗口选中的路径须在服务器上存在。',
       'dialog.loadingFolders': '正在读取远程文件夹…',
       'dialog.emptyFolders': '此目录下没有可选的子文件夹。',
       'dialog.retry': '重试',
@@ -585,6 +587,8 @@ window.__ModuleLoader__.load({
       'dialog.offline': 'Offline. Reconnects on the next message',
       'dialog.remote': 'Remote',
       'dialog.browse': 'Choose remote folder',
+      'dialog.browseSSH': 'Browse via SSH',
+      'dialog.remotePickerHint': 'The path you select in the system dialog must exist on the server.',
       'dialog.loadingFolders': 'Loading remote folders…',
       'dialog.emptyFolders': 'No selectable subfolders here.',
       'dialog.retry': 'Retry',
@@ -2013,7 +2017,6 @@ window.__ModuleLoader__.load({
       const choose = async () => {
         if (locked) return
         setPermsOpen(false)
-        if (!local) return browse(remotePath.trim() || remoteRoot || '')
         setPicking(true)
         setError('')
         try {
@@ -2023,7 +2026,10 @@ window.__ModuleLoader__.load({
           const result = await ui.pickDirectory()
           if (result?.ok === false) throw new Error(result.error?.message || t('dialog.chooseUnavailable'))
           const picked = result?.ok === true ? result.value : result
-          if (typeof picked === 'string' && picked.trim()) setManual(picked.trim())
+          if (typeof picked === 'string' && picked.trim()) {
+            const setPath = local ? setManual : setRemotePath
+            setPath(picked.trim())
+          }
         } catch {
           setError(t('dialog.chooseUnavailable'))
         }
@@ -2139,8 +2145,11 @@ window.__ModuleLoader__.load({
                 ),
             h('div',{className:'rc-workspace-folder'},
               h('button',{type:'button',className:'rc-workspace-choose',disabled:locked,onClick:choose},
-                (!local || !picking) && h('span',{'aria-hidden':true},'+'),
-                h('span',null,t(local&&picking?'dialog.picking':'dialog.chooseFolder')))),
+                (!picking || browsing) && h('span',{'aria-hidden':true},'+'),
+                h('span',null,t(picking&&!browsing?'dialog.picking':'dialog.chooseFolder')))),
+            !local && h('div',{style:D.row},
+              h('span',{style:{...D.hint,flex:1}},t('dialog.remotePickerHint')),
+              button(t('dialog.browseSSH'),()=>browse(remotePath.trim() || remoteRoot || ''))),
             local && effective && h('p',{style:D.hint},t('dialog.accessHint.'+effective)),
             local && effective && h('p',{style:D.warning},t('dialog.mapHint')),
             local && mappings.map(item=>{
