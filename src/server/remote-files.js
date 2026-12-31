@@ -1,3 +1,4 @@
+import timers from 'node:timers/promises'
 import { readFileSync } from 'node:fs'
 import { dirname, isAbsolute, relative, sep } from 'node:path'
 import { findServer, readCodexWorkspaceMeta, serverWorkspaceDir, workspaceRoot } from './server-config.js'
@@ -56,35 +57,105 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
   const files = service.typertRemote?.service ?? service
   const restore = []
   let disposed = false
-  for (const op of ['list', 'stat', 'read', 'readBytes']) {
+  const lifetime = new AbortController()
+  // Hand off the initial snapshot to the first request following ready.
+  // Never reuse it across workspaces, endpoints or subsequent refreshes.
+  const snapshots = new Map()
+  function remoteMeta(cwd) {
+    if (!cwd || relative(workspaceRoot(), dirname(dirname(cwd))) !== '') return
+    const meta = readCodexWorkspaceMeta(cwd)
+    if (meta?.remotePath && !meta.mapping) return meta
+  }
+
+  async function bind(scope, cwd, meta) {
+    const server = findServer(ctx, meta.serverId)
+    if (!server || relative(serverWorkspaceDir(server), dirname(cwd)) !== '') {
+      throw new Error('Unknown remote workspace')
+    }
+    const target = await resolveRemoteTarget(ctx, { sessionCwd: cwd })
+    // Both credential lookup and SSH can outlive the original binding.
+    function checkBinding() {
+      const current = readCodexWorkspaceMeta(cwd)
+      const endpoint = findServer(ctx, server.id)
+      if (disposed || scope.workspaceRoot !== cwd || !target || !endpoint ||
+          current?.mapping || current?.serverId !== server.id || current.remotePath !== meta.remotePath ||
+          target.serverId !== server.id || target.remotePath !== meta.remotePath ||
+          endpoint.dirName !== server.dirName ||
+          ['host', 'port', 'username', 'privateKeyPath'].some(key => endpoint[key] !== target[key])) {
+        throw new Error('Remote workspace changed')
+      }
+    }
+    return async (request, signal) => {
+      checkBinding()
+      signal?.throwIfAborted()
+      const key = JSON.stringify([cwd, target.serverId, target.host, target.port, target.username,
+        target.privateKeyPath, target.remotePath, request.path || '.', request.maxEntries])
+      if (request.op !== 'observe' || request.initial) {
+        const snapshot = snapshots.get(key)
+        snapshots.delete(key)
+        if ((request.op === 'list' || request.op === 'stat') &&
+            snapshot && !snapshot.signal.aborted && performance.now() < snapshot.expires &&
+            snapshot[request.op]) return snapshot[request.op]
+      }
+      const result = await load(target, request, signal)
+      checkBinding()
+      if (request.initial && !signal.aborted && (result.list || result.stat)) {
+        if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value)
+        snapshots.set(key, { list: result.list, stat: result.stat, signal, expires: performance.now() + 1000 })
+        return { absolutePath: result.absolutePath, version: result.version }
+      }
+      return result
+    }
+  }
+
+  for (const op of ['list', 'stat', 'read', 'readBytes', 'changes']) {
     const original = files[op]
     if (typeof original !== 'function') continue
     const descriptor = Object.getOwnPropertyDescriptor(files, op)
-    const wrapped = async function (scope, path, ...args) {
+    const wrapped = op === 'changes' ? async function* (scope, path, signal) {
       const cwd = scope?.workspaceRoot
-      if (!cwd || relative(workspaceRoot(), dirname(dirname(cwd))) !== '') {
-        return original.apply(this, arguments)
+      const meta = remoteMeta(cwd)
+      if (!meta) {
+        yield* original.call(this, scope, cwd ? mappedRevealPath(path, cwd) : path, signal)
+        return
       }
-      const meta = readCodexWorkspaceMeta(cwd)
-      if (!meta?.remotePath || meta.mapping) return original.apply(this, arguments)
-      const server = findServer(ctx, meta.serverId)
-      if (!server || relative(serverWorkspaceDir(server), dirname(cwd)) !== '') {
-        throw new Error('Unknown remote workspace')
-      }
-      const target = await resolveRemoteTarget(ctx, { sessionCwd: cwd })
-      // Both credential lookup and SSH can outlive the original binding.
-      function checkBinding() {
-        const current = readCodexWorkspaceMeta(cwd)
-        const endpoint = findServer(ctx, server.id)
-        if (disposed || scope.workspaceRoot !== cwd || !target || !endpoint ||
-            current?.mapping || current?.serverId !== server.id || current.remotePath !== meta.remotePath ||
-            target.serverId !== server.id || target.remotePath !== meta.remotePath ||
-            endpoint.dirName !== server.dirName ||
-            ['host', 'port', 'username', 'privateKeyPath'].some(key => endpoint[key] !== target[key])) {
-          throw new Error('Remote workspace changed')
+      // DSH starts the initial directory listing only after the ready frame.
+      const stop = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])])
+      if (stop.aborted) return
+      try {
+        const query = await bind(scope, cwd, meta)
+        const request = { op: 'observe', path: projectPath(cwd, path) }
+        let previous = await query({ ...request, initial: true, maxEntries: files.config.maxEntries }, stop)
+        if (stop.aborted) return
+        yield { kind: 'ready' }
+        while (!stop.aborted) {
+          await timers.setTimeout(10000, undefined, { signal: stop })
+          const change = await query(request, stop)
+          if (stop.aborted) return
+          if (change.version !== previous.version) yield { kind: 'change', change }
+          previous = change
+        }
+      } catch (error) {
+        if (!stop.aborted) throw error
+      } finally {
+        for (const [key, snapshot] of snapshots) {
+          if (snapshot.signal === stop) snapshots.delete(key)
         }
       }
-      checkBinding()
+    } : async function (scope, path, ...args) {
+      const cwd = scope?.workspaceRoot
+      if (!cwd) return original.apply(this, arguments)
+      const meta = remoteMeta(cwd)
+      if (!meta) {
+        if (op === 'readBytes' && args[0]?.baseFile !== undefined) {
+          const baseFile = mappedRevealPath(args[0].baseFile, cwd)
+          if (baseFile !== args[0].baseFile) args[0] = { ...args[0], baseFile }
+        } else {
+          path = mappedRevealPath(path, cwd)
+        }
+        return original.call(this, scope, path, ...args)
+      }
+      const query = await bind(scope, cwd, meta)
       const { maxBytes, maxLines, maxEntries, maxFileBytes } = files.config
       const request = { op, path: projectPath(cwd, path), maxBytes, maxEntries, maxFileBytes }
       const options = args[0] ?? {}
@@ -112,9 +183,7 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
               !Number.isSafeInteger(request.offset + request.length)) throw new Error('Invalid byte range')
         }
       }
-      const result = await load(target, request, args[op === 'read' || op === 'readBytes' ? 1 : 0])
-      checkBinding()
-      return result
+      return query(request, args[op === 'read' || op === 'readBytes' ? 1 : 0])
     }
     files[op] = wrapped
     restore.push(() => {
@@ -125,6 +194,8 @@ export function installRemoteFiles(ctx, service, load = remoteFile) {
   }
   return () => {
     disposed = true
+    lifetime.abort()
+    snapshots.clear()
     restore.forEach(dispose => dispose())
   }
 }

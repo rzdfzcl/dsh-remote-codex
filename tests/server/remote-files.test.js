@@ -61,16 +61,67 @@ test('DSH workspace file preview runs the SSH reader only for registered project
   const local = async () => 'local'
   const service = {
     read: local, stat: local, list: local, readBytes: local,
+    async *changes() { yield { kind: 'local' } },
     config: { maxBytes: 10, maxEntries: 10, maxLines: 2, maxFileBytes: 12 },
   }
   const scope = { workspaceRoot: cwd }
+  const requests = []
   const dispose = installRemoteFiles(ctx, service, (target, req, signal) =>
     remoteFile(target, req, signal, (_, command, { input }) => {
+      requests.push(req.op)
       assert.equal(command, 'node --input-type=commonjs -')
       const result = spawnSync(process.execPath, ['--input-type=commonjs', '-'], { input, encoding: 'utf8' })
       return { ...result, exitCode: result.status }
     }))
   assert.equal(await service.read({ workspaceRoot: temp }, name, {}), 'local')
+  const controller = new AbortController()
+  const changes = service.changes(scope, join(cwd, 'src'), controller.signal)
+  assert.deepEqual((await changes.next()).value, { kind: 'ready' })
+  const nested = await service.list(scope, join(cwd, 'src'))
+  assert.ok(nested.entries.some(item => item.name === 'image.png'))
+  assert.deepEqual(requests, ['observe'])
+  await service.list(scope, 'src')
+  assert.deepEqual(requests, ['observe', 'list'])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const nextChange = async stream => {
+    const result = stream.next()
+    t.mock.timers.tick(10000)
+    const { value } = await result
+    assert.equal(value.kind, 'change')
+    return value.change
+  }
+  const extra = join(root, 'src', 'new.txt')
+  writeFileSync(extra, 'new')
+  assert.equal((await nextChange(changes)).absolutePath, join(root, 'src'))
+  const fileChanges = service.changes(scope, extra, controller.signal)
+  assert.equal((await fileChanges.next()).value.kind, 'ready')
+  assert.equal((await service.stat(scope, extra)).bytes, 3)
+  assert.equal(requests.at(-1), 'observe')
+  rmSync(extra)
+  assert.deepEqual(await nextChange(fileChanges), { absolutePath: extra, absent: true })
+  writeFileSync(extra, 'back')
+  assert.equal((await nextChange(fileChanges)).version, (await service.stat(scope, extra)).version)
+  await fileChanges.return()
+  t.mock.timers.reset()
+  const pending = changes.next()
+  controller.abort()
+  assert.equal((await pending).done, true)
+  const closed = service.changes(scope, 'src')
+  await closed.next()
+  await closed.return()
+  rmSync(extra)
+  assert.ok(!(await service.list(scope, 'src')).entries.some(item => item.name === 'new.txt'))
+  assert.equal(requests.at(-1), 'list')
+  const rebound = service.changes(scope, 'src')
+  await rebound.next()
+  server.host = 'another.example.org'
+  await service.list(scope, 'src')
+  assert.equal(requests.at(-1), 'list')
+  await rebound.return()
+  server.host = 'example.org'
+  const localChanges = service.changes({ workspaceRoot: temp }, '.')
+  assert.deepEqual((await localChanges.next()).value, { kind: 'local' })
+  await localChanges.return()
   assert.equal((await service.list(scope, '.')).entries[0].name, 'src')
   const stat = await service.stat(scope, join(root, name))
   assert.equal(stat.bytes, 15)

@@ -52,10 +52,12 @@ function folderId(root){
 
 // The desktop request carries only a path. Match the complete, unique SSHFS
 // mount before translating it, even when the host and remote use different OSes.
-export function mappedRevealPath(path) {
+export function mappedRevealPath(path, workspaceRoot) {
   if (typeof path !== 'string' || !/\.dsh-map-/i.test(path)) return path
   const input = path.replaceAll('\\', '/')
-  for (const mapping of listMappings()) {
+  const mappings = workspaceRoot ? [readMapping(workspaceRoot)] : listMappings()
+  for (const mapping of mappings) {
+    if (!mapping) continue
     if (typeof mapping.remotePath !== 'string' || !mapping.remotePath) continue
     const mount = mapping.remotePath.replaceAll('\\', '/')
     const windows = /^[a-z]:\//i.test(mount)

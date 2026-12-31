@@ -14,7 +14,7 @@ import { addWorkspace } from '../../src/projects/local-projects.js'
 import { describeServers } from '../../src/server/server-config.js'
 import { resolveRemoteTarget } from '../../src/remote/remote-context.js'
 import { registerServerApi } from '../../src/server/server-api.js'
-import { installMappedReveal } from '../../src/server/remote-files.js'
+import { installMappedReveal, installRemoteFiles } from '../../src/server/remote-files.js'
 
 let SFTP
 let ssh2Version=''
@@ -464,6 +464,20 @@ for (const remotePath of ['/data', 'D:\\My Projects']) {
     const reveal = path => controller.openWorkspacePath({ path, action: 'reveal' }, signal)
     const mount = mapping.remotePath.replaceAll('\\', '/')
     const path = mount + '/a b.txt'
+    const files = {
+      stat: (_, path) => path,
+      read: (_, path) => readFileSync(path, 'utf8'),
+      readBytes: (_, path, options) => [path, options.baseFile],
+      async *changes(_, path) { yield path },
+    }
+    const scope = { workspaceRoot: root }
+    const restore = installRemoteFiles({}, files)
+    assert.equal(await files.stat(scope, path), file)
+    assert.equal(await files.read(scope, path), 'example')
+    assert.deepEqual(await files.readBytes(scope, 'image.png', { baseFile: path }), ['image.png', file])
+    assert.equal((await files.changes(scope, path).next()).value, file)
+    assert.equal(await files.stat({ workspaceRoot: dirname(root) }, path), path)
+    restore()
     assert.equal(await reveal(path), file)
     const upper = mount.toUpperCase() + '/a b.txt'
     assert.equal(await reveal(upper), remotePath.startsWith('/') ? upper : file)

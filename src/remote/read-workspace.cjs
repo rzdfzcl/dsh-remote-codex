@@ -56,6 +56,24 @@ function inspect(req) {
     if (!fs.statSync(base).isFile()) throw new Error('Invalid base file')
     dir = path.dirname(base)
   }
+  const version = info => [info.ino, info.mtimeMs, info.size].join('-')
+  if (req.op === 'observe') {
+    const absolutePath = path.resolve(root, req.path)
+    inside(root, absolutePath)
+    try {
+      const info = fs.statSync(locate(req.path))
+      const change = { absolutePath, version: version(info) }
+      if (req.initial && (info.isDirectory() || info.isFile())) {
+        const op = info.isDirectory() ? 'list' : 'stat'
+        // A failed preview must not prevent watching an existing path.
+        try { change[op] = inspect({ ...req, op }) } catch { /* retry on demand */ }
+      }
+      return change
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      return { absolutePath, absent: true }
+    }
+  }
   const file = locate(req.path, dir)
   if (req.op === 'list') {
     const entries = []
@@ -73,7 +91,7 @@ function inspect(req) {
   try {
     const info = fs.fstatSync(fd)
     if (!info.isFile()) throw new Error('Not a regular file')
-    const stat = { absolutePath: file, version: [info.ino, info.mtimeMs, info.size].join('-'), bytes: info.size }
+    const stat = { absolutePath: file, version: version(info), bytes: info.size }
     if (req.op === 'stat') return stat
     if (req.op === 'read') return { ...stat, ...readPage(fd, req) }
     if (req.length === undefined && info.size > req.maxFileBytes) throw new Error('File too large')
