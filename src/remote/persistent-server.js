@@ -17,7 +17,8 @@ function powerShellPayload(script) {
 // forward beside it. Never infer quiescence from a snapshot or kill by PID.
 export async function inspectServers(target, command, skip = 0, run = runSshCollect, scanOnly = false) {
   try {
-    return await inspectOnce(target, command, skip, run, scanOnly, 75000)
+    // An inventory probe never launches a process or waits for startup.
+    return await inspectOnce(target, command, skip, run, scanOnly, command ? 75000 : 15000)
   } catch (error) {
     if (error.code !== 'TIMEOUT' || scanOnly) throw error
     // The SSH channel may have expired after the detached process started.

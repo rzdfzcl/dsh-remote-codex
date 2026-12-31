@@ -156,6 +156,48 @@ test('resume recovers a missed completion without submitting a second prompt', a
   assert.deepEqual(methods, ['thread/start', 'turn/start', 'thread/resume', 'thread/unsubscribe'])
 })
 
+test('disconnect after final answer checks the exact saved turn before any server inspection', async t => {
+  const item = { id: 'answer', type: 'agentMessage', phase: 'finalAnswer', text: 'done' }
+  const { run, calls } = fixture(t, ({ send, socket }) => {
+    send('item/completed', { item })
+    socket.onClose()
+  }, {
+    async recoverTerminal(_, threadId, id) {
+      assert.deepEqual([threadId, id], ['th', 't'])
+      return { id, status: 'completed', items: [item] }
+    },
+  })
+  const events = await run()
+  assert.deepEqual(events.map(e => e.type), ['item.completed', 'turn.completed'])
+  assert.deepEqual(calls.map(c => c.method), ['thread/start', 'turn/start'])
+})
+
+test('a timeout during reconnect recovers a saved result without resubmitting', async t => {
+  t.after(closeTurnConnections)
+  let connections = 0
+  const connect = async (_, options) => {
+    if (++connections > 1) throw Object.assign(new Error('inspection timed out'), { code: 'TIMEOUT' })
+    return { close() {}, async request(method) {
+      if (method === 'thread/start') return { thread: { id: 'th' } }
+      if (method === 'turn/start') {
+        options.onClose()
+        return { turn: { id: 't' } }
+      }
+    } }
+  }
+  const run = status => Array.fromAsync(runAppTurn({
+    sessionId: 's', target: {}, prompt: 'once', connect, onThread() {},
+    onComplete() {},
+    async recoverTerminal() { return { id: 't', status, error: { message: 'remote failure' } } },
+  }))
+  assert.equal((await run('completed')).at(-1).type, 'turn.completed')
+  assert.equal(connections, 2)
+  connections = 0
+  await assert.rejects(run('failed'), /remote failure/)
+  assert.equal(connections, 2)
+  assert.equal(turnSnapshot('s').status, 'failed')
+})
+
 test('two simultaneous threads share a transport and isolate tool output', async t => {
   t.after(closeTurnConnections)
   let count = 0

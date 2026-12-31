@@ -4,7 +4,9 @@ $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $receipts = Join-Path $HOME '.dsh-remote-codex\app-servers'
 function Get-Servers($ports = ($first..$last)) {
     $script:free = $null
-    $listeners = @(Get-NetTCPConnection -State Listen)
+    # Query only the reserved range. State 2 is Listen, including non-loopback
+    # listeners which must still block allocation of that port.
+    $listeners = @(Get-CimInstance MSFT_NetTCPConnection -Namespace root/StandardCimv2 -Filter "State=2 AND LocalPort>=$first AND LocalPort<=$last")
     foreach ($port in $ports) {
         $entry = $listeners.Where({ $_.LocalPort -eq $port })
         if (!$entry.Count) {

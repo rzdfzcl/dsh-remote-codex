@@ -148,7 +148,7 @@ export async function* runAppTurn({
   const completedItems = new Set()
   const outputs = new Map()
   let turnDiff = ''
-  let usage, confirmStop, released = false
+  let usage, confirmStop, released = false, finalReceived = false
   route.push = event => {
     if (event.method === 'turn/completed' && event.params.turn?.id === route.id) confirmStop?.(event.params.turn.status)
     queue.push(event)
@@ -385,7 +385,15 @@ export async function* runAppTurn({
         server.release()
         server = undefined
         let next, current
+        // The final message can arrive just before the tunnel drops. Check
+        // persisted status without waiting for a full listener scan first.
+        const readFinished = async () => {
+          const turn = await recoverTerminal(target, threadId, route.id).catch(() => null)
+          return turn?.id === route.id && ['completed','failed','interrupted'].includes(turn.status) ? turn : null
+        }
+        if (finalReceived) current = await readFinished()
         for (const wait of [0, 1000, 3000]) {
+          if (current || stopped) break
           if (wait) await delay(wait)
           if (epoch !== generation) throw new Error('Remote Codex plugin stopped.')
           try {
@@ -393,15 +401,15 @@ export async function* runAppTurn({
             next = await server.ready
             break
           } catch (error) {
-            if (error.code === 'THREAD_UNAVAILABLE') {
-              current = await recoverTerminal(target, threadId, route.id).catch(() => null)
-              if (current?.id === route.id && ['completed','failed','interrupted'].includes(current.status)) break
-              current = null
+            if (error.code === 'THREAD_UNAVAILABLE' || error.code === 'TIMEOUT') {
+              current = await readFinished()
+              if (current) break
             }
             if (wait === 3000) throw error
           }
         }
         if (epoch !== generation) throw new Error('Remote Codex plugin stopped.')
+        if (stopped) continue
         if (!current) {
           bind(next.request)
           // Resume only the original live subscription. Never replay the prompt.
@@ -411,7 +419,8 @@ export async function* runAppTurn({
           current = resumed.turns?.find(t => t.id === route.id)
         }
         if (!current) throw new Error('Remote turn unavailable after reconnect. Refresh sessions.')
-        const replay = (current.items || []).map(item => ({ method: 'item/completed', params: { turnId: route.id, item } }))
+        const replay = (current.items || []).filter(item => !completedItems.has(item.id))
+          .map(item => ({ method: 'item/completed', params: { turnId: route.id, item } }))
         if (current.status !== 'inProgress') replay.push({ method: 'turn/completed', params: { turn: current } })
         queue.unshift(...replay)
         continue
@@ -456,6 +465,7 @@ export async function* runAppTurn({
       }
       if (method === 'item/completed' && ['agentMessage', 'reasoning'].includes(p.item.type)) {
         const { id, type, summary } = p.item
+        if (type === 'agentMessage' && phases.get(id) === 'final_answer' && completedItems.has(id)) finalReceived = true
         const text = (type === 'reasoning' ? summary?.join('\n') : p.item.text) || texts.get(id)
         const item = { id, type: type === 'reasoning' ? type : 'agent_message', text }
         const staged = text && activity?.stage?.({ ...item, phase: phases.get(id) }, true)

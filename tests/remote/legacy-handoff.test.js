@@ -73,6 +73,9 @@ test('a changed Goal, in-flight turn, stale cursor, approval, writer or switched
 
 test('only one exact terminal turn can be recovered through a read-only fallback',async () => {
   const turn={id:'a',status:'completed',items:[]}
+  await assert.rejects(readTerminalTurn({remotePath:'/app'},'th','a',async (_,work)=>work(async ()=>({
+    thread:{id:'th',cwd:'/other',turns:[turn]},
+  }))),/directory changed/)
   for (const data of [[turn],[turn,turn],[{...turn,id:'b'}],[{...turn,status:'inProgress'}]]) {
     const calls=[]
     const result=await readTerminalTurn({},'th','a',async (_,work)=>work(async method=>{

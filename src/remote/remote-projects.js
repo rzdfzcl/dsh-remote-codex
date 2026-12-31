@@ -245,8 +245,8 @@ async function withCodexAppServer(target, work, options = {}) {
 
   child.stdin.on('error', () => {})
   child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString('utf8')).slice(-4000) })
-  child.stdout.on('data', (chunk) => {
-    buffer += chunk.toString('utf8')
+  child.stdout.setEncoding('utf8').on('data', (chunk) => {
+    buffer += chunk
     let newline
     while ((newline = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, newline).trim()
@@ -1085,10 +1085,11 @@ export async function readTerminalTurn(target, threadId, turnId, read = withCode
   return read(target, async request => {
     const result = await request('thread/read', { threadId, includeTurns: true })
     const thread = await hydrateThread(request, threadId, result)
+    assertProjectDirectory(target.remotePath, thread.cwd)
     const matches = thread.turns.filter(turn => turn.id === turnId)
     if (matches.length !== 1 || !['completed','interrupted','failed'].includes(matches[0].status)) return null
     return matches[0]
-  }, {timeoutMs: THREAD_SYNC_TIMEOUT_MS})
+  }, {timeoutMs: APP_SERVER_TIMEOUT_MS})
 }
 
 /**

@@ -48,12 +48,14 @@ test('failed launch never falls back to a stale listener', async () => {
 // non-Codex listener occupies 17891. The old executable has disappeared.
 const windows = process.platform === 'win32'
 const mockCim = `
-function Get-NetTCPConnection {
+function Get-CimInstance($class, $Filter, $Namespace) {
+  if ($class -eq 'MSFT_NetTCPConnection') {
+    if ($Namespace -ne 'root/StandardCimv2' -or $Filter -ne 'State=2 AND LocalPort>=17890 AND LocalPort<=17905') {throw 'wrong listener query'}
   [pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=17890;OwningProcess=580}
   [pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=17891;OwningProcess=581}
   if ($script:started) { [pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=17892;OwningProcess=582} }
-}
-function Get-CimInstance($class, $Filter) {
+    return
+  }
   $id=[int]($Filter.Split('=')[1])
   $name=if ($id -eq 581) {'other.exe'} else {'codex.exe'}
   $path=if ($id -eq 580) {'C:\\old\\codex.exe'} else {$exe.FullName}
