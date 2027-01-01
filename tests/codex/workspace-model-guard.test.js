@@ -4,6 +4,7 @@ import { setImmediate as tick } from 'node:timers/promises'
 import {
   isRemoteSelection,
   lastRemoteSelection,
+  latestModelSelection,
   localWorkspaceModelError,
   registerWorkspaceModelGuard,
   remoteWorkspaceModelError,
@@ -13,7 +14,14 @@ const REMOTE = { provider: 'remote-codex', model: 'gpt-6.3-astra', reasoningEffo
 const LOCAL = { provider: 'minimax-cn', model: 'DeepSeek-Flash' }
 const REMOTE_META = { remotePath: 'C:\\WorkSpace\\project', projectName: 'project' }
 
-function fixture({ kind = 'remote-project', cwd = 'C:\\WorkSpace\\project', initial = REMOTE, prior = REMOTE } = {}) {
+function fixture({
+  kind = 'remote-project',
+  cwd = 'C:\\WorkSpace\\project',
+  initial = REMOTE,
+  prior = REMOTE,
+  remoteProjectLocalModels = false,
+  meta = REMOTE_META,
+} = {}) {
   const listeners = new Map()
   const selections = []
   const configured = []
@@ -57,7 +65,7 @@ function fixture({ kind = 'remote-project', cwd = 'C:\\WorkSpace\\project', init
     logger: { warn: message => warnings.push(String(message)) },
   }
   const info = kind === 'remote-project'
-    ? { kind, meta: REMOTE_META }
+    ? { kind, meta }
     : { kind }
   const guard = registerWorkspaceModelGuard(ctx, {
     inspectWorkspace: () => info,
@@ -74,6 +82,7 @@ function fixture({ kind = 'remote-project', cwd = 'C:\\WorkSpace\\project', init
       return false
     },
     scheduleDefaultRestore: () => { restores++ },
+    remoteProjectLocalModels,
   })
   return {
     ctx, guard, agent, session, listeners, selections, configured, localFallbacks,
@@ -103,7 +112,39 @@ function fixture({ kind = 'remote-project', cwd = 'C:\\WorkSpace\\project', init
   }
 }
 
-test('local model selection in a remote project is reverted after the Session append completes', async () => {
+test('a remote project keeps a local model when its tool bridge is available', async () => {
+  const f = fixture({ remoteProjectLocalModels: true, initial: LOCAL, prior: REMOTE })
+  f.emitSession({ type: 'model/selection', data: LOCAL })
+  await tick()
+  assert.equal(f.selections.length, 0)
+  assert.equal(f.stats().configured, 0)
+  assert.equal(f.stats().restores, 0)
+  assert.deepEqual(await f.preStep(LOCAL), { kind: 'enter', messages: [] })
+  f.emitInbox()
+  assert.equal(f.selections.length, 0)
+})
+
+test('a remote project step keeps a local route when its tool bridge is available', async () => {
+  const f = fixture({ remoteProjectLocalModels: true, initial: LOCAL, prior: null })
+  assert.deepEqual(await f.preStep(LOCAL), { kind: 'enter', messages: [] })
+  assert.equal(f.selections.length, 0)
+  assert.equal(f.stats().configured, 0)
+})
+
+test('a server workspace without a project remote directory still uses Remote Codex', async () => {
+  const f = fixture({
+    remoteProjectLocalModels: true,
+    initial: LOCAL,
+    prior: REMOTE,
+    meta: { serverId: 's1' },
+  })
+  f.emitSession({ type: 'model/selection', data: LOCAL })
+  await tick()
+  assert.deepEqual(f.selections, [REMOTE])
+  await assert.rejects(() => f.preStep(LOCAL), /cannot run a local model/)
+})
+
+test('a local model selection in a remote project is reverted without the tool bridge', async () => {
   const f = fixture()
   f.emitSession({ type: 'model/selection', data: LOCAL })
   assert.equal(f.selections.length, 0, 'must not append while the Session event is being published')
@@ -113,7 +154,7 @@ test('local model selection in a remote project is reverted after the Session ap
   assert.equal(f.stats().restores, 1)
 })
 
-test('a remote project with no remembered Remote Codex choice resolves the remote catalog', async () => {
+test('a remote project without a remembered Remote Codex choice resolves the catalog without the tool bridge', async () => {
   const f = fixture({ initial: LOCAL, prior: null })
   f.emitSession({ type: 'model/selection', data: LOCAL })
   await tick()
@@ -121,21 +162,25 @@ test('a remote project with no remembered Remote Codex choice resolves the remot
   assert.deepEqual(f.selections, [REMOTE])
 })
 
-test('a prompt entering a remote project switches to Remote Codex before the driver wakes', () => {
-  const f = fixture({ initial: LOCAL })
-  f.emitInbox()
-  assert.deepEqual(f.selections, [REMOTE])
-  assert.equal(f.stats().configured, 0)
+test('a prompt entering a remote project switches without the tool bridge only', () => {
+  const fallback = fixture({ initial: LOCAL })
+  fallback.emitInbox()
+  assert.deepEqual(fallback.selections, [REMOTE])
+  assert.equal(fallback.stats().configured, 0)
+
+  const bridged = fixture({ remoteProjectLocalModels: true, initial: LOCAL })
+  bridged.emitInbox()
+  assert.equal(bridged.selections.length, 0)
 })
 
-test('a remote project step with a local route is refused and switched for the next attempt', async () => {
+test('a remote project step with a local route is refused without the tool bridge', async () => {
   const f = fixture({ initial: LOCAL })
   await assert.rejects(() => f.preStep(LOCAL), /Remote project workspace "project" at C:\\WorkSpace\\project cannot run a local model/)
   assert.deepEqual(f.selections, [REMOTE])
 })
 
 test('a remote project step with Remote Codex continues normally', async () => {
-  const f = fixture()
+  const f = fixture({ remoteProjectLocalModels: true })
   const decision = await f.preStep(REMOTE)
   assert.deepEqual(decision, { kind: 'enter', messages: [] })
   assert.equal(f.selections.length, 0)
@@ -185,6 +230,18 @@ test('lastRemoteSelection recovers a Remote Codex choice from the Session log an
   assert.deepEqual(lastRemoteSelection(session), REMOTE)
   assert.deepEqual(lastRemoteSelection({ requestHeader: () => ({ config: REMOTE }) }), REMOTE)
   assert.equal(lastRemoteSelection({ requestHeader: () => ({ config: LOCAL }) }), undefined)
+})
+
+test('latestModelSelection returns the newest selection of any provider', () => {
+  assert.deepEqual(latestModelSelection({
+    snapshotEvents: () => [
+      { type: 'model/selection', data: REMOTE },
+      { type: 'model/selection', data: LOCAL },
+    ],
+  }), LOCAL)
+  assert.deepEqual(latestModelSelection({ requestHeader: () => ({ config: LOCAL }) }), LOCAL)
+  assert.equal(latestModelSelection({ snapshotEvents: () => [], requestHeader: () => ({ config: {} }) }), undefined)
+  assert.equal(latestModelSelection(undefined), undefined)
 })
 
 test('model guard helpers expose the workspace and route in their diagnostics', () => {

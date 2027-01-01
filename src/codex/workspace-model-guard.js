@@ -1,11 +1,15 @@
 // @local/dsh-remote-codex/workspace-model-guard
-// Keep a session's model route and its workspace on the same side:
-// - A remote project workspace is only a marker on the DSH host. Local file
-//   and shell tools would change the placeholder directory or a local clone,
-//   never the remote project, so only Remote Codex may run there.
-// - An ordinary local workspace must not run Remote Codex.
+// Keep a session's model route consistent with its workspace:
+// - The selected model decides which Agent side runs: a local model uses the
+//   local DSH Agent, Remote Codex uses the remote Codex Agent.
+// - An ordinary local workspace must not run Remote Codex, because Remote
+//   Codex edits remote files or a live-mapped local folder only.
 // - A live mapping exposes a local folder to Remote Codex, so either model is
 //   safe there.
+// - A remote project placeholder may run a local model only when the plugin
+//   routes local file, search and shell tools to the remote workspace
+//   (`remoteProjectLocalModels`). Without that bridge, selecting a local model
+//   there is reverted to Remote Codex, as before.
 // A model can be changed while a session is live, without another
 // agent/created event. The guard therefore remembers the last Remote Codex
 // choice, reverts an unsafe selection once the Session append completes, and
@@ -49,6 +53,29 @@ export function lastRemoteSelection(session) {
   return undefined
 }
 
+/** Latest model selection of any provider recorded in a Session, newest first. */
+export function latestModelSelection(session) {
+  try {
+    const events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
+    if (Array.isArray(events)) {
+      for (let index = events.length - 1; index >= 0; index--) {
+        const event = events[index]
+        if (event?.type === 'model/selection' && event.data
+          && typeof event.data.provider === 'string' && typeof event.data.model === 'string') {
+          return { provider: event.data.provider, model: event.data.model }
+        }
+      }
+    }
+  } catch {}
+  try {
+    const config = session?.requestHeader?.()?.config
+    if (config && typeof config.provider === 'string' && typeof config.model === 'string') {
+      return { provider: config.provider, model: config.model }
+    }
+  } catch {}
+  return undefined
+}
+
 export function remoteWorkspaceModelError(meta) {
   const project = typeof meta?.projectName === 'string' && meta.projectName.trim()
     ? ` "${meta.projectName.trim()}"`
@@ -69,12 +96,16 @@ export function registerWorkspaceModelGuard(ctx, {
   selectLocalFallback,
   scheduleDefaultRestore,
   logger = ctx?.logger,
+  remoteProjectLocalModels = false,
 } = {}) {
   if (!ctx || typeof ctx.on !== 'function') throw new TypeError('DSH Host context with events is required')
   if (typeof inspectWorkspace !== 'function') throw new TypeError('workspace inspector is required')
   const lastRemote = new Map()
   const configuring = new Map()
   const localizing = new Map()
+  // A server workspace has no project remote directory; only a project
+  // placeholder can route local file tools to the remote project.
+  const allowsLocalInRemoteProject = (info) => remoteProjectLocalModels && Boolean(info?.meta?.remotePath)
 
   const agentFor = (session) => {
     try { return ctx.get?.('agents')?.get?.(session?.id) } catch { return undefined }
@@ -195,7 +226,7 @@ export function registerWorkspaceModelGuard(ctx, {
         }
         return
       }
-      if (info.kind === 'remote-project') {
+      if (info.kind === 'remote-project' && !allowsLocalInRemoteProject(info)) {
         const agent = agentFor(session)
         if (agent) afterEvent(() => enforceRemote(agent, session))
       }
@@ -204,7 +235,9 @@ export function registerWorkspaceModelGuard(ctx, {
     if (spliced) {
       const agent = agentFor(session)
       if (!agent) return
-      if (info.kind === 'remote-project') afterEvent(() => enforceRemote(agent, session))
+      if (info.kind === 'remote-project') {
+        if (!allowsLocalInRemoteProject(info)) afterEvent(() => enforceRemote(agent, session))
+      }
       else if (info.kind === 'local') afterEvent(() => enforceLocal(agent))
     }
   })
@@ -217,7 +250,9 @@ export function registerWorkspaceModelGuard(ctx, {
     if (!agent || !session) return
     const info = inspectWorkspace(session?.header?.cwd) || { kind: 'local' }
     try {
-      if (info.kind === 'remote-project') enforceRemote(agent, session)
+      if (info.kind === 'remote-project') {
+        if (!allowsLocalInRemoteProject(info)) enforceRemote(agent, session)
+      }
       else if (info.kind === 'local') enforceLocal(agent)
     } catch (error) {
       logger?.warn?.(`remote-codex: workspace model guard failed: ${error?.message || error}`)
@@ -232,8 +267,11 @@ export function registerWorkspaceModelGuard(ctx, {
     if (!session || payload?.signal?.aborted) return next()
     const info = inspectWorkspace(session?.header?.cwd) || { kind: 'local' }
     if (info.kind === 'remote-project' && !isRemoteSelection(payload?.modelSelection)) {
-      if (!revertToRemote(agent, session)) void configureRemote(agent)
-      throw new Error(remoteWorkspaceModelError(info.meta))
+      if (!allowsLocalInRemoteProject(info)) {
+        if (!revertToRemote(agent, session)) void configureRemote(agent)
+        throw new Error(remoteWorkspaceModelError(info.meta))
+      }
+      return next()
     }
     if (info.kind === 'local' && isRemoteSelection(payload?.modelSelection)) {
       enforceLocal(agent)

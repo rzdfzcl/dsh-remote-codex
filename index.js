@@ -10,7 +10,6 @@ import {
 import { getCodexModelCatalog } from './src/remote/remote-models.js'
 import {
   inspectWorkspace,
-  isRemoteProjectWorkspace,
   isRemoteWorkspaceCwd,
   resolveDefaultRemoteTarget,
   resolveRemoteTarget,
@@ -34,7 +33,8 @@ import {
 } from './src/server/server-config.js'
 import { registerScheduleAutomation } from './src/schedule/automation.js'
 import { registerSessionArchive } from './src/codex/codex-sessions.js'
-import { registerWorkspaceModelGuard } from './src/codex/workspace-model-guard.js'
+import { latestModelSelection, registerWorkspaceModelGuard } from './src/codex/workspace-model-guard.js'
+import { installAgentWorkspaceBridge } from './src/remote/agent-workspace-bridge.js'
 
 export const inject = ['llm']
 
@@ -65,6 +65,18 @@ export async function apply(ctx, config) {
     const handle = ctx.llm.registerAdapter([REMOTE_CODEX_PROVIDER], adapter)
     return () => handle()
   }, 'dsh-remote-codex: LLM adapter')
+
+  // A local model in a remote project runs the local DSH Agent, while its file,
+  // search and shell tools execute on the remote project over SSH. Keep the
+  // old workspace guard (project type forces Remote Codex) when this bridge
+  // cannot load, e.g. on a DSH release without the 0.4 file API.
+  let remoteAgentTools = false
+  try {
+    const bridge = await installAgentWorkspaceBridge(ctx, { logger: ctx.logger })
+    remoteAgentTools = bridge.available === true
+  } catch (error) {
+    ctx.logger?.warn?.(`remote-codex: remote agent tool bridge failed: ${error?.message || error}`)
+  }
 
   registerServerApi(ctx, config)
   registerTurnInbox(ctx)
@@ -153,24 +165,36 @@ export async function apply(ctx, config) {
     }
   }
 
-  // Model choices must stay on the same side as the workspace. A remote
-  // project placeholder can only be edited by Remote Codex; local tools would
-  // change the placeholder or a local clone. The guard also covers model
-  // changes made to a live session, which do not emit agent/created.
+  // The selected model decides which Agent side runs; the workspace kind
+  // decides where its files live. A remote project may run a local model only
+  // when the remote agent tool bridge routes local file, search and shell
+  // tools to the server. Ordinary local workspaces still refuse Remote Codex.
+  // The guard also covers model changes made to a live session, which do not
+  // emit agent/created.
   const modelGuard = registerWorkspaceModelGuard(ctx, {
     inspectWorkspace,
     configureRemoteAgent,
     selectLocalFallback,
     scheduleDefaultRestore,
     logger: ctx.logger,
+    remoteProjectLocalModels: remoteAgentTools,
   })
 
-  // Our own Codex workspaces enter Codex mode; every other (local) workspace
-  // stays off it. The workspace marker is this plugin's, not dsh-remote's.
+  // A new remote workspace session starts on Remote Codex. A resumed session
+  // that already chose a local model keeps that choice whenever its workspace
+  // kind and the remote agent tool bridge allow a local Agent there; every
+  // other local workspace stays off Remote Codex. The workspace marker is this
+  // plugin's, not dsh-remote's.
   ctx.on('agent/created', async (payload) => {
     try {
       const agent = payload && payload.agent
-      await configureRemoteAgent(agent)
+      const info = inspectWorkspace(agent?.session?.header?.cwd) || { kind: 'local' }
+      const latest = latestModelSelection(agent?.session)
+      const keepLocal = latest !== undefined
+        && latest.provider !== REMOTE_CODEX_PROVIDER
+        && (info.kind === 'mapped-local'
+          || (info.kind === 'remote-project' && remoteAgentTools && Boolean(info.meta?.remotePath)))
+      if (!keepLocal) await configureRemoteAgent(agent)
       modelGuard.rememberAgent(agent)
     } catch (error) {
       ctx.logger?.warn?.(`remote-codex: failed to configure remote Codex mode: ${error?.message || error}`)
@@ -206,19 +230,6 @@ export async function apply(ctx, config) {
     }
     const agents = ctx.get?.('agents')
     const list = typeof agents?.list === 'function' ? agents.list() : []
-    // A live remote-project session that last chose a local model must not
-    // keep that route after a reload. Prepare it before the global catalog.
-    for (const agent of list) {
-      try {
-        const header = agent?.session?.header
-        if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) continue
-        if (!isRemoteProjectWorkspace(header?.cwd)) continue
-        await configureRemoteAgent(agent)
-        modelGuard.rememberAgent(agent)
-      } catch {
-        // One unattached agent must not stop the others.
-      }
-    }
     try {
       const target = await resolveDefaultRemoteTarget(ctx)
       if (!target) return
@@ -228,7 +239,6 @@ export async function apply(ctx, config) {
         try {
           const header = agent?.session?.header
           if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) continue
-          if (isRemoteProjectWorkspace(header?.cwd)) continue
           const current = agent?.model?.current?.()
           if (!current) continue
           if (isRemoteWorkspaceCwd(header?.cwd)) {
