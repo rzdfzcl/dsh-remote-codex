@@ -9,6 +9,8 @@ import {
 } from './src/codex/codex-bridge.js'
 import { getCodexModelCatalog } from './src/remote/remote-models.js'
 import {
+  inspectWorkspace,
+  isRemoteProjectWorkspace,
   isRemoteWorkspaceCwd,
   resolveDefaultRemoteTarget,
   resolveRemoteTarget,
@@ -32,6 +34,7 @@ import {
 } from './src/server/server-config.js'
 import { registerScheduleAutomation } from './src/schedule/automation.js'
 import { registerSessionArchive } from './src/codex/codex-sessions.js'
+import { registerWorkspaceModelGuard } from './src/codex/workspace-model-guard.js'
 
 export const inject = ['llm']
 
@@ -150,12 +153,25 @@ export async function apply(ctx, config) {
     }
   }
 
+  // Model choices must stay on the same side as the workspace. A remote
+  // project placeholder can only be edited by Remote Codex; local tools would
+  // change the placeholder or a local clone. The guard also covers model
+  // changes made to a live session, which do not emit agent/created.
+  const modelGuard = registerWorkspaceModelGuard(ctx, {
+    inspectWorkspace,
+    configureRemoteAgent,
+    selectLocalFallback,
+    scheduleDefaultRestore,
+    logger: ctx.logger,
+  })
+
   // Our own Codex workspaces enter Codex mode; every other (local) workspace
   // stays off it. The workspace marker is this plugin's, not dsh-remote's.
   ctx.on('agent/created', async (payload) => {
     try {
       const agent = payload && payload.agent
       await configureRemoteAgent(agent)
+      modelGuard.rememberAgent(agent)
     } catch (error) {
       ctx.logger?.warn?.(`remote-codex: failed to configure remote Codex mode: ${error?.message || error}`)
     }
@@ -166,24 +182,6 @@ export async function apply(ctx, config) {
   // Codex mode first; an unreachable server fails the delivery instead of
   // running the instruction against the local placeholder.
   registerScheduleAutomation(ctx, configureRemoteAgent)
-
-  // DSH saves a model picked in the selector as the deployment default. Keep
-  // Remote Codex from leaking into local workspaces, and never let a local
-  // session stay in Codex mode.
-  ctx.on('session/event', (session, event) => {
-    if (!event || event.type !== 'model/selection') return
-    const data = event.data || {}
-    if (data.provider !== REMOTE_CODEX_PROVIDER) return
-    scheduleDefaultRestore()
-    if (isRemoteWorkspaceCwd(session?.header?.cwd)) return
-    const agent = ctx.get?.('agents')?.get?.(session?.id)
-    if (!agent) return
-    setTimeout(() => {
-      void selectLocalFallback(agent)
-        .then((changed) => { if (changed) scheduleDefaultRestore() })
-        .catch(() => {})
-    }, 0)
-  })
 
   ctx.inject(['agentDefaultModel'], (inner) => {
     inner.effect(() => {
@@ -206,22 +204,37 @@ export async function apply(ctx, config) {
       try { await restoreGlobalDefault(ctx) } catch {}
       return
     }
+    const agents = ctx.get?.('agents')
+    const list = typeof agents?.list === 'function' ? agents.list() : []
+    // A live remote-project session that last chose a local model must not
+    // keep that route after a reload. Prepare it before the global catalog.
+    for (const agent of list) {
+      try {
+        const header = agent?.session?.header
+        if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) continue
+        if (!isRemoteProjectWorkspace(header?.cwd)) continue
+        await configureRemoteAgent(agent)
+        modelGuard.rememberAgent(agent)
+      } catch {
+        // One unattached agent must not stop the others.
+      }
+    }
     try {
       const target = await resolveDefaultRemoteTarget(ctx)
       if (!target) return
       const catalog = await getCodexModelCatalog(ctx, target)
       if (!catalog) return
-      const agents = ctx.get?.('agents')
-      const list = typeof agents?.list === 'function' ? agents.list() : []
       for (const agent of list) {
         try {
           const header = agent?.session?.header
           if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) continue
+          if (isRemoteProjectWorkspace(header?.cwd)) continue
           const current = agent?.model?.current?.()
           if (!current) continue
           if (isRemoteWorkspaceCwd(header?.cwd)) {
             if (current.provider !== REMOTE_CODEX_PROVIDER) continue
             applyRemoteCatalog(agent, catalog)
+            modelGuard.rememberAgent(agent)
           } else if (current.provider === REMOTE_CODEX_PROVIDER) {
             if (await selectLocalFallback(agent)) scheduleDefaultRestore()
           }

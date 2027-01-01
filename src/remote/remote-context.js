@@ -19,6 +19,24 @@ export function isRemoteWorkspaceCwd(cwd) {
   return readCodexWorkspaceMeta(cwd) !== undefined
 }
 
+/**
+ * Classify a Session directory for model routing.
+ * - remote-project: this plugin's placeholder for a server or Codex project.
+ *   Only Remote Codex can edit the directory it stands for.
+ * - mapped-local: a local folder exposed to Remote Codex through a live
+ *   mapping. Its files are local, so either model is safe.
+ * - local: every other directory.
+ */
+export function inspectWorkspace(cwd) {
+  const meta = readCodexWorkspaceMeta(cwd)
+  if (!meta) return { kind: 'local' }
+  return { kind: meta.mapping ? 'mapped-local' : 'remote-project', meta }
+}
+
+export function isRemoteProjectWorkspace(cwd) {
+  return inspectWorkspace(cwd).kind === 'remote-project'
+}
+
 /** Resolve the Session's workspace directory. */
 export function resolveSessionCwd(ctx, sessionId) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
